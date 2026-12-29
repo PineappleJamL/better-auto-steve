@@ -1,0 +1,14 @@
+/build/
+/.gradle/
+/.omx/
+/.idea/
+/.vscode/
+*.log
+*.jar
+*.zip
+*.patch
+.env
+.env.*
+production-entrypoints.json
+production-package.ps1
+*-production-package.cmd

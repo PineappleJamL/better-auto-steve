@@ -1,0 +1,7 @@
+key.categories.gtnhwalking=Better Auto Steve（诊断）
+key.gtnhwalking.snapshot=导出当前 NEI 合成树快照（诊断）
+key.gtnhwalking.configure=站点位置配置镜头 / 菜单（键盘）
+key.gtnhwalking.mark=标记镜头所指位置（库存未知，键盘）
+key.gtnhwalking.task=本树任务入口说明（不启动任务）
+nei.options.keys.gtnhwalking.tree.select=助手合成树节点配置（仅配置模式）
+key.gtnhwalking.selectSlot=选定原生窗口中指向的槽位

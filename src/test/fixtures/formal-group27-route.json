@@ -1,0 +1,4497 @@
+{
+  "schema": 1,
+  "plan": {
+    "snapshotId": "formal-test-27",
+    "roots": [
+      0
+    ],
+    "nodes": [
+      {
+        "id": 3,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.fluidsolidifier\",\"ingredients\":[{\"Count\":0,\"Damage\":32301,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":\"144L\",\"neiFluidName\":\"molten.plastic\"}],\"result\":{\"Count\":0,\"Damage\":17874,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "output": "23:gregtech:gt.metaitem.01:17874:null",
+        "catalysts": {
+          "23:gregtech:gt.metaitem.01:32301:null": 1
+        },
+        "target": 16,
+        "outputPerRun": 1,
+        "inputs": {},
+        "returns": {},
+        "fluidInputsMb": {
+          "14:molten.plastic:null": 2304
+        },
+        "dependencies": [],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.01:17874:null": 1
+        }
+      },
+      {
+        "id": 5,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.metalbender\",\"ingredients\":[{\"Count\":0,\"Damage\":10,\"strId\":\"gregtech:gt.integrated_circuit\"},{\"Count\":1,\"Damage\":11035,\"strId\":\"gregtech:gt.metaitem.01\"}],\"result\":{\"Count\":0,\"Damage\":29035,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "output": "23:gregtech:gt.metaitem.01:29035:null",
+        "target": 64,
+        "outputPerRun": 4,
+        "inputs": {
+          "23:gregtech:gt.metaitem.01:11035:null": 16
+        },
+        "returns": {},
+        "fluidInputsMb": {},
+        "dependencies": [],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.01:29035:null": 4
+        }
+      },
+      {
+        "id": 7,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.largechemicalreactor\",\"ingredients\":[{\"Count\":0,\"Damage\":24,\"strId\":\"gregtech:gt.integrated_circuit\"},{\"Count\":1,\"Damage\":4,\"strId\":\"Natura:barleyFood\"},{\"Count\":\"3000L\",\"neiFluidName\":\"oxygen\"},{\"Count\":\"1000L\",\"neiFluidName\":\"water\"}],\"result\":{\"Count\":\"0L\",\"neiFluidName\":\"sulfuricacid\"}}",
+        "output": "12:sulfuricacid:null",
+        "outputKind": "FLUID_MB",
+        "target": 8000,
+        "outputPerRun": 1000,
+        "inputs": {
+          "17:Natura:barleyFood:4:null": 8
+        },
+        "returns": {},
+        "fluidInputsMb": {
+          "6:oxygen:null": 24000,
+          "5:water:null": 8000
+        },
+        "dependencies": [],
+        "outputFluidsMbPerRun": {
+          "12:sulfuricacid:null": 1000
+        }
+      },
+      {
+        "id": 2,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.largechemicalreactor\",\"ingredients\":[{\"Count\":1,\"Damage\":17874,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":4,\"Damage\":29035,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":\"500L\",\"neiFluidName\":\"sulfuricacid\"}],\"result\":{\"Count\":0,\"Damage\":32007,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "output": "23:gregtech:gt.metaitem.03:32007:null",
+        "target": 16,
+        "outputPerRun": 1,
+        "inputs": {
+          "23:gregtech:gt.metaitem.01:17874:null": 16,
+          "23:gregtech:gt.metaitem.01:29035:null": 64
+        },
+        "returns": {},
+        "fluidInputsMb": {
+          "12:sulfuricacid:null": 500
+        },
+        "dependencies": [
+          3,
+          5,
+          7
+        ],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.03:32007:null": 1
+        }
+      },
+      {
+        "id": 11,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.metalbender\",\"ingredients\":[{\"Count\":0,\"Damage\":10,\"strId\":\"gregtech:gt.integrated_circuit\"},{\"Count\":1,\"Damage\":11035,\"strId\":\"gregtech:gt.metaitem.01\"}],\"result\":{\"Count\":0,\"Damage\":29035,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "output": "23:gregtech:gt.metaitem.01:29035:null",
+        "target": 96,
+        "outputPerRun": 4,
+        "inputs": {
+          "23:gregtech:gt.metaitem.01:11035:null": 24
+        },
+        "returns": {},
+        "fluidInputsMb": {},
+        "dependencies": [],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.01:29035:null": 4
+        }
+      },
+      {
+        "id": 15,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.largechemicalreactor\",\"ingredients\":[{\"Count\":0,\"Damage\":1,\"strId\":\"gregtech:gt.integrated_circuit\"},{\"Count\":\"1000L\",\"neiFluidName\":\"chlorine\"},{\"Count\":\"1000L\",\"neiFluidName\":\"hydrogen\"}],\"result\":{\"Count\":\"0L\",\"neiFluidName\":\"hydrochloricacid_gt5u\"}}",
+        "output": "21:hydrochloricacid_gt5u:null",
+        "outputKind": "FLUID_MB",
+        "target": 12000,
+        "outputPerRun": 1000,
+        "inputs": {},
+        "returns": {},
+        "fluidInputsMb": {
+          "8:hydrogen:null": 12000,
+          "8:chlorine:null": 12000
+        },
+        "dependencies": [],
+        "outputFluidsMbPerRun": {
+          "21:hydrochloricacid_gt5u:null": 1000
+        }
+      },
+      {
+        "id": 13,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.largechemicalreactor\",\"ingredients\":[{\"Count\":1,\"Damage\":2032,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":\"3000L\",\"neiFluidName\":\"hydrochloricacid_gt5u\"}],\"result\":{\"Count\":\"0L\",\"neiFluidName\":\"ironiiichloride\"}}",
+        "output": "15:ironiiichloride:null",
+        "outputKind": "FLUID_MB",
+        "multipleOutputs": true,
+        "target": 4000,
+        "outputPerRun": 1000,
+        "inputs": {
+          "23:gregtech:gt.metaitem.01:2032:null": 4
+        },
+        "returns": {},
+        "fluidInputsMb": {
+          "21:hydrochloricacid_gt5u:null": 3000
+        },
+        "dependencies": [
+          15
+        ],
+        "outputFluidsMbPerRun": {
+          "15:ironiiichloride:null": 1000,
+          "8:hydrogen:null": 3000
+        }
+      },
+      {
+        "id": 1,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.largechemicalreactor\",\"ingredients\":[{\"Count\":6,\"Damage\":29035,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":1,\"Damage\":32007,\"strId\":\"gregtech:gt.metaitem.03\"},{\"Count\":\"250L\",\"neiFluidName\":\"ironiiichloride\"}],\"result\":{\"Count\":0,\"Damage\":32106,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "output": "23:gregtech:gt.metaitem.03:32106:null",
+        "target": 16,
+        "outputPerRun": 1,
+        "inputs": {
+          "23:gregtech:gt.metaitem.03:32007:null": 16,
+          "23:gregtech:gt.metaitem.01:29035:null": 96
+        },
+        "returns": {},
+        "fluidInputsMb": {
+          "15:ironiiichloride:null": 250
+        },
+        "dependencies": [
+          2,
+          11,
+          13
+        ],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.03:32106:null": 1
+        }
+      },
+      {
+        "id": 24,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.blastfurnace\",\"ingredients\":[{\"Count\":1,\"Damage\":2037,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":1,\"Damage\":2039,\"strId\":\"gregtech:gt.metaitem.01\"}],\"result\":{\"Count\":0,\"Damage\":32190,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "output": "23:gregtech:gt.metaitem.03:32190:null",
+        "target": 1,
+        "outputPerRun": 1,
+        "inputs": {
+          "23:gregtech:gt.metaitem.01:2037:null": 1,
+          "23:gregtech:gt.metaitem.01:2039:null": 1
+        },
+        "returns": {},
+        "fluidInputsMb": {},
+        "dependencies": [],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.03:32190:null": 1
+        }
+      },
+      {
+        "id": 23,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.hammer\",\"ingredients\":[{\"Count\":1,\"Damage\":32190,\"strId\":\"gregtech:gt.metaitem.03\"}],\"result\":{\"Count\":0,\"Damage\":32191,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "output": "23:gregtech:gt.metaitem.03:32191:null",
+        "target": 1,
+        "outputPerRun": 4,
+        "inputs": {
+          "23:gregtech:gt.metaitem.03:32190:null": 1
+        },
+        "returns": {},
+        "fluidInputsMb": {},
+        "dependencies": [
+          24
+        ],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.03:32191:null": 4
+        }
+      },
+      {
+        "id": 21,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.blastfurnace\",\"ingredients\":[{\"Count\":0,\"Damage\":2,\"strId\":\"gregtech:gt.integrated_circuit\"},{\"Count\":32,\"Damage\":2856,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":1,\"Damage\":32191,\"strId\":\"gregtech:gt.metaitem.03\"}],\"result\":{\"Count\":0,\"Damage\":32030,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "output": "23:gregtech:gt.metaitem.03:32030:null",
+        "target": 1,
+        "outputPerRun": 1,
+        "inputs": {
+          "23:gregtech:gt.metaitem.01:2856:null": 32,
+          "23:gregtech:gt.metaitem.03:32191:null": 1
+        },
+        "returns": {},
+        "fluidInputsMb": {},
+        "dependencies": [
+          23
+        ],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.03:32030:null": 1
+        }
+      },
+      {
+        "id": 20,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.fakecuttingsaw\",\"ingredients\":[{\"Count\":1,\"Damage\":32030,\"strId\":\"gregtech:gt.metaitem.03\"},{\"Count\":\"37L\",\"neiFluidName\":\"water\"}],\"result\":{\"Count\":0,\"Damage\":32033,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "output": "23:gregtech:gt.metaitem.03:32033:null",
+        "multipleOutputs": true,
+        "target": 2,
+        "outputPerRun": 16,
+        "inputs": {
+          "23:gregtech:gt.metaitem.03:32030:null": 1
+        },
+        "returns": {},
+        "fluidInputsMb": {
+          "5:water:null": 37
+        },
+        "dependencies": [
+          21
+        ],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.03:32033:null": 16,
+          "23:gregtech:gt.metaitem.01:2856:null": 4
+        }
+      },
+      {
+        "id": 19,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.laserengraver\",\"ingredients\":[{\"Count\":1,\"Damage\":32033,\"strId\":\"gregtech:gt.metaitem.03\"},{\"Count\":0,\"Damage\":4,\"strId\":\"bartworks:gt.bwMetaGeneratedlens\"}],\"result\":{\"Count\":0,\"Damage\":32044,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "output": "23:gregtech:gt.metaitem.03:32044:null",
+        "catalysts": {
+          "23:gregtech:gt.metaitem.01:24500:null": 1
+        },
+        "target": 2,
+        "outputPerRun": 1,
+        "inputs": {
+          "23:gregtech:gt.metaitem.03:32033:null": 2
+        },
+        "returns": {},
+        "fluidInputsMb": {},
+        "dependencies": [
+          20
+        ],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.03:32044:null": 1
+        }
+      },
+      {
+        "id": 18,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.fakecuttingsaw\",\"ingredients\":[{\"Count\":1,\"Damage\":32044,\"strId\":\"gregtech:gt.metaitem.03\"},{\"Count\":\"337L\",\"neiFluidName\":\"water\"}],\"result\":{\"Count\":0,\"Damage\":32045,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "output": "23:gregtech:gt.metaitem.03:32045:null",
+        "target": 16,
+        "outputPerRun": 8,
+        "inputs": {
+          "23:gregtech:gt.metaitem.03:32044:null": 2
+        },
+        "returns": {},
+        "fluidInputsMb": {
+          "9:lubricant:null": 168
+        },
+        "dependencies": [
+          19
+        ],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.03:32045:null": 8
+        }
+      },
+      {
+        "id": 31,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.category.macerator_recycling\",\"ingredients\":[{\"Count\":1,\"Damage\":0,\"strId\":\"IC2:itemPartIndustrialDiamond\"}],\"result\":{\"Count\":0,\"Damage\":2500,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "output": "23:gregtech:gt.metaitem.01:2500:null",
+        "target": 1,
+        "outputPerRun": 1,
+        "inputs": {
+          "17:minecraft:diamond:0:null": 1
+        },
+        "returns": {},
+        "fluidInputsMb": {},
+        "dependencies": [],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.01:2500:null": 1
+        }
+      },
+      {
+        "id": 30,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.electrolyzer\",\"ingredients\":[{\"Count\":1,\"Damage\":2500,\"strId\":\"gregtech:gt.metaitem.01\"}],\"result\":{\"Count\":0,\"Damage\":2010,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "output": "23:gregtech:gt.metaitem.01:2010:null",
+        "target": 4,
+        "outputPerRun": 64,
+        "inputs": {
+          "23:gregtech:gt.metaitem.01:2500:null": 1
+        },
+        "returns": {},
+        "fluidInputsMb": {},
+        "dependencies": [
+          31
+        ],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.01:2010:null": 64
+        }
+      },
+      {
+        "id": 34,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.alloysmelter\",\"ingredients\":[{\"Count\":1,\"Damage\":2054,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":1,\"Damage\":0,\"strId\":\"minecraft:gold_ingot\"}],\"result\":{\"Count\":0,\"Damage\":11303,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "output": "23:gregtech:gt.metaitem.01:11303:null",
+        "target": 2,
+        "outputPerRun": 2,
+        "inputs": {
+          "20:minecraft:gold_ingot:0:null": 1,
+          "23:gregtech:gt.metaitem.01:2054:null": 1
+        },
+        "returns": {},
+        "fluidInputsMb": {},
+        "dependencies": [],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.01:11303:null": 2
+        }
+      },
+      {
+        "id": 33,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.wiremill\",\"ingredients\":[{\"Count\":1,\"Damage\":11303,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":0,\"Damage\":3,\"strId\":\"gregtech:gt.integrated_circuit\"}],\"result\":{\"Count\":0,\"Damage\":19303,\"strId\":\"gregtech:gt.metaitem.02\"}}",
+        "output": "23:gregtech:gt.metaitem.02:19303:null",
+        "target": 16,
+        "outputPerRun": 8,
+        "inputs": {
+          "23:gregtech:gt.metaitem.01:11303:null": 2
+        },
+        "returns": {},
+        "fluidInputsMb": {},
+        "dependencies": [
+          34
+        ],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.02:19303:null": 8
+        }
+      },
+      {
+        "id": 29,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.assembler\",\"ingredients\":[{\"Count\":4,\"Damage\":19303,\"strId\":\"gregtech:gt.metaitem.02\"},{\"Count\":1,\"Damage\":2010,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":0,\"Damage\":3,\"strId\":\"gregtech:gt.integrated_circuit\"},{\"Count\":\"288L\",\"neiFluidName\":\"molten.plastic\"}],\"result\":{\"Count\":0,\"Damage\":32011,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "output": "23:gregtech:gt.metaitem.03:32011:null",
+        "target": 64,
+        "outputPerRun": 16,
+        "inputs": {
+          "23:gregtech:gt.metaitem.01:2010:null": 4,
+          "23:gregtech:gt.metaitem.02:19303:null": 16
+        },
+        "returns": {},
+        "fluidInputsMb": {
+          "14:molten.plastic:null": 1152
+        },
+        "dependencies": [
+          30,
+          33
+        ],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.03:32011:null": 16
+        }
+      },
+      {
+        "id": 40,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.fluidsolidifier\",\"ingredients\":[{\"Count\":0,\"Damage\":32306,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":\"144L\",\"neiFluidName\":\"molten.plastic\"}],\"result\":{\"Count\":0,\"Damage\":11874,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "output": "23:gregtech:gt.metaitem.01:11874:null",
+        "catalysts": {
+          "23:gregtech:gt.metaitem.01:32306:null": 1
+        },
+        "target": 2,
+        "outputPerRun": 1,
+        "inputs": {},
+        "returns": {},
+        "fluidInputsMb": {
+          "14:molten.plastic:null": 288
+        },
+        "dependencies": [],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.01:11874:null": 1
+        }
+      },
+      {
+        "id": 39,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.metalbender\",\"ingredients\":[{\"Count\":0,\"Damage\":10,\"strId\":\"gregtech:gt.integrated_circuit\"},{\"Count\":1,\"Damage\":11874,\"strId\":\"gregtech:gt.metaitem.01\"}],\"result\":{\"Count\":0,\"Damage\":29874,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "output": "23:gregtech:gt.metaitem.01:29874:null",
+        "target": 8,
+        "outputPerRun": 4,
+        "inputs": {
+          "23:gregtech:gt.metaitem.01:11874:null": 2
+        },
+        "returns": {},
+        "fluidInputsMb": {},
+        "dependencies": [
+          40
+        ],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.01:29874:null": 4
+        }
+      },
+      {
+        "id": 43,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.blastfurnace\",\"ingredients\":[{\"Count\":10,\"Damage\":2697,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":5,\"Damage\":2699,\"strId\":\"gregtech:gt.metaitem.01\"}],\"result\":{\"Count\":0,\"Damage\":11019,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "output": "23:gregtech:gt.metaitem.01:11019:null",
+        "target": 4,
+        "outputPerRun": 4,
+        "inputs": {
+          "23:gregtech:gt.metaitem.01:2697:null": 10,
+          "23:gregtech:gt.metaitem.01:2699:null": 5
+        },
+        "returns": {},
+        "fluidInputsMb": {},
+        "dependencies": [],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.01:11019:null": 4
+        }
+      },
+      {
+        "id": 42,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.metalbender\",\"ingredients\":[{\"Count\":0,\"Damage\":10,\"strId\":\"gregtech:gt.integrated_circuit\"},{\"Count\":1,\"Damage\":11019,\"strId\":\"gregtech:gt.metaitem.01\"}],\"result\":{\"Count\":0,\"Damage\":29019,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "output": "23:gregtech:gt.metaitem.01:29019:null",
+        "target": 16,
+        "outputPerRun": 4,
+        "inputs": {
+          "23:gregtech:gt.metaitem.01:11019:null": 4
+        },
+        "returns": {},
+        "fluidInputsMb": {},
+        "dependencies": [
+          43
+        ],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.01:29019:null": 4
+        }
+      },
+      {
+        "id": 38,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.assembler\",\"ingredients\":[{\"Count\":2,\"Damage\":29019,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":1,\"Damage\":29874,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":0,\"Damage\":3,\"strId\":\"gregtech:gt.integrated_circuit\"},{\"Count\":\"144L\",\"neiFluidName\":\"molten.plastic\"}],\"result\":{\"Count\":0,\"Damage\":32718,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "output": "23:gregtech:gt.metaitem.01:32718:null",
+        "target": 64,
+        "outputPerRun": 1,
+        "inputs": {
+          "23:gregtech:gt.metaitem.01:29874:null": 8,
+          "23:gregtech:gt.metaitem.01:29019:null": 16
+        },
+        "returns": {},
+        "fluidInputsMb": {
+          "14:molten.plastic:null": 1152
+        },
+        "dependencies": [
+          39,
+          42
+        ]
+      },
+      {
+        "id": 55,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.blastfurnace\",\"ingredients\":[{\"Count\":1,\"Damage\":2037,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":1,\"Damage\":2039,\"strId\":\"gregtech:gt.metaitem.01\"}],\"result\":{\"Count\":0,\"Damage\":32190,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "output": "23:gregtech:gt.metaitem.03:32190:null",
+        "target": 0,
+        "outputPerRun": 1,
+        "inputs": {},
+        "returns": {},
+        "fluidInputsMb": {},
+        "dependencies": [],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.03:32190:null": 1
+        }
+      },
+      {
+        "id": 54,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.hammer\",\"ingredients\":[{\"Count\":1,\"Damage\":32190,\"strId\":\"gregtech:gt.metaitem.03\"}],\"result\":{\"Count\":0,\"Damage\":32191,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "output": "23:gregtech:gt.metaitem.03:32191:null",
+        "target": 2,
+        "outputPerRun": 4,
+        "inputs": {},
+        "returns": {},
+        "fluidInputsMb": {},
+        "dependencies": [
+          55
+        ],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.03:32191:null": 4
+        }
+      },
+      {
+        "id": 52,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.blastfurnace\",\"ingredients\":[{\"Count\":0,\"Damage\":2,\"strId\":\"gregtech:gt.integrated_circuit\"},{\"Count\":32,\"Damage\":2856,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":1,\"Damage\":32191,\"strId\":\"gregtech:gt.metaitem.03\"}],\"result\":{\"Count\":0,\"Damage\":32030,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "output": "23:gregtech:gt.metaitem.03:32030:null",
+        "target": 2,
+        "outputPerRun": 1,
+        "inputs": {
+          "23:gregtech:gt.metaitem.01:2856:null": 64,
+          "23:gregtech:gt.metaitem.03:32191:null": 2
+        },
+        "returns": {},
+        "fluidInputsMb": {},
+        "dependencies": [
+          54
+        ],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.03:32030:null": 1
+        }
+      },
+      {
+        "id": 51,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.fakecuttingsaw\",\"ingredients\":[{\"Count\":1,\"Damage\":32030,\"strId\":\"gregtech:gt.metaitem.03\"},{\"Count\":\"37L\",\"neiFluidName\":\"water\"}],\"result\":{\"Count\":0,\"Damage\":32033,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "output": "23:gregtech:gt.metaitem.01:2856:null",
+        "multipleOutputs": true,
+        "target": 11,
+        "outputPerRun": 4,
+        "inputs": {
+          "23:gregtech:gt.metaitem.03:32030:null": 2
+        },
+        "returns": {},
+        "fluidInputsMb": {
+          "5:water:null": 74
+        },
+        "dependencies": [
+          52
+        ],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.03:32033:null": 16,
+          "23:gregtech:gt.metaitem.01:2856:null": 4
+        }
+      },
+      {
+        "id": 50,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.blastfurnace\",\"ingredients\":[{\"Count\":0,\"Damage\":1,\"strId\":\"gregtech:gt.integrated_circuit\"},{\"Count\":1,\"Damage\":2856,\"strId\":\"gregtech:gt.metaitem.01\"}],\"result\":{\"Count\":0,\"Damage\":12856,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "output": "23:gregtech:gt.metaitem.01:12856:null",
+        "target": 11,
+        "outputPerRun": 1,
+        "inputs": {
+          "23:gregtech:gt.metaitem.01:2856:null": 11
+        },
+        "returns": {},
+        "fluidInputsMb": {},
+        "dependencies": [
+          51
+        ],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.01:12856:null": 1
+        }
+      },
+      {
+        "id": 49,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.vacuumfreezer\",\"ingredients\":[{\"Count\":1,\"Damage\":12856,\"strId\":\"gregtech:gt.metaitem.01\"}],\"result\":{\"Count\":0,\"Damage\":11856,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "output": "23:gregtech:gt.metaitem.01:11856:null",
+        "target": 11,
+        "outputPerRun": 1,
+        "inputs": {
+          "23:gregtech:gt.metaitem.01:12856:null": 11
+        },
+        "returns": {},
+        "fluidInputsMb": {},
+        "dependencies": [
+          50
+        ],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.01:11856:null": 1
+        }
+      },
+      {
+        "id": 48,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.metalbender\",\"ingredients\":[{\"Count\":0,\"Damage\":1,\"strId\":\"gregtech:gt.integrated_circuit\"},{\"Count\":1,\"Damage\":11856,\"strId\":\"gregtech:gt.metaitem.01\"}],\"result\":{\"Count\":0,\"Damage\":17856,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "output": "23:gregtech:gt.metaitem.01:17856:null",
+        "target": 11,
+        "outputPerRun": 1,
+        "inputs": {
+          "23:gregtech:gt.metaitem.01:11856:null": 11
+        },
+        "returns": {},
+        "fluidInputsMb": {},
+        "dependencies": [
+          49
+        ],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.01:17856:null": 1
+        }
+      },
+      {
+        "id": 59,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.wiremill\",\"ingredients\":[{\"Count\":1,\"Damage\":11057,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":0,\"Damage\":3,\"strId\":\"gregtech:gt.integrated_circuit\"}],\"result\":{\"Count\":0,\"Damage\":19057,\"strId\":\"gregtech:gt.metaitem.02\"}}",
+        "output": "23:gregtech:gt.metaitem.02:19057:null",
+        "target": 88,
+        "outputPerRun": 8,
+        "inputs": {
+          "23:gregtech:gt.metaitem.01:11057:null": 11
+        },
+        "returns": {},
+        "fluidInputsMb": {},
+        "dependencies": [],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.02:19057:null": 8
+        }
+      },
+      {
+        "id": 47,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.assembler\",\"ingredients\":[{\"Count\":1,\"Damage\":17856,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":8,\"Damage\":19057,\"strId\":\"gregtech:gt.metaitem.02\"},{\"Count\":0,\"Damage\":2,\"strId\":\"gregtech:gt.integrated_circuit\"},{\"Count\":\"144L\",\"neiFluidName\":\"molten.plastic\"}],\"result\":{\"Count\":0,\"Damage\":32717,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "output": "23:gregtech:gt.metaitem.01:32717:null",
+        "target": 64,
+        "outputPerRun": 1,
+        "inputs": {
+          "23:gregtech:gt.metaitem.01:17856:null": 11,
+          "23:gregtech:gt.metaitem.02:19057:null": 88
+        },
+        "returns": {},
+        "fluidInputsMb": {
+          "14:molten.plastic:null": 1584
+        },
+        "dependencies": [
+          48,
+          59
+        ]
+      },
+      {
+        "id": 62,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.wiremill\",\"ingredients\":[{\"Count\":1,\"Damage\":11308,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":0,\"Damage\":3,\"strId\":\"gregtech:gt.integrated_circuit\"}],\"result\":{\"Count\":0,\"Damage\":19308,\"strId\":\"gregtech:gt.metaitem.02\"}}",
+        "output": "23:gregtech:gt.metaitem.02:19308:null",
+        "target": 64,
+        "outputPerRun": 8,
+        "inputs": {
+          "23:gregtech:gt.metaitem.01:11308:null": 8
+        },
+        "returns": {},
+        "fluidInputsMb": {},
+        "dependencies": [],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.02:19308:null": 8
+        }
+      },
+      {
+        "id": 0,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.circuitassembler\",\"ingredients\":[{\"Count\":4,\"Damage\":19308,\"strId\":\"gregtech:gt.metaitem.02\"},{\"Count\":4,\"Damage\":32011,\"strId\":\"gregtech:gt.metaitem.03\"},{\"Count\":4,\"Damage\":32018,\"strId\":\"gregtech:gt.metaitem.03\"},{\"Count\":4,\"Damage\":32020,\"strId\":\"gregtech:gt.metaitem.03\"},{\"Count\":1,\"Damage\":32045,\"strId\":\"gregtech:gt.metaitem.03\"},{\"Count\":1,\"Damage\":32106,\"strId\":\"gregtech:gt.metaitem.03\"},{\"Count\":\"288L\",\"neiFluidName\":\"molten.lead\"}],\"result\":{\"Count\":0,\"Damage\":32080,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "output": "23:gregtech:gt.metaitem.03:32080:null",
+        "target": 16,
+        "outputPerRun": 1,
+        "inputs": {
+          "23:gregtech:gt.metaitem.03:32106:null": 16,
+          "23:gregtech:gt.metaitem.03:32045:null": 16,
+          "23:gregtech:gt.metaitem.03:32011:null": 64,
+          "23:gregtech:gt.metaitem.01:32718:null": 64,
+          "23:gregtech:gt.metaitem.01:32717:null": 64,
+          "23:gregtech:gt.metaitem.02:19308:null": 64
+        },
+        "returns": {},
+        "fluidInputsMb": {
+          "10:molten.tin:null": 2304
+        },
+        "dependencies": [
+          1,
+          18,
+          29,
+          38,
+          47,
+          62
+        ],
+        "outputItemsPerRun": {
+          "23:gregtech:gt.metaitem.03:32080:null": 1
+        }
+      }
+    ],
+    "stockOnlyNodes": {
+      "64": "10:molten.tin:null",
+      "4": "14:molten.plastic:null",
+      "6": "23:gregtech:gt.metaitem.01:11035:null",
+      "8": "17:Natura:barleyFood:4:null",
+      "9": "6:oxygen:null",
+      "10": "5:water:null",
+      "12": "23:gregtech:gt.metaitem.01:11035:null",
+      "14": "23:gregtech:gt.metaitem.01:2032:null",
+      "16": "8:hydrogen:null",
+      "17": "8:chlorine:null",
+      "28": "9:lubricant:null",
+      "27": "5:water:null",
+      "22": "23:gregtech:gt.metaitem.01:2856:null",
+      "25": "23:gregtech:gt.metaitem.01:2037:null",
+      "26": "23:gregtech:gt.metaitem.01:2039:null",
+      "37": "14:molten.plastic:null",
+      "32": "17:minecraft:diamond:0:null",
+      "35": "20:minecraft:gold_ingot:0:null",
+      "36": "23:gregtech:gt.metaitem.01:2054:null",
+      "46": "14:molten.plastic:null",
+      "41": "14:molten.plastic:null",
+      "44": "23:gregtech:gt.metaitem.01:2697:null",
+      "45": "23:gregtech:gt.metaitem.01:2699:null",
+      "61": "14:molten.plastic:null",
+      "58": "5:water:null",
+      "53": "23:gregtech:gt.metaitem.01:2856:null",
+      "60": "23:gregtech:gt.metaitem.01:11057:null",
+      "63": "23:gregtech:gt.metaitem.01:11308:null"
+    },
+    "configurationOnly": true,
+    "configurationSnapshotKey": "edab87e8a5065cb96ff1f275d471ecc50cb01d0e3ce12fc9b4657422f0268e61"
+  },
+  "route": {
+    "schema": 8,
+    "worldKey": "formal-test-world",
+    "playerUuid": "00000000-0000-0000-0000-000000000064",
+    "dimension": 0,
+    "nodes": [
+      {
+        "id": "00000000-0000-0000-0000-000000000065",
+        "kind": "BIND_CATALYST",
+        "identity": null,
+        "amount": 0,
+        "item": null,
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000066",
+        "kind": "FLUID_INPUT",
+        "identity": "14:molten.plastic:null",
+        "amount": 2304,
+        "item": null,
+        "fluid": {
+          "resourceKind": "FLUID",
+          "adapter": "forge-fluid-side",
+          "adapterVersion": 1,
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "x": 1,
+          "y": 70,
+          "z": 0,
+          "side": 0
+        },
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000067",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.01:17874:null",
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 1,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 6,
+          "side": 3,
+          "inventorySlots": 8
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000068",
+        "kind": "SET_CIRCUIT",
+        "identity": null,
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 2,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "gt-virtual-circuit",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": -1
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000069",
+        "kind": "FLUID_INPUT",
+        "identity": "8:hydrogen:null",
+        "amount": 12000,
+        "item": null,
+        "fluid": {
+          "resourceKind": "FLUID",
+          "adapter": "forge-fluid-side",
+          "adapterVersion": 1,
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "x": 3,
+          "y": 70,
+          "z": 0,
+          "side": 0
+        },
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000006a",
+        "kind": "FLUID_INPUT",
+        "identity": "8:chlorine:null",
+        "amount": 12000,
+        "item": null,
+        "fluid": {
+          "resourceKind": "FLUID",
+          "adapter": "forge-fluid-side",
+          "adapterVersion": 1,
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "x": 4,
+          "y": 70,
+          "z": 0,
+          "side": 0
+        },
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000006b",
+        "kind": "FLUID_OUTPUT",
+        "identity": "21:hydrochloricacid_gt5u:null",
+        "amount": 1000,
+        "item": null,
+        "fluid": {
+          "resourceKind": "FLUID",
+          "adapter": "forge-fluid-side",
+          "adapterVersion": 1,
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "x": 5,
+          "y": 70,
+          "z": 0,
+          "side": 0
+        },
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000006c",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:2032:null",
+        "amount": 4,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 2,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": 2,
+          "inventorySlots": 5
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000006d",
+        "kind": "FLUID_INPUT",
+        "identity": "21:hydrochloricacid_gt5u:null",
+        "amount": 3000,
+        "item": null,
+        "fluid": {
+          "resourceKind": "FLUID",
+          "adapter": "forge-fluid-side",
+          "adapterVersion": 1,
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "x": 3,
+          "y": 70,
+          "z": 0,
+          "side": 0
+        },
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000006e",
+        "kind": "COLLECT_OUTPUT",
+        "identity": null,
+        "amount": 0,
+        "item": null,
+        "fluid": null,
+        "collection": {
+          "resources": [
+            {
+              "fluid": true,
+              "identity": "15:ironiiichloride:null",
+              "amount": 1000
+            },
+            {
+              "fluid": true,
+              "identity": "8:hydrogen:null",
+              "amount": 3000
+            }
+          ],
+          "itemSlots": [],
+          "fluidPorts": [
+            {
+              "resourceKind": "FLUID",
+              "adapter": "forge-fluid-side",
+              "adapterVersion": 1,
+              "worldKey": "formal-test-world",
+              "dimension": 0,
+              "x": 5,
+              "y": 70,
+              "z": 0,
+              "side": 2
+            },
+            {
+              "resourceKind": "FLUID",
+              "adapter": "forge-fluid-side",
+              "adapterVersion": 1,
+              "worldKey": "formal-test-world",
+              "dimension": 0,
+              "x": 6,
+              "y": 70,
+              "z": 0,
+              "side": 2
+            },
+            {
+              "resourceKind": "FLUID",
+              "adapter": "forge-fluid-side",
+              "adapterVersion": 1,
+              "worldKey": "formal-test-world",
+              "dimension": 0,
+              "x": 7,
+              "y": 70,
+              "z": 0,
+              "side": 2
+            }
+          ]
+        }
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000006f",
+        "kind": "SET_CIRCUIT",
+        "identity": null,
+        "amount": 10,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 8,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "gt-virtual-circuit",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": -1
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000070",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:11035:null",
+        "amount": 24,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 8,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 5,
+          "side": 3,
+          "inventorySlots": 9
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000071",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.01:29035:null",
+        "amount": 4,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 8,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 7,
+          "side": 3,
+          "inventorySlots": 9
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000072",
+        "kind": "SET_CIRCUIT",
+        "identity": null,
+        "amount": 10,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 8,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "gt-virtual-circuit",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": -1
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000073",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:11035:null",
+        "amount": 16,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 8,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 5,
+          "side": 3,
+          "inventorySlots": 9
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000074",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.01:29035:null",
+        "amount": 4,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 8,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 7,
+          "side": 3,
+          "inventorySlots": 9
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000075",
+        "kind": "SET_CIRCUIT",
+        "identity": null,
+        "amount": 24,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 2,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "gt-virtual-circuit",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": -1
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000076",
+        "kind": "ITEM_INPUT",
+        "identity": "17:Natura:barleyFood:4:null",
+        "amount": 8,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 2,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": 2,
+          "inventorySlots": 5
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000077",
+        "kind": "FLUID_INPUT",
+        "identity": "6:oxygen:null",
+        "amount": 24000,
+        "item": null,
+        "fluid": {
+          "resourceKind": "FLUID",
+          "adapter": "forge-fluid-side",
+          "adapterVersion": 1,
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "x": 3,
+          "y": 70,
+          "z": 0,
+          "side": 0
+        },
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000078",
+        "kind": "FLUID_INPUT",
+        "identity": "5:water:null",
+        "amount": 8000,
+        "item": null,
+        "fluid": {
+          "resourceKind": "FLUID",
+          "adapter": "forge-fluid-side",
+          "adapterVersion": 1,
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "x": 4,
+          "y": 70,
+          "z": 0,
+          "side": 0
+        },
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000079",
+        "kind": "FLUID_OUTPUT",
+        "identity": "12:sulfuricacid:null",
+        "amount": 1000,
+        "item": null,
+        "fluid": {
+          "resourceKind": "FLUID",
+          "adapter": "forge-fluid-side",
+          "adapterVersion": 1,
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "x": 5,
+          "y": 70,
+          "z": 0,
+          "side": 0
+        },
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000007a",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:17874:null",
+        "amount": 16,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 2,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": 2,
+          "inventorySlots": 5
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000007a~slot1",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:29035:null",
+        "amount": 64,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 2,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 1,
+          "side": 2,
+          "inventorySlots": 5
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000007b",
+        "kind": "FLUID_INPUT",
+        "identity": "12:sulfuricacid:null",
+        "amount": 500,
+        "item": null,
+        "fluid": {
+          "resourceKind": "FLUID",
+          "adapter": "forge-fluid-side",
+          "adapterVersion": 1,
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "x": 3,
+          "y": 70,
+          "z": 0,
+          "side": 0
+        },
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000007c",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.03:32007:null",
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 9,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": 2,
+          "inventorySlots": 4
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000007d",
+        "kind": "FLUID_INPUT",
+        "identity": "15:ironiiichloride:null",
+        "amount": 250,
+        "item": null,
+        "fluid": {
+          "resourceKind": "FLUID",
+          "adapter": "forge-fluid-side",
+          "adapterVersion": 1,
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "x": 3,
+          "y": 70,
+          "z": 0,
+          "side": 0
+        },
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000007e",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.03:32007:null",
+        "amount": 16,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 2,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": 2,
+          "inventorySlots": 5
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000007e~slot1",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:29035:null",
+        "amount": 96,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 2,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 1,
+          "side": 2,
+          "inventorySlots": 5
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000007f",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.03:32106:null",
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 9,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": 2,
+          "inventorySlots": 4
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000080",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:2037:null",
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 10,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": 2,
+          "inventorySlots": 5
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000080~slot1",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:2039:null",
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 10,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 1,
+          "side": 2,
+          "inventorySlots": 5
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000081",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.03:32190:null",
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 11,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": 0,
+          "inventorySlots": 4
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000082",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:2037:null",
+        "amount": 0,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 10,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": 2,
+          "inventorySlots": 5
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000082~slot1",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:2039:null",
+        "amount": 0,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 10,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 1,
+          "side": 2,
+          "inventorySlots": 5
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000083",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.03:32190:null",
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 11,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": 0,
+          "inventorySlots": 4
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000084",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.03:32190:null",
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 12,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 5,
+          "side": 3,
+          "inventorySlots": 8
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000085",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.03:32191:null",
+        "amount": 4,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 12,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 6,
+          "side": 3,
+          "inventorySlots": 8
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000086",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.03:32190:null",
+        "amount": 0,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 12,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 5,
+          "side": 3,
+          "inventorySlots": 8
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000087",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.03:32191:null",
+        "amount": 4,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 12,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 6,
+          "side": 3,
+          "inventorySlots": 8
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000088",
+        "kind": "SET_CIRCUIT",
+        "identity": null,
+        "amount": 2,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 10,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "gt-virtual-circuit",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": -1
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000089",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:2856:null",
+        "amount": 32,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 10,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": 2,
+          "inventorySlots": 5
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000089~slot1",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.03:32191:null",
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 10,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 1,
+          "side": 2,
+          "inventorySlots": 5
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000008a",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.03:32030:null",
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 11,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": 0,
+          "inventorySlots": 4
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000008b",
+        "kind": "SET_CIRCUIT",
+        "identity": null,
+        "amount": 2,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 10,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "gt-virtual-circuit",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": -1
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000008c",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:2856:null",
+        "amount": 64,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 10,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": 2,
+          "inventorySlots": 5
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000008c~slot1",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.03:32191:null",
+        "amount": 2,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 10,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 1,
+          "side": 2,
+          "inventorySlots": 5
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000008d",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.03:32030:null",
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 11,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": 0,
+          "inventorySlots": 4
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000008e",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.03:32030:null",
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 13,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 5,
+          "side": 2,
+          "inventorySlots": 12
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000008f",
+        "kind": "FLUID_INPUT",
+        "identity": "5:water:null",
+        "amount": 37,
+        "item": null,
+        "fluid": {
+          "resourceKind": "FLUID",
+          "adapter": "forge-fluid-side",
+          "adapterVersion": 1,
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "x": 13,
+          "y": 70,
+          "z": 0,
+          "side": 0
+        },
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000090",
+        "kind": "COLLECT_OUTPUT",
+        "identity": null,
+        "amount": 0,
+        "item": null,
+        "fluid": null,
+        "collection": {
+          "resources": [
+            {
+              "fluid": false,
+              "identity": "23:gregtech:gt.metaitem.03:32033:null",
+              "amount": 16
+            },
+            {
+              "fluid": false,
+              "identity": "23:gregtech:gt.metaitem.01:2856:null",
+              "amount": 4
+            }
+          ],
+          "itemSlots": [
+            {
+              "worldKey": "formal-test-world",
+              "dimension": 0,
+              "location": "BLOCK",
+              "x": 13,
+              "y": 70,
+              "z": 0,
+              "playerUuid": null,
+              "adapter": "inventory-api",
+              "adapterVersion": 1,
+              "slot": 7,
+              "side": 4,
+              "inventorySlots": 12
+            },
+            {
+              "worldKey": "formal-test-world",
+              "dimension": 0,
+              "location": "BLOCK",
+              "x": 13,
+              "y": 70,
+              "z": 0,
+              "playerUuid": null,
+              "adapter": "inventory-api",
+              "adapterVersion": 1,
+              "slot": 8,
+              "side": 2,
+              "inventorySlots": 12
+            }
+          ],
+          "fluidPorts": []
+        }
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000091",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.03:32030:null",
+        "amount": 2,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 13,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 5,
+          "side": 2,
+          "inventorySlots": 12
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000092",
+        "kind": "FLUID_INPUT",
+        "identity": "5:water:null",
+        "amount": 74,
+        "item": null,
+        "fluid": {
+          "resourceKind": "FLUID",
+          "adapter": "forge-fluid-side",
+          "adapterVersion": 1,
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "x": 13,
+          "y": 70,
+          "z": 0,
+          "side": 0
+        },
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000093",
+        "kind": "COLLECT_OUTPUT",
+        "identity": null,
+        "amount": 0,
+        "item": null,
+        "fluid": null,
+        "collection": {
+          "resources": [
+            {
+              "fluid": false,
+              "identity": "23:gregtech:gt.metaitem.03:32033:null",
+              "amount": 16
+            },
+            {
+              "fluid": false,
+              "identity": "23:gregtech:gt.metaitem.01:2856:null",
+              "amount": 4
+            }
+          ],
+          "itemSlots": [
+            {
+              "worldKey": "formal-test-world",
+              "dimension": 0,
+              "location": "BLOCK",
+              "x": 13,
+              "y": 70,
+              "z": 0,
+              "playerUuid": null,
+              "adapter": "inventory-api",
+              "adapterVersion": 1,
+              "slot": 7,
+              "side": 4,
+              "inventorySlots": 12
+            },
+            {
+              "worldKey": "formal-test-world",
+              "dimension": 0,
+              "location": "BLOCK",
+              "x": 13,
+              "y": 70,
+              "z": 0,
+              "playerUuid": null,
+              "adapter": "inventory-api",
+              "adapterVersion": 1,
+              "slot": 8,
+              "side": 2,
+              "inventorySlots": 12
+            }
+          ],
+          "fluidPorts": []
+        }
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000094",
+        "kind": "BIND_CATALYST",
+        "identity": null,
+        "amount": 0,
+        "item": null,
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000095",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.03:32033:null",
+        "amount": 2,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 14,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 5,
+          "side": 1,
+          "inventorySlots": 11
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000096",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.03:32044:null",
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 14,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 9,
+          "side": 1,
+          "inventorySlots": 11
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000097",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.03:32044:null",
+        "amount": 2,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 13,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 5,
+          "side": 2,
+          "inventorySlots": 12
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000098",
+        "kind": "FLUID_INPUT",
+        "identity": "9:lubricant:null",
+        "amount": 168,
+        "item": null,
+        "fluid": {
+          "resourceKind": "FLUID",
+          "adapter": "forge-fluid-side",
+          "adapterVersion": 1,
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "x": 13,
+          "y": 70,
+          "z": 0,
+          "side": 0
+        },
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000099",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.03:32045:null",
+        "amount": 8,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 13,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 7,
+          "side": 4,
+          "inventorySlots": 12
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000009a",
+        "kind": "ITEM_INPUT",
+        "identity": "17:minecraft:diamond:0:null",
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 15,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 5,
+          "side": 3,
+          "inventorySlots": 10
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000009b",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.01:2500:null",
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 15,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 6,
+          "side": 3,
+          "inventorySlots": 10
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000009c",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:2500:null",
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 16,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 5,
+          "side": 1,
+          "inventorySlots": 14
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000009d",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.01:2010:null",
+        "amount": 64,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 16,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 7,
+          "side": 1,
+          "inventorySlots": 14
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000009e",
+        "kind": "ITEM_INPUT",
+        "identity": "20:minecraft:gold_ingot:0:null",
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 17,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 5,
+          "side": 3,
+          "inventorySlots": 9
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000009e~slot1",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:2054:null",
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 17,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 6,
+          "side": 3,
+          "inventorySlots": 9
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-00000000009f",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.01:11303:null",
+        "amount": 2,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 17,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 7,
+          "side": 3,
+          "inventorySlots": 9
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000a0",
+        "kind": "SET_CIRCUIT",
+        "identity": null,
+        "amount": 3,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 18,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "gt-virtual-circuit",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": -1
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:11303:null",
+        "amount": 2,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 18,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 5,
+          "side": 3,
+          "inventorySlots": 9
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000a2",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.02:19303:null",
+        "amount": 8,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 18,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 7,
+          "side": 3,
+          "inventorySlots": 9
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000a3",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:2010:null",
+        "amount": 4,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 19,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 5,
+          "side": 3,
+          "inventorySlots": 16
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000a3~slot1",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.02:19303:null",
+        "amount": 16,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 19,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 6,
+          "side": 3,
+          "inventorySlots": 16
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000a4",
+        "kind": "FLUID_INPUT",
+        "identity": "14:molten.plastic:null",
+        "amount": 1152,
+        "item": null,
+        "fluid": {
+          "resourceKind": "FLUID",
+          "adapter": "forge-fluid-side",
+          "adapterVersion": 1,
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "x": 19,
+          "y": 70,
+          "z": 0,
+          "side": 0
+        },
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000a5",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.03:32011:null",
+        "amount": 16,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 19,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 14,
+          "side": 3,
+          "inventorySlots": 16
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000a6",
+        "kind": "BIND_CATALYST",
+        "identity": null,
+        "amount": 0,
+        "item": null,
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000a7",
+        "kind": "FLUID_INPUT",
+        "identity": "14:molten.plastic:null",
+        "amount": 288,
+        "item": null,
+        "fluid": {
+          "resourceKind": "FLUID",
+          "adapter": "forge-fluid-side",
+          "adapterVersion": 1,
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "x": 1,
+          "y": 70,
+          "z": 0,
+          "side": 0
+        },
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000a8",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.01:11874:null",
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 1,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 6,
+          "side": 3,
+          "inventorySlots": 8
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000a9",
+        "kind": "SET_CIRCUIT",
+        "identity": null,
+        "amount": 10,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 8,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "gt-virtual-circuit",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": -1
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000aa",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:11874:null",
+        "amount": 2,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 8,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 5,
+          "side": 3,
+          "inventorySlots": 9
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000ab",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.01:29874:null",
+        "amount": 4,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 8,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 7,
+          "side": 3,
+          "inventorySlots": 9
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000ac",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:2697:null",
+        "amount": 10,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 10,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": 2,
+          "inventorySlots": 5
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000ac~slot1",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:2699:null",
+        "amount": 5,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 10,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 1,
+          "side": 2,
+          "inventorySlots": 5
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000ad",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.01:11019:null",
+        "amount": 4,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 11,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": 0,
+          "inventorySlots": 4
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000ae",
+        "kind": "SET_CIRCUIT",
+        "identity": null,
+        "amount": 10,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 8,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "gt-virtual-circuit",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": -1
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000af",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:11019:null",
+        "amount": 4,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 8,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 5,
+          "side": 3,
+          "inventorySlots": 9
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000b0",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.01:29019:null",
+        "amount": 4,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 8,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 7,
+          "side": 3,
+          "inventorySlots": 9
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000b1",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:29874:null",
+        "amount": 8,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 19,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 5,
+          "side": 3,
+          "inventorySlots": 16
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000b1~slot1",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:29019:null",
+        "amount": 16,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 19,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 6,
+          "side": 3,
+          "inventorySlots": 16
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000b2",
+        "kind": "FLUID_INPUT",
+        "identity": "14:molten.plastic:null",
+        "amount": 1152,
+        "item": null,
+        "fluid": {
+          "resourceKind": "FLUID",
+          "adapter": "forge-fluid-side",
+          "adapterVersion": 1,
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "x": 19,
+          "y": 70,
+          "z": 0,
+          "side": 0
+        },
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000b3",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.01:32718:null",
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 19,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 14,
+          "side": 3,
+          "inventorySlots": 16
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000b4",
+        "kind": "SET_CIRCUIT",
+        "identity": null,
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 10,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "gt-virtual-circuit",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": -1
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000b5",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:2856:null",
+        "amount": 11,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 10,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": 2,
+          "inventorySlots": 5
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000b6",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.01:12856:null",
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 11,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": 0,
+          "inventorySlots": 4
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000b7",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:12856:null",
+        "amount": 11,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 20,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": 2,
+          "inventorySlots": 2
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000b8",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.01:11856:null",
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 21,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": 2,
+          "inventorySlots": 1
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000b9",
+        "kind": "SET_CIRCUIT",
+        "identity": null,
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 8,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "gt-virtual-circuit",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": -1
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000ba",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:11856:null",
+        "amount": 11,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 8,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 5,
+          "side": 3,
+          "inventorySlots": 9
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000bb",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.01:17856:null",
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 8,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 7,
+          "side": 3,
+          "inventorySlots": 9
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000bc",
+        "kind": "SET_CIRCUIT",
+        "identity": null,
+        "amount": 3,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 18,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "gt-virtual-circuit",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": -1
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000bd",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:11057:null",
+        "amount": 11,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 18,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 5,
+          "side": 3,
+          "inventorySlots": 9
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000be",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.02:19057:null",
+        "amount": 8,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 18,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 7,
+          "side": 3,
+          "inventorySlots": 9
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000bf",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:17856:null",
+        "amount": 11,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 19,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 5,
+          "side": 3,
+          "inventorySlots": 16
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000bf~slot1",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.02:19057:null",
+        "amount": 88,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 19,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 6,
+          "side": 3,
+          "inventorySlots": 16
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000c0",
+        "kind": "FLUID_INPUT",
+        "identity": "14:molten.plastic:null",
+        "amount": 1584,
+        "item": null,
+        "fluid": {
+          "resourceKind": "FLUID",
+          "adapter": "forge-fluid-side",
+          "adapterVersion": 1,
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "x": 19,
+          "y": 70,
+          "z": 0,
+          "side": 0
+        },
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000c1",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.01:32717:null",
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 19,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 14,
+          "side": 3,
+          "inventorySlots": 16
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000c2",
+        "kind": "SET_CIRCUIT",
+        "identity": null,
+        "amount": 3,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 18,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "gt-virtual-circuit",
+          "adapterVersion": 1,
+          "slot": 0,
+          "side": -1
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000c3",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:11308:null",
+        "amount": 8,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 18,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 5,
+          "side": 3,
+          "inventorySlots": 9
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000c4",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.02:19308:null",
+        "amount": 8,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 18,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 7,
+          "side": 3,
+          "inventorySlots": 9
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000c5",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.03:32106:null",
+        "amount": 16,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 22,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 5,
+          "side": 2,
+          "inventorySlots": 13
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000c5~slot1",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.03:32045:null",
+        "amount": 16,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 22,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 6,
+          "side": 2,
+          "inventorySlots": 13
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000c5~slot2",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.03:32011:null",
+        "amount": 64,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 22,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 7,
+          "side": 2,
+          "inventorySlots": 13
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000c5~slot3",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:32718:null",
+        "amount": 64,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 22,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 8,
+          "side": 2,
+          "inventorySlots": 13
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000c5~slot4",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.01:32717:null",
+        "amount": 64,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 22,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 9,
+          "side": 2,
+          "inventorySlots": 13
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000c5~slot5",
+        "kind": "ITEM_INPUT",
+        "identity": "23:gregtech:gt.metaitem.02:19308:null",
+        "amount": 64,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 22,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 10,
+          "side": 2,
+          "inventorySlots": 13
+        },
+        "fluid": null,
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000c6",
+        "kind": "FLUID_INPUT",
+        "identity": "10:molten.tin:null",
+        "amount": 2304,
+        "item": null,
+        "fluid": {
+          "resourceKind": "FLUID",
+          "adapter": "forge-fluid-side",
+          "adapterVersion": 1,
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "x": 22,
+          "y": 70,
+          "z": 0,
+          "side": 0
+        },
+        "collection": null
+      },
+      {
+        "id": "00000000-0000-0000-0000-0000000000c7",
+        "kind": "ITEM_OUTPUT",
+        "identity": "23:gregtech:gt.metaitem.03:32080:null",
+        "amount": 1,
+        "item": {
+          "worldKey": "formal-test-world",
+          "dimension": 0,
+          "location": "BLOCK",
+          "x": 22,
+          "y": 70,
+          "z": 0,
+          "playerUuid": null,
+          "adapter": "inventory-api",
+          "adapterVersion": 1,
+          "slot": 11,
+          "side": 2,
+          "inventorySlots": 13
+        },
+        "fluid": null,
+        "collection": null
+      }
+    ],
+    "receiver": null,
+    "receivingSlots": [],
+    "catalysts": [
+      {
+        "recipeNodeId": 3,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.fluidsolidifier\",\"ingredients\":[{\"Count\":0,\"Damage\":32301,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":\"144L\",\"neiFluidName\":\"molten.plastic\"}],\"result\":{\"Count\":0,\"Damage\":17874,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "slots": {
+          "23:gregtech:gt.metaitem.01:32301:null": {
+            "worldKey": "formal-test-world",
+            "dimension": 0,
+            "location": "BLOCK",
+            "x": 1,
+            "y": 70,
+            "z": 0,
+            "playerUuid": null,
+            "adapter": "inventory-api",
+            "adapterVersion": 1,
+            "slot": 5,
+            "side": 3,
+            "inventorySlots": 8
+          }
+        },
+        "setup": "00000000-0000-0000-0000-000000000065"
+      },
+      {
+        "recipeNodeId": 19,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.laserengraver\",\"ingredients\":[{\"Count\":1,\"Damage\":32033,\"strId\":\"gregtech:gt.metaitem.03\"},{\"Count\":0,\"Damage\":4,\"strId\":\"bartworks:gt.bwMetaGeneratedlens\"}],\"result\":{\"Count\":0,\"Damage\":32044,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "slots": {
+          "23:gregtech:gt.metaitem.01:24500:null": {
+            "worldKey": "formal-test-world",
+            "dimension": 0,
+            "location": "BLOCK",
+            "x": 14,
+            "y": 70,
+            "z": 0,
+            "playerUuid": null,
+            "adapter": "inventory-api",
+            "adapterVersion": 1,
+            "slot": 6,
+            "side": 2,
+            "inventorySlots": 11
+          }
+        },
+        "setup": "00000000-0000-0000-0000-000000000094"
+      },
+      {
+        "recipeNodeId": 40,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.fluidsolidifier\",\"ingredients\":[{\"Count\":0,\"Damage\":32306,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":\"144L\",\"neiFluidName\":\"molten.plastic\"}],\"result\":{\"Count\":0,\"Damage\":11874,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "slots": {
+          "23:gregtech:gt.metaitem.01:32306:null": {
+            "worldKey": "formal-test-world",
+            "dimension": 0,
+            "location": "BLOCK",
+            "x": 1,
+            "y": 70,
+            "z": 0,
+            "playerUuid": null,
+            "adapter": "inventory-api",
+            "adapterVersion": 1,
+            "slot": 5,
+            "side": 3,
+            "inventorySlots": 8
+          }
+        },
+        "setup": "00000000-0000-0000-0000-0000000000a6"
+      }
+    ],
+    "recipes": [
+      {
+        "recipeNodeId": 3,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.fluidsolidifier\",\"ingredients\":[{\"Count\":0,\"Damage\":32301,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":\"144L\",\"neiFluidName\":\"molten.plastic\"}],\"result\":{\"Count\":0,\"Damage\":17874,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-000000000065",
+          "00000000-0000-0000-0000-000000000066",
+          "00000000-0000-0000-0000-000000000067"
+        ],
+        "capacities": {
+          "fluid:17:formal-test-world:0:1:70:0:0:14:molten.plastic:null": {
+            "fluid": true,
+            "stackLimit": 0,
+            "slotLimit": 0,
+            "tankCapacity": 128000
+          },
+          "item:17:formal-test-world:0:BLOCK:1:70:0:6:23:gregtech:gt.metaitem.01:17874:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {},
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 15,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.largechemicalreactor\",\"ingredients\":[{\"Count\":0,\"Damage\":1,\"strId\":\"gregtech:gt.integrated_circuit\"},{\"Count\":\"1000L\",\"neiFluidName\":\"chlorine\"},{\"Count\":\"1000L\",\"neiFluidName\":\"hydrogen\"}],\"result\":{\"Count\":\"0L\",\"neiFluidName\":\"hydrochloricacid_gt5u\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-000000000068",
+          "00000000-0000-0000-0000-000000000069",
+          "00000000-0000-0000-0000-00000000006a",
+          "00000000-0000-0000-0000-00000000006b"
+        ],
+        "capacities": {
+          "fluid:17:formal-test-world:0:3:70:0:0:8:hydrogen:null": {
+            "fluid": true,
+            "stackLimit": 0,
+            "slotLimit": 0,
+            "tankCapacity": 8000
+          },
+          "fluid:17:formal-test-world:0:4:70:0:0:8:chlorine:null": {
+            "fluid": true,
+            "stackLimit": 0,
+            "slotLimit": 0,
+            "tankCapacity": 8000
+          },
+          "fluid:17:formal-test-world:0:5:70:0:0:21:hydrochloricacid_gt5u:null": {
+            "fluid": true,
+            "stackLimit": 0,
+            "slotLimit": 0,
+            "tankCapacity": 8000
+          }
+        },
+        "itemOutputs": {},
+        "fluidOutputs": {
+          "21:hydrochloricacid_gt5u:null": 1000
+        }
+      },
+      {
+        "recipeNodeId": 13,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.largechemicalreactor\",\"ingredients\":[{\"Count\":1,\"Damage\":2032,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":\"3000L\",\"neiFluidName\":\"hydrochloricacid_gt5u\"}],\"result\":{\"Count\":\"0L\",\"neiFluidName\":\"ironiiichloride\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-00000000006c",
+          "00000000-0000-0000-0000-00000000006d",
+          "00000000-0000-0000-0000-00000000006e"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:2:70:0:0:23:gregtech:gt.metaitem.01:2032:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "fluid:17:formal-test-world:0:3:70:0:0:21:hydrochloricacid_gt5u:null": {
+            "fluid": true,
+            "stackLimit": 0,
+            "slotLimit": 0,
+            "tankCapacity": 8000
+          },
+          "fluid:17:formal-test-world:0:5:70:0:2:15:ironiiichloride:null": {
+            "fluid": true,
+            "stackLimit": 0,
+            "slotLimit": 0,
+            "tankCapacity": 8000
+          },
+          "fluid:17:formal-test-world:0:6:70:0:2:15:ironiiichloride:null": {
+            "fluid": true,
+            "stackLimit": 0,
+            "slotLimit": 0,
+            "tankCapacity": 8000
+          },
+          "fluid:17:formal-test-world:0:7:70:0:2:15:ironiiichloride:null": {
+            "fluid": true,
+            "stackLimit": 0,
+            "slotLimit": 0,
+            "tankCapacity": 8000
+          },
+          "fluid:17:formal-test-world:0:5:70:0:2:8:hydrogen:null": {
+            "fluid": true,
+            "stackLimit": 0,
+            "slotLimit": 0,
+            "tankCapacity": 8000
+          },
+          "fluid:17:formal-test-world:0:6:70:0:2:8:hydrogen:null": {
+            "fluid": true,
+            "stackLimit": 0,
+            "slotLimit": 0,
+            "tankCapacity": 8000
+          },
+          "fluid:17:formal-test-world:0:7:70:0:2:8:hydrogen:null": {
+            "fluid": true,
+            "stackLimit": 0,
+            "slotLimit": 0,
+            "tankCapacity": 8000
+          }
+        },
+        "itemOutputs": {},
+        "fluidOutputs": {
+          "15:ironiiichloride:null": 1000,
+          "8:hydrogen:null": 3000
+        }
+      },
+      {
+        "recipeNodeId": 11,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.metalbender\",\"ingredients\":[{\"Count\":0,\"Damage\":10,\"strId\":\"gregtech:gt.integrated_circuit\"},{\"Count\":1,\"Damage\":11035,\"strId\":\"gregtech:gt.metaitem.01\"}],\"result\":{\"Count\":0,\"Damage\":29035,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-00000000006f",
+          "00000000-0000-0000-0000-000000000070",
+          "00000000-0000-0000-0000-000000000071"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:8:70:0:5:23:gregtech:gt.metaitem.01:11035:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:8:70:0:7:23:gregtech:gt.metaitem.01:29035:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.01:29035:null": 4
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 5,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.metalbender\",\"ingredients\":[{\"Count\":0,\"Damage\":10,\"strId\":\"gregtech:gt.integrated_circuit\"},{\"Count\":1,\"Damage\":11035,\"strId\":\"gregtech:gt.metaitem.01\"}],\"result\":{\"Count\":0,\"Damage\":29035,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-000000000072",
+          "00000000-0000-0000-0000-000000000073",
+          "00000000-0000-0000-0000-000000000074"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:8:70:0:5:23:gregtech:gt.metaitem.01:11035:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:8:70:0:7:23:gregtech:gt.metaitem.01:29035:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.01:29035:null": 4
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 7,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.largechemicalreactor\",\"ingredients\":[{\"Count\":0,\"Damage\":24,\"strId\":\"gregtech:gt.integrated_circuit\"},{\"Count\":1,\"Damage\":4,\"strId\":\"Natura:barleyFood\"},{\"Count\":\"3000L\",\"neiFluidName\":\"oxygen\"},{\"Count\":\"1000L\",\"neiFluidName\":\"water\"}],\"result\":{\"Count\":\"0L\",\"neiFluidName\":\"sulfuricacid\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-000000000075",
+          "00000000-0000-0000-0000-000000000076",
+          "00000000-0000-0000-0000-000000000077",
+          "00000000-0000-0000-0000-000000000078",
+          "00000000-0000-0000-0000-000000000079"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:2:70:0:0:17:Natura:barleyFood:4:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "fluid:17:formal-test-world:0:3:70:0:0:6:oxygen:null": {
+            "fluid": true,
+            "stackLimit": 0,
+            "slotLimit": 0,
+            "tankCapacity": 8000
+          },
+          "fluid:17:formal-test-world:0:4:70:0:0:5:water:null": {
+            "fluid": true,
+            "stackLimit": 0,
+            "slotLimit": 0,
+            "tankCapacity": 8000
+          },
+          "fluid:17:formal-test-world:0:5:70:0:0:12:sulfuricacid:null": {
+            "fluid": true,
+            "stackLimit": 0,
+            "slotLimit": 0,
+            "tankCapacity": 8000
+          }
+        },
+        "itemOutputs": {},
+        "fluidOutputs": {
+          "12:sulfuricacid:null": 1000
+        }
+      },
+      {
+        "recipeNodeId": 2,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.largechemicalreactor\",\"ingredients\":[{\"Count\":1,\"Damage\":17874,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":4,\"Damage\":29035,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":\"500L\",\"neiFluidName\":\"sulfuricacid\"}],\"result\":{\"Count\":0,\"Damage\":32007,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-00000000007a",
+          "00000000-0000-0000-0000-00000000007a~slot1",
+          "00000000-0000-0000-0000-00000000007b",
+          "00000000-0000-0000-0000-00000000007c"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:2:70:0:0:23:gregtech:gt.metaitem.01:17874:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:2:70:0:1:23:gregtech:gt.metaitem.01:29035:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "fluid:17:formal-test-world:0:3:70:0:0:12:sulfuricacid:null": {
+            "fluid": true,
+            "stackLimit": 0,
+            "slotLimit": 0,
+            "tankCapacity": 8000
+          },
+          "item:17:formal-test-world:0:BLOCK:9:70:0:0:23:gregtech:gt.metaitem.03:32007:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.03:32007:null": 1
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 1,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.largechemicalreactor\",\"ingredients\":[{\"Count\":6,\"Damage\":29035,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":1,\"Damage\":32007,\"strId\":\"gregtech:gt.metaitem.03\"},{\"Count\":\"250L\",\"neiFluidName\":\"ironiiichloride\"}],\"result\":{\"Count\":0,\"Damage\":32106,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-00000000007d",
+          "00000000-0000-0000-0000-00000000007e",
+          "00000000-0000-0000-0000-00000000007e~slot1",
+          "00000000-0000-0000-0000-00000000007f"
+        ],
+        "capacities": {
+          "fluid:17:formal-test-world:0:3:70:0:0:15:ironiiichloride:null": {
+            "fluid": true,
+            "stackLimit": 0,
+            "slotLimit": 0,
+            "tankCapacity": 8000
+          },
+          "item:17:formal-test-world:0:BLOCK:2:70:0:0:23:gregtech:gt.metaitem.03:32007:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:2:70:0:1:23:gregtech:gt.metaitem.01:29035:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:9:70:0:0:23:gregtech:gt.metaitem.03:32106:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.03:32106:null": 1
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 24,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.blastfurnace\",\"ingredients\":[{\"Count\":1,\"Damage\":2037,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":1,\"Damage\":2039,\"strId\":\"gregtech:gt.metaitem.01\"}],\"result\":{\"Count\":0,\"Damage\":32190,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-000000000080",
+          "00000000-0000-0000-0000-000000000080~slot1",
+          "00000000-0000-0000-0000-000000000081"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:10:70:0:0:23:gregtech:gt.metaitem.01:2037:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:10:70:0:1:23:gregtech:gt.metaitem.01:2039:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:11:70:0:0:23:gregtech:gt.metaitem.03:32190:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.03:32190:null": 1
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 55,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.blastfurnace\",\"ingredients\":[{\"Count\":1,\"Damage\":2037,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":1,\"Damage\":2039,\"strId\":\"gregtech:gt.metaitem.01\"}],\"result\":{\"Count\":0,\"Damage\":32190,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-000000000082",
+          "00000000-0000-0000-0000-000000000082~slot1",
+          "00000000-0000-0000-0000-000000000083"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:10:70:0:0:23:gregtech:gt.metaitem.01:2037:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:10:70:0:1:23:gregtech:gt.metaitem.01:2039:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:11:70:0:0:23:gregtech:gt.metaitem.03:32190:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.03:32190:null": 1
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 23,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.hammer\",\"ingredients\":[{\"Count\":1,\"Damage\":32190,\"strId\":\"gregtech:gt.metaitem.03\"}],\"result\":{\"Count\":0,\"Damage\":32191,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-000000000084",
+          "00000000-0000-0000-0000-000000000085"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:12:70:0:5:23:gregtech:gt.metaitem.03:32190:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:12:70:0:6:23:gregtech:gt.metaitem.03:32191:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.03:32191:null": 4
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 54,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.hammer\",\"ingredients\":[{\"Count\":1,\"Damage\":32190,\"strId\":\"gregtech:gt.metaitem.03\"}],\"result\":{\"Count\":0,\"Damage\":32191,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-000000000086",
+          "00000000-0000-0000-0000-000000000087"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:12:70:0:5:23:gregtech:gt.metaitem.03:32190:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:12:70:0:6:23:gregtech:gt.metaitem.03:32191:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.03:32191:null": 4
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 21,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.blastfurnace\",\"ingredients\":[{\"Count\":0,\"Damage\":2,\"strId\":\"gregtech:gt.integrated_circuit\"},{\"Count\":32,\"Damage\":2856,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":1,\"Damage\":32191,\"strId\":\"gregtech:gt.metaitem.03\"}],\"result\":{\"Count\":0,\"Damage\":32030,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-000000000088",
+          "00000000-0000-0000-0000-000000000089",
+          "00000000-0000-0000-0000-000000000089~slot1",
+          "00000000-0000-0000-0000-00000000008a"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:10:70:0:0:23:gregtech:gt.metaitem.01:2856:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:10:70:0:1:23:gregtech:gt.metaitem.03:32191:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:11:70:0:0:23:gregtech:gt.metaitem.03:32030:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.03:32030:null": 1
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 52,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.blastfurnace\",\"ingredients\":[{\"Count\":0,\"Damage\":2,\"strId\":\"gregtech:gt.integrated_circuit\"},{\"Count\":32,\"Damage\":2856,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":1,\"Damage\":32191,\"strId\":\"gregtech:gt.metaitem.03\"}],\"result\":{\"Count\":0,\"Damage\":32030,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-00000000008b",
+          "00000000-0000-0000-0000-00000000008c",
+          "00000000-0000-0000-0000-00000000008c~slot1",
+          "00000000-0000-0000-0000-00000000008d"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:10:70:0:0:23:gregtech:gt.metaitem.01:2856:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:10:70:0:1:23:gregtech:gt.metaitem.03:32191:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:11:70:0:0:23:gregtech:gt.metaitem.03:32030:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.03:32030:null": 1
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 20,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.fakecuttingsaw\",\"ingredients\":[{\"Count\":1,\"Damage\":32030,\"strId\":\"gregtech:gt.metaitem.03\"},{\"Count\":\"37L\",\"neiFluidName\":\"water\"}],\"result\":{\"Count\":0,\"Damage\":32033,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-00000000008e",
+          "00000000-0000-0000-0000-00000000008f",
+          "00000000-0000-0000-0000-000000000090"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:13:70:0:5:23:gregtech:gt.metaitem.03:32030:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "fluid:17:formal-test-world:0:13:70:0:0:5:water:null": {
+            "fluid": true,
+            "stackLimit": 0,
+            "slotLimit": 0,
+            "tankCapacity": 128000
+          },
+          "item:17:formal-test-world:0:BLOCK:13:70:0:7:23:gregtech:gt.metaitem.03:32033:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:13:70:0:8:23:gregtech:gt.metaitem.03:32033:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:13:70:0:7:23:gregtech:gt.metaitem.01:2856:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:13:70:0:8:23:gregtech:gt.metaitem.01:2856:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.03:32033:null": 16,
+          "23:gregtech:gt.metaitem.01:2856:null": 4
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 51,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.fakecuttingsaw\",\"ingredients\":[{\"Count\":1,\"Damage\":32030,\"strId\":\"gregtech:gt.metaitem.03\"},{\"Count\":\"37L\",\"neiFluidName\":\"water\"}],\"result\":{\"Count\":0,\"Damage\":32033,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-000000000091",
+          "00000000-0000-0000-0000-000000000092",
+          "00000000-0000-0000-0000-000000000093"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:13:70:0:5:23:gregtech:gt.metaitem.03:32030:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "fluid:17:formal-test-world:0:13:70:0:0:5:water:null": {
+            "fluid": true,
+            "stackLimit": 0,
+            "slotLimit": 0,
+            "tankCapacity": 128000
+          },
+          "item:17:formal-test-world:0:BLOCK:13:70:0:7:23:gregtech:gt.metaitem.03:32033:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:13:70:0:8:23:gregtech:gt.metaitem.03:32033:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:13:70:0:7:23:gregtech:gt.metaitem.01:2856:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:13:70:0:8:23:gregtech:gt.metaitem.01:2856:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.03:32033:null": 16,
+          "23:gregtech:gt.metaitem.01:2856:null": 4
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 19,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.laserengraver\",\"ingredients\":[{\"Count\":1,\"Damage\":32033,\"strId\":\"gregtech:gt.metaitem.03\"},{\"Count\":0,\"Damage\":4,\"strId\":\"bartworks:gt.bwMetaGeneratedlens\"}],\"result\":{\"Count\":0,\"Damage\":32044,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-000000000094",
+          "00000000-0000-0000-0000-000000000095",
+          "00000000-0000-0000-0000-000000000096"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:14:70:0:5:23:gregtech:gt.metaitem.03:32033:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:14:70:0:9:23:gregtech:gt.metaitem.03:32044:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.03:32044:null": 1
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 18,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.fakecuttingsaw\",\"ingredients\":[{\"Count\":1,\"Damage\":32044,\"strId\":\"gregtech:gt.metaitem.03\"},{\"Count\":\"337L\",\"neiFluidName\":\"water\"}],\"result\":{\"Count\":0,\"Damage\":32045,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-000000000097",
+          "00000000-0000-0000-0000-000000000098",
+          "00000000-0000-0000-0000-000000000099"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:13:70:0:5:23:gregtech:gt.metaitem.03:32044:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "fluid:17:formal-test-world:0:13:70:0:0:9:lubricant:null": {
+            "fluid": true,
+            "stackLimit": 0,
+            "slotLimit": 0,
+            "tankCapacity": 128000
+          },
+          "item:17:formal-test-world:0:BLOCK:13:70:0:7:23:gregtech:gt.metaitem.03:32045:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.03:32045:null": 8
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 31,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.category.macerator_recycling\",\"ingredients\":[{\"Count\":1,\"Damage\":0,\"strId\":\"IC2:itemPartIndustrialDiamond\"}],\"result\":{\"Count\":0,\"Damage\":2500,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-00000000009a",
+          "00000000-0000-0000-0000-00000000009b"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:15:70:0:5:17:minecraft:diamond:0:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:15:70:0:6:23:gregtech:gt.metaitem.01:2500:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.01:2500:null": 1
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 30,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.electrolyzer\",\"ingredients\":[{\"Count\":1,\"Damage\":2500,\"strId\":\"gregtech:gt.metaitem.01\"}],\"result\":{\"Count\":0,\"Damage\":2010,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-00000000009c",
+          "00000000-0000-0000-0000-00000000009d"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:16:70:0:5:23:gregtech:gt.metaitem.01:2500:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:16:70:0:7:23:gregtech:gt.metaitem.01:2010:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.01:2010:null": 64
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 34,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.alloysmelter\",\"ingredients\":[{\"Count\":1,\"Damage\":2054,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":1,\"Damage\":0,\"strId\":\"minecraft:gold_ingot\"}],\"result\":{\"Count\":0,\"Damage\":11303,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-00000000009e",
+          "00000000-0000-0000-0000-00000000009e~slot1",
+          "00000000-0000-0000-0000-00000000009f"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:17:70:0:5:20:minecraft:gold_ingot:0:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:17:70:0:6:23:gregtech:gt.metaitem.01:2054:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:17:70:0:7:23:gregtech:gt.metaitem.01:11303:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.01:11303:null": 2
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 33,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.wiremill\",\"ingredients\":[{\"Count\":1,\"Damage\":11303,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":0,\"Damage\":3,\"strId\":\"gregtech:gt.integrated_circuit\"}],\"result\":{\"Count\":0,\"Damage\":19303,\"strId\":\"gregtech:gt.metaitem.02\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-0000000000a0",
+          "00000000-0000-0000-0000-0000000000a1",
+          "00000000-0000-0000-0000-0000000000a2"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:18:70:0:5:23:gregtech:gt.metaitem.01:11303:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:18:70:0:7:23:gregtech:gt.metaitem.02:19303:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.02:19303:null": 8
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 29,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.assembler\",\"ingredients\":[{\"Count\":4,\"Damage\":19303,\"strId\":\"gregtech:gt.metaitem.02\"},{\"Count\":1,\"Damage\":2010,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":0,\"Damage\":3,\"strId\":\"gregtech:gt.integrated_circuit\"},{\"Count\":\"288L\",\"neiFluidName\":\"molten.plastic\"}],\"result\":{\"Count\":0,\"Damage\":32011,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-0000000000a3",
+          "00000000-0000-0000-0000-0000000000a3~slot1",
+          "00000000-0000-0000-0000-0000000000a4",
+          "00000000-0000-0000-0000-0000000000a5"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:19:70:0:5:23:gregtech:gt.metaitem.01:2010:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:19:70:0:6:23:gregtech:gt.metaitem.02:19303:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "fluid:17:formal-test-world:0:19:70:0:0:14:molten.plastic:null": {
+            "fluid": true,
+            "stackLimit": 0,
+            "slotLimit": 0,
+            "tankCapacity": 128000
+          },
+          "item:17:formal-test-world:0:BLOCK:19:70:0:14:23:gregtech:gt.metaitem.03:32011:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.03:32011:null": 16
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 40,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.fluidsolidifier\",\"ingredients\":[{\"Count\":0,\"Damage\":32306,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":\"144L\",\"neiFluidName\":\"molten.plastic\"}],\"result\":{\"Count\":0,\"Damage\":11874,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-0000000000a6",
+          "00000000-0000-0000-0000-0000000000a7",
+          "00000000-0000-0000-0000-0000000000a8"
+        ],
+        "capacities": {
+          "fluid:17:formal-test-world:0:1:70:0:0:14:molten.plastic:null": {
+            "fluid": true,
+            "stackLimit": 0,
+            "slotLimit": 0,
+            "tankCapacity": 128000
+          },
+          "item:17:formal-test-world:0:BLOCK:1:70:0:6:23:gregtech:gt.metaitem.01:11874:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.01:11874:null": 1
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 39,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.metalbender\",\"ingredients\":[{\"Count\":0,\"Damage\":10,\"strId\":\"gregtech:gt.integrated_circuit\"},{\"Count\":1,\"Damage\":11874,\"strId\":\"gregtech:gt.metaitem.01\"}],\"result\":{\"Count\":0,\"Damage\":29874,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-0000000000a9",
+          "00000000-0000-0000-0000-0000000000aa",
+          "00000000-0000-0000-0000-0000000000ab"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:8:70:0:5:23:gregtech:gt.metaitem.01:11874:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:8:70:0:7:23:gregtech:gt.metaitem.01:29874:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.01:29874:null": 4
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 43,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.blastfurnace\",\"ingredients\":[{\"Count\":10,\"Damage\":2697,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":5,\"Damage\":2699,\"strId\":\"gregtech:gt.metaitem.01\"}],\"result\":{\"Count\":0,\"Damage\":11019,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-0000000000ac",
+          "00000000-0000-0000-0000-0000000000ac~slot1",
+          "00000000-0000-0000-0000-0000000000ad"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:10:70:0:0:23:gregtech:gt.metaitem.01:2697:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:10:70:0:1:23:gregtech:gt.metaitem.01:2699:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:11:70:0:0:23:gregtech:gt.metaitem.01:11019:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.01:11019:null": 4
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 42,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.metalbender\",\"ingredients\":[{\"Count\":0,\"Damage\":10,\"strId\":\"gregtech:gt.integrated_circuit\"},{\"Count\":1,\"Damage\":11019,\"strId\":\"gregtech:gt.metaitem.01\"}],\"result\":{\"Count\":0,\"Damage\":29019,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-0000000000ae",
+          "00000000-0000-0000-0000-0000000000af",
+          "00000000-0000-0000-0000-0000000000b0"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:8:70:0:5:23:gregtech:gt.metaitem.01:11019:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:8:70:0:7:23:gregtech:gt.metaitem.01:29019:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.01:29019:null": 4
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 38,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.assembler\",\"ingredients\":[{\"Count\":2,\"Damage\":29019,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":1,\"Damage\":29874,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":0,\"Damage\":3,\"strId\":\"gregtech:gt.integrated_circuit\"},{\"Count\":\"144L\",\"neiFluidName\":\"molten.plastic\"}],\"result\":{\"Count\":0,\"Damage\":32718,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-0000000000b1",
+          "00000000-0000-0000-0000-0000000000b1~slot1",
+          "00000000-0000-0000-0000-0000000000b2",
+          "00000000-0000-0000-0000-0000000000b3"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:19:70:0:5:23:gregtech:gt.metaitem.01:29874:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:19:70:0:6:23:gregtech:gt.metaitem.01:29019:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "fluid:17:formal-test-world:0:19:70:0:0:14:molten.plastic:null": {
+            "fluid": true,
+            "stackLimit": 0,
+            "slotLimit": 0,
+            "tankCapacity": 128000
+          },
+          "item:17:formal-test-world:0:BLOCK:19:70:0:14:23:gregtech:gt.metaitem.01:32718:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {},
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 50,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.blastfurnace\",\"ingredients\":[{\"Count\":0,\"Damage\":1,\"strId\":\"gregtech:gt.integrated_circuit\"},{\"Count\":1,\"Damage\":2856,\"strId\":\"gregtech:gt.metaitem.01\"}],\"result\":{\"Count\":0,\"Damage\":12856,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-0000000000b4",
+          "00000000-0000-0000-0000-0000000000b5",
+          "00000000-0000-0000-0000-0000000000b6"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:10:70:0:0:23:gregtech:gt.metaitem.01:2856:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:11:70:0:0:23:gregtech:gt.metaitem.01:12856:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.01:12856:null": 1
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 49,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.vacuumfreezer\",\"ingredients\":[{\"Count\":1,\"Damage\":12856,\"strId\":\"gregtech:gt.metaitem.01\"}],\"result\":{\"Count\":0,\"Damage\":11856,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-0000000000b7",
+          "00000000-0000-0000-0000-0000000000b8"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:20:70:0:0:23:gregtech:gt.metaitem.01:12856:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:21:70:0:0:23:gregtech:gt.metaitem.01:11856:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.01:11856:null": 1
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 48,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.metalbender\",\"ingredients\":[{\"Count\":0,\"Damage\":1,\"strId\":\"gregtech:gt.integrated_circuit\"},{\"Count\":1,\"Damage\":11856,\"strId\":\"gregtech:gt.metaitem.01\"}],\"result\":{\"Count\":0,\"Damage\":17856,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-0000000000b9",
+          "00000000-0000-0000-0000-0000000000ba",
+          "00000000-0000-0000-0000-0000000000bb"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:8:70:0:5:23:gregtech:gt.metaitem.01:11856:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:8:70:0:7:23:gregtech:gt.metaitem.01:17856:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.01:17856:null": 1
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 59,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.wiremill\",\"ingredients\":[{\"Count\":1,\"Damage\":11057,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":0,\"Damage\":3,\"strId\":\"gregtech:gt.integrated_circuit\"}],\"result\":{\"Count\":0,\"Damage\":19057,\"strId\":\"gregtech:gt.metaitem.02\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-0000000000bc",
+          "00000000-0000-0000-0000-0000000000bd",
+          "00000000-0000-0000-0000-0000000000be"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:18:70:0:5:23:gregtech:gt.metaitem.01:11057:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:18:70:0:7:23:gregtech:gt.metaitem.02:19057:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.02:19057:null": 8
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 47,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.assembler\",\"ingredients\":[{\"Count\":1,\"Damage\":17856,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":8,\"Damage\":19057,\"strId\":\"gregtech:gt.metaitem.02\"},{\"Count\":0,\"Damage\":2,\"strId\":\"gregtech:gt.integrated_circuit\"},{\"Count\":\"144L\",\"neiFluidName\":\"molten.plastic\"}],\"result\":{\"Count\":0,\"Damage\":32717,\"strId\":\"gregtech:gt.metaitem.01\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-0000000000bf",
+          "00000000-0000-0000-0000-0000000000bf~slot1",
+          "00000000-0000-0000-0000-0000000000c0",
+          "00000000-0000-0000-0000-0000000000c1"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:19:70:0:5:23:gregtech:gt.metaitem.01:17856:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:19:70:0:6:23:gregtech:gt.metaitem.02:19057:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "fluid:17:formal-test-world:0:19:70:0:0:14:molten.plastic:null": {
+            "fluid": true,
+            "stackLimit": 0,
+            "slotLimit": 0,
+            "tankCapacity": 128000
+          },
+          "item:17:formal-test-world:0:BLOCK:19:70:0:14:23:gregtech:gt.metaitem.01:32717:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {},
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 62,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.wiremill\",\"ingredients\":[{\"Count\":1,\"Damage\":11308,\"strId\":\"gregtech:gt.metaitem.01\"},{\"Count\":0,\"Damage\":3,\"strId\":\"gregtech:gt.integrated_circuit\"}],\"result\":{\"Count\":0,\"Damage\":19308,\"strId\":\"gregtech:gt.metaitem.02\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-0000000000c2",
+          "00000000-0000-0000-0000-0000000000c3",
+          "00000000-0000-0000-0000-0000000000c4"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:18:70:0:5:23:gregtech:gt.metaitem.01:11308:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:18:70:0:7:23:gregtech:gt.metaitem.02:19308:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.02:19308:null": 8
+        },
+        "fluidOutputs": {}
+      },
+      {
+        "recipeNodeId": 0,
+        "recipeKey": "{\"handlerName\":\"gt.recipe.circuitassembler\",\"ingredients\":[{\"Count\":4,\"Damage\":19308,\"strId\":\"gregtech:gt.metaitem.02\"},{\"Count\":4,\"Damage\":32011,\"strId\":\"gregtech:gt.metaitem.03\"},{\"Count\":4,\"Damage\":32018,\"strId\":\"gregtech:gt.metaitem.03\"},{\"Count\":4,\"Damage\":32020,\"strId\":\"gregtech:gt.metaitem.03\"},{\"Count\":1,\"Damage\":32045,\"strId\":\"gregtech:gt.metaitem.03\"},{\"Count\":1,\"Damage\":32106,\"strId\":\"gregtech:gt.metaitem.03\"},{\"Count\":\"288L\",\"neiFluidName\":\"molten.lead\"}],\"result\":{\"Count\":0,\"Damage\":32080,\"strId\":\"gregtech:gt.metaitem.03\"}}",
+        "nodes": [
+          "00000000-0000-0000-0000-0000000000c5",
+          "00000000-0000-0000-0000-0000000000c5~slot1",
+          "00000000-0000-0000-0000-0000000000c5~slot2",
+          "00000000-0000-0000-0000-0000000000c5~slot3",
+          "00000000-0000-0000-0000-0000000000c5~slot4",
+          "00000000-0000-0000-0000-0000000000c5~slot5",
+          "00000000-0000-0000-0000-0000000000c6",
+          "00000000-0000-0000-0000-0000000000c7"
+        ],
+        "capacities": {
+          "item:17:formal-test-world:0:BLOCK:22:70:0:5:23:gregtech:gt.metaitem.03:32106:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:22:70:0:6:23:gregtech:gt.metaitem.03:32045:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:22:70:0:7:23:gregtech:gt.metaitem.03:32011:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:22:70:0:8:23:gregtech:gt.metaitem.01:32718:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:22:70:0:9:23:gregtech:gt.metaitem.01:32717:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "item:17:formal-test-world:0:BLOCK:22:70:0:10:23:gregtech:gt.metaitem.02:19308:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          },
+          "fluid:17:formal-test-world:0:22:70:0:0:10:molten.tin:null": {
+            "fluid": true,
+            "stackLimit": 0,
+            "slotLimit": 0,
+            "tankCapacity": 128000
+          },
+          "item:17:formal-test-world:0:BLOCK:22:70:0:11:23:gregtech:gt.metaitem.03:32080:null": {
+            "fluid": false,
+            "stackLimit": 64,
+            "slotLimit": 64,
+            "tankCapacity": 0
+          }
+        },
+        "itemOutputs": {
+          "23:gregtech:gt.metaitem.03:32080:null": 1
+        },
+        "fluidOutputs": {}
+      }
+    ]
+  }
+}

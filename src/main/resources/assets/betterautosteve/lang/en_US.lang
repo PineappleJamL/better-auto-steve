@@ -1,0 +1,7 @@
+key.categories.gtnhwalking=Better Auto Steve (Diagnostic)
+key.gtnhwalking.snapshot=Export current NEI crafting tree (diagnostic)
+key.gtnhwalking.configure=Station position camera / menu (keyboard)
+key.gtnhwalking.mark=Mark camera target (inventory unknown, keyboard)
+nei.options.keys.gtnhwalking.tree.select=Assistant tree node selection (configuration only)
+key.gtnhwalking.task=Tree task entry help (does not start tasks)
+key.gtnhwalking.selectSlot=Bind hovered machine slot
