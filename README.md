@@ -8,7 +8,7 @@ Better Auto Steve 是面向 GT New Horizons 2.9.1 单人世界的 Minecraft 1.7.
 2. 打开 NEI 合成树，选择目标和数量，通过“史蒂夫手动合成配置”配置需要执行的步骤。保存不会启动任务。
 3. 核对范围，点击“开始自动任务”。观察状态面板。按 Esc 中止自动操作。重新开始会按当前库存建立新任务，可能再次投料。
 
-升级时请移走旧版 `gtnh-walking-assistant-*.jar`。Forge ID 为 `betterautosteve`。为延续已有世界身份、任务记录和快捷键，保留 `config/gtnhwalking`、世界的 `data/gtnhwalking` 和原按键标识。不要手动改名这些目录。新旧 JAR 不可同时加载。
+手动升级时请移走旧版 `gtnh-walking-assistant-*.jar` 和 `better-auto-steve-0.1.0-probe.jar`。Forge ID 为 `betterautosteve`。为延续已有世界身份、任务记录和快捷键，保留 `config/gtnhwalking`、世界的 `data/gtnhwalking` 和原按键标识。不要手动改名这些目录。新旧 JAR 不可同时加载。
 
 首次加载旧世界时，Forge 可能在日志中报告缺少旧模组 ID `gtnhwalking`。请先用世界副本核对配置和机器绑定。如果提示缺失方块或物品，停止加载并检查其他模组，不要覆盖原存档。
 
@@ -25,6 +25,6 @@ $env:GTNH_PACK_ROOT = 'D:\Games\GTNH'
 .\src\test\powershell\ProductionPackageTest.ps1
 ```
 
-默认执行 Java 测试，输出 Java 8 字节码。产物位于 `build/libs/better-auto-steve-0.1.0-probe.jar`。构建不会安装或启动游戏。离线测试不能证明所有机器或实际世界均兼容。
+默认执行 Java 测试，输出 Java 8 字节码。产物位于 `build/libs/better-auto-steve-0.1.0.jar`。构建不会安装或启动游戏。离线测试不能证明所有机器或实际世界均兼容。
 
 使用 HMCL 3.17.3 或 3.16.3 的独立游戏目录时，可运行 `.\prepare-production-entrypoints.ps1 -PackageDirectory .\build\libs`，生成本机安装和启动入口。生成的清单含本地路径，请勿上传。公开分发时仅使用 JAR。

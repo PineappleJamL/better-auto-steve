@@ -24,7 +24,7 @@ import org.apache.logging.log4j.Logger;
 import net.minecraftforge.common.MinecraftForge;
 
 @Mod(modid = "betterautosteve", name = "Better Auto Steve",
-        version = "0.1.0-probe", acceptedMinecraftVersions = "[1.7.10]",
+        version = "0.1.0", acceptedMinecraftVersions = "[1.7.10]",
         acceptableRemoteVersions = "*", dependencies = "after:NotEnoughItems")
 public final class BetterAutoSteveMod {
     public static final String SUPPORTED_NEI = "2.8.175-GTNH";

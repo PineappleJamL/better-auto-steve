@@ -7,8 +7,8 @@
 
 $ErrorActionPreference = 'Stop'
 $versionId = 'GT New Horizons 2.9.1'
-$jarName = 'better-auto-steve-0.1.0-probe.jar'
-$legacyName = 'gtnh-walking-assistant-0.1.0-probe.jar'
+$jarName = 'better-auto-steve-0.1.0.jar'
+$supportedNames = @($jarName, 'gtnh-walking-assistant-0.1.0-probe.jar', 'better-auto-steve-0.1.0-probe.jar')
 
 function Get-RegularItem([string]$path, [bool]$directory = $false) {
     $item = Get-Item -LiteralPath $path -Force
@@ -72,7 +72,7 @@ function Get-InstalledJar {
     $candidates = @(Get-ChildItem -LiteralPath $mods.FullName -Force | Where-Object {
         $_.Name -like 'better-auto-steve*.jar' -or $_.Name -like 'gtnh-walking-assistant*.jar'
     })
-    if ($candidates.Count -gt 1 -or ($candidates.Count -eq 1 -and $candidates[0].Name -notin @($jarName, $legacyName))) {
+    if ($candidates.Count -gt 1 -or ($candidates.Count -eq 1 -and $candidates[0].Name -notin $supportedNames)) {
         throw "发现重复或不支持的助手 JAR，请先核对 mods：$($candidates.Name -join ', ')"
     }
     if (!$candidates.Count) { return [pscustomobject]@{ Name = ''; Hash = '' } }
@@ -165,8 +165,8 @@ try {
             # 原文件名保留在备份中，便于手动还原。任何时候都不能同时启用新旧两个模组。
             $backupName = $installed.Name + '.' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff') + '.bak'
             $backup = Join-Path $instance.FullName $backupName
-            if ($installed.Name -eq $legacyName) {
-                $legacy = Join-Path $mods.FullName $legacyName
+            if ($installed.Name -ne $jarName) {
+                $legacy = Join-Path $mods.FullName $installed.Name
                 [IO.File]::Move($legacy, $backup)
                 try {
                     [IO.File]::Move($staged, $targetJar)
