@@ -10,6 +10,8 @@ Better Auto Steve 是面向 GT New Horizons 2.9.1 单人世界的 Minecraft 1.7.
 
 升级时请移走旧版 `gtnh-walking-assistant-*.jar`。Forge ID 为 `betterautosteve`。为延续已有世界身份、任务记录和快捷键，保留 `config/gtnhwalking`、世界的 `data/gtnhwalking` 和原按键标识。不要手动改名这些目录。新旧 JAR 不可同时加载。
 
+首次加载旧世界时，Forge 可能在日志中报告缺少旧模组 ID `gtnhwalking`。请先用世界副本核对配置和机器绑定。如果提示缺失方块或物品，停止加载并检查其他模组，不要覆盖原存档。
+
 诊断命令为 `/betterautosteve-scan start|cancel|status`，旧命令 `/gtnhwalking-scan` 仍可使用。报告可能包含本地游戏数据，请勿直接公开。
 
 ## 离线构建

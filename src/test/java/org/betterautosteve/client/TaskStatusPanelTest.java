@@ -71,6 +71,7 @@ public final class TaskStatusPanelTest {
             check(access.text.isEmpty() || access.left>=0 && access.top>=0 && access.right<=size[0] && access.bottom<=size[1],"窄视口不越界");
         }
         access.clear();panel.draw(240,180);check(join(access).contains("材料不足"),"紧凑面板优先保留阻塞原因");
+        check(join(access).contains("已停止") && join(access).contains("0/5"),"英文标题不能挤掉窄屏任务状态和批次进度");
         for(String prefix:new String[]{repeat("§a",2048),repeat("\u0000",2048)}){
             current[0]=snapshot("BLOCKED",prefix+"动作预算外尾字",prefix+"结果预算外尾字");current[0].put("episode","new-episode");
             runtime(current[0]).put("reason",prefix+"原因预算外尾字");

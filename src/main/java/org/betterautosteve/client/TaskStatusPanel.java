@@ -233,6 +233,11 @@ public final class TaskStatusPanel {
         List<String> result=new ArrayList<String>();
         for(int i=0;i<chosen.size() && result.size()<maxLines;i++){
             String value=chosen.get(i);
+            // 窄屏优先显示任务状态与批次，避免英文模组名挤掉进度。
+            String prefix="Better Auto Steve · ";
+            if(i==0 && value.startsWith(prefix) && access.width(value)>available){
+                value=value.substring(prefix.length());
+            }
             if(i==chosen.size()-1 && value.startsWith("原因：") && result.size()+1<maxLines){
                 String first=fit(value,available,false);result.add(first);
                 if(first.length()<value.length()){result.add(fit(value.substring(first.length()),available,true));}
