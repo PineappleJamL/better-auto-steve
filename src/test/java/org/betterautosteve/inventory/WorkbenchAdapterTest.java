@@ -11,6 +11,9 @@ import java.util.List;
 public final class WorkbenchAdapterTest {
     private static int checks;
     public static void main(String[] args) throws Exception {
+        updatedOccupiedSlots();
+        refreshGuards();
+        staleGridReturn();
         persistentGrid();
         Fake success = new Fake(); WorkbenchAdapter adapter = new WorkbenchAdapter(success, "world");
         WorkbenchTransaction.Receipt receipt = adapter.craft(intent(), "episode", 2);
@@ -98,9 +101,15 @@ public final class WorkbenchAdapterTest {
         electric.prediction=Collections.singletonList(charged.withAlternativeReturn(worn));
         electric.remainder=worn;
         WorkbenchAdapter electricAdapter=new WorkbenchAdapter(electric,"world");
+        electric.bag.set(34,new Stack("clock",1,1,64));
         WorkbenchTransaction.Intent initial=intent(electric.bag,Collections.<Stack>emptyList());
         List<Stack> choices=electricAdapter.preflight(initial);
         WorkbenchTransaction.Intent saved=WorkbenchTransaction.Intent.fromData(intent(electric.bag,choices).toData());
+        List<Stack> changedTool=electric.backpack();
+        for(Stack updated:Arrays.asList(worn,new Stack(registry.length()+":"+registry+":22:other-charge",1,1,64))){
+            changedTool.set(34,updated);
+            check(!saved.compatibleBackpack(changedTool),"可选工具返还与同类工具变化必须重新核实");
+        }
         WorkbenchTransaction.Receipt electricReceipt=electricAdapter.craft(saved,"episode",2);
         check(electricReceipt.returnedCount("worn-tool")==1 && electricReceipt.returnedCount(charged.item)==0,
                 "电动工具扣耐久时由实际背包事实记录获得的返还，不计另一种预览结果");
@@ -237,6 +246,82 @@ public final class WorkbenchAdapterTest {
         result.set(0,new Stack("slab",8,64,64)); result.set(1,new Stack("chest",1,64,64)); return result;
     }
     private static Stack empty() { return new Stack(null,0,64,64); }
+    private static void updatedOccupiedSlots()throws Exception {
+        Fake f=new Fake();
+        f.bag.set(33,new Stack("clock#1",1,1,64));
+        WorkbenchAdapter adapter=new WorkbenchAdapter(f,"world");
+        WorkbenchTransaction.Intent frozen=intent(f.backpack(),Collections.emptyList());
+        Stack current=new Stack("clock#2",1,1,64);
+        f.bag.set(33,current);
+        WorkbenchTransaction.Receipt result=adapter.craftCurrent(frozen,"episode",2);
+        check(f.picks==1&&f.bag.get(33).sameValue(current)&&frozen.toData().equals(result.intent.toData())
+                &&result.toData().containsKey("operationBefore"),"等待写前日志时无关占位更新，沿用原请求并按实物守恒");
+        f.persistent=new Object();
+        f.original=new ArrayList<>(Collections.nCopies(9,empty()));
+        f.original.set(0,new Stack("slab",1,64,64));
+        WorkbenchAdapter.GridReturn plan=adapter.planGridReturn(frozen.station,f.backpack());
+        Stack latest=new Stack("clock#3",1,1,64);
+        f.bag.set(33,latest);
+        java.util.Map<String,Object> receipt=adapter.returnGrid(plan);
+        check(f.bag.get(33).sameValue(latest)&&plan.request().equals(receipt.get("request"))
+                &&receipt.containsKey("operationBefore")&&f.original.get(0).count==0,"退格不覆盖已更新的无关占位，保留原请求及实际基线");
+    }
+    private static void refreshGuards()throws Exception {
+        for(String mode:Arrays.asList("legacy","changedInput","validate","dirty")){
+            Fake f=new Fake();
+            f.bag.set(33,new Stack("clock#1",1,1,64));
+            WorkbenchAdapter adapter=new WorkbenchAdapter(f,"world");
+            WorkbenchTransaction.Intent frozen=intent(f.backpack(),Collections.emptyList());
+            f.bag.set(33,new Stack("clock#2",1,1,64));
+            if("changedInput".equals(mode)){f.bag.set(1,empty());}
+            if("validate".equals(mode)){f.changeDuringValidate=true;}
+            if("dirty".equals(mode)){f.changeDuringDirty="bag";}
+            try{
+                if("legacy".equals(mode)){adapter.craft(frozen,"episode",2);}
+                else{adapter.craftCurrent(frozen,"episode",2);}
+                throw new AssertionError("未拒绝异常 "+mode);
+            }catch(ReflectiveOperationException failure){
+                boolean stale="legacy".equals(mode)||"changedInput".equals(mode);
+                check(stale==(failure instanceof GenericInventoryPort.BackpackChangedException)
+                        &&("dirty".equals(mode)?adapter.needsRescan()&&f.picks==1:f.writes==0&&!adapter.needsRescan()),
+                        "只有写前过期可重算，同刻回调不可忽略 "+mode);
+            }
+            if("dirty".equals(mode)){
+                try{adapter.craftCurrent(frozen,"episode",3);throw new AssertionError("不得重复加工");}
+                catch(ReflectiveOperationException expected){check(f.picks==1,"更新基线后发生写后异常不得重发");}
+            }
+        }
+    }
+    private static void staleGridReturn()throws Exception {
+        Fake f=new Fake();
+        f.persistent=new Object();
+        f.original=new ArrayList<>(Collections.nCopies(9,empty()));
+        f.original.set(0,new Stack("slab",1,64,64));
+        WorkbenchAdapter adapter=new WorkbenchAdapter(f,"world");
+        Endpoint station=intent().station;
+        WorkbenchAdapter.GridReturn old=adapter.planGridReturn(station,f.backpack());
+        Stack added=new Stack("private#new",1,1,64);
+        f.bag.set(35,added);
+        try{
+            adapter.returnGrid(old);
+            throw new AssertionError("旧计划不得覆盖新背包");
+        }catch(GenericInventoryPort.BackpackChangedException changed){
+            check(f.writes==0&&!adapter.needsRescan()&&f.original.get(0).count==1,
+                    "退料写前背包变化可以安全重查");
+        }
+        adapter.returnGrid(adapter.planGridReturn(station,f.backpack()));
+        check(f.writes==1&&f.bag.get(0).count==9&&f.bag.get(35).sameValue(added),
+                "按最新背包重排，保留新物品且仅搬一次");
+        f.original.set(1,new Stack("slab",1,64,64));
+        f.changeDuringDirty="bag";
+        try{
+            adapter.returnGrid(adapter.planGridReturn(station,f.backpack()));
+            throw new AssertionError("写后变化不得当成成功");
+        }catch(ReflectiveOperationException failure){
+            check(!(failure instanceof GenericInventoryPort.BackpackChangedException)&&adapter.needsRescan()&&f.writes==2,
+                    "写后变化必须保留未知，禁止重新派发");
+        }
+    }
     private static void persistentGrid()throws Exception {
         for(boolean mutate:new boolean[]{false,true}){
             Fake station=new Fake();
@@ -310,9 +395,10 @@ public final class WorkbenchAdapterTest {
         List<Stack> prediction=Collections.emptyList();
         Stack remainder,directReturn;
         int writes,picks; boolean returned,failPick,changeDuringPrepare,partialConsume,failInsert,failDirty;
-        boolean invalidateDuringPrepare,stationUnavailable,failResultPreview;
+        boolean invalidateDuringPrepare,stationUnavailable,failResultPreview,changeDuringValidate;
         String changeDuringDirty;
         @Override public void validate(Endpoint station) throws ReflectiveOperationException {
+            if(changeDuringValidate){bag.set(33,new Stack("clock#3",1,1,64));}
             if(stationUnavailable){throw new ReflectiveOperationException("工作台已失效");}
         }
         @Override public List<Stack> backpack() { return new ArrayList<Stack>(bag); }

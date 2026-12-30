@@ -17,6 +17,7 @@ public final class WorkbenchTransactionTest {
         List<Integer> reserve = new ArrayList<Integer>(Collections.nCopies(36, 0)); reserve.set(0, 3); reserve.set(8, 64);
         List<Integer> grid = new ArrayList<Integer>(Arrays.asList(0,0,0,0,1,0,0,0,0));
         WorkbenchTransaction.Intent intent = intent(grid, before, reserve);
+        serialBaseline(intent);
         check(intent.inputs().get("slab") == 8 && intent.inputs().get("chest") == 1, "九格使用真实选料并聚合每格一件");
         check(WorkbenchTransaction.Intent.fromData(intent.toData()).toData().equals(intent.toData()), "严格意图往返");
         before.clear(); reserve.clear(); grid.clear();
@@ -114,6 +115,15 @@ public final class WorkbenchTransactionTest {
                 toolBase.actionId, toolBase.bindingRevision, toolBase.episode, toolBase.serverSequence, toolBase.stepIndex,
                 toolBase.station, toolBase.recipeKey, toolGrid, toolBefore, toolBase.privateReserved, toolBase.output,
                 toolBase.outputCount, nominal, Collections.singletonList(returnStack));
+        toolBefore.set(33,stack("clock",1));
+        WorkbenchTransaction.Intent withClock=new WorkbenchTransaction.Intent(tool.taskId,tool.snapshotId,tool.generation,
+                tool.actionId,tool.bindingRevision,tool.episode,tool.serverSequence,tool.stepIndex,tool.station,tool.recipeKey,
+                tool.grid,toolBefore,tool.privateReserved,tool.output,tool.outputCount,nominal,tool.expectedReturns);
+        for(String identity:Arrays.asList("used-tool","new-tool","worn-tool")){
+            toolBefore.set(33,stack(identity,1));
+            check(!withClock.compatibleBackpack(toolBefore),"新增实际材料、标称材料或返还物须重查 "+identity);
+        }
+        toolBefore.set(33,stack(null,0));
         List<WorkbenchTransaction.Stack> toolAfter = empty(36);
         toolAfter.set(0, returnStack);
         toolAfter.set(1, stack("drawer", 1));
@@ -130,6 +140,39 @@ public final class WorkbenchTransactionTest {
         check(WorkbenchTransaction.selectGrid(variableGrid, choices, toolBefore, toolBase.privateReserved)
                 .equals(Arrays.asList(1, 0, -1, -1, -1, -1, -1, -1, -1)), "重叠候选按完整配方配料");
         System.out.println("WorkbenchTransactionTest: " + checks + " checks passed");
+    }
+    private static void serialBaseline(WorkbenchTransaction.Intent base) {
+        List<WorkbenchTransaction.Stack> slots=new ArrayList<>(base.before);
+        slots.set(33,stack("clock#1",1));
+        WorkbenchTransaction.Intent frozen=intent(base.grid,slots,base.privateReserved);
+        slots.set(33,stack("clock#2",1));
+        List<WorkbenchTransaction.Stack> actual=after(frozen);
+        actual.set(33,slots.get(33));
+        WorkbenchTransaction.Receipt result=new WorkbenchTransaction.Receipt(frozen,"episode",8,actual,empty(9),
+                stack("drawer",1),"net.minecraft.inventory.SlotCrafting",slots);
+        Map<String,Object> data=result.toData();
+        Map<String,Object> entry=TaskConfiguration.data("task","task","worldKey","world","dimension",0,
+                "node","craft","action",null,"receipt",data);
+        check(SerialRuntimeJournal.confirmedWorkbench(entry).toData().equals(data),"串行证据保留真实扣料基线与原始意图");
+        invalid(()->WorkbenchTransaction.Receipt.fromData(data));
+        invalid(()->result.operationBefore.clear());
+        invalid(()->receipt(frozen,actual,empty(9),stack("drawer",1)));
+        Map<String,Object> redundant=new LinkedHashMap<>(receipt(frozen,after(frozen),empty(9),stack("drawer",1)).toData());
+        redundant.put("operationBefore",frozen.toData().get("before"));
+        invalid(()->WorkbenchTransaction.Receipt.fromSerialData(redundant));
+        for(int changed:Arrays.asList(0,1,2,8)){
+            List<WorkbenchTransaction.Stack> candidate=new ArrayList<>(slots);
+            candidate.set(changed,stack("other",64));
+            check(!frozen.compatibleBackpack(candidate),"真实用料、空位或私人槽变化不得直接通过 "+changed);
+        }
+        for(WorkbenchTransaction.Stack updated:Arrays.asList(stack("slab",1),stack("drawer",1),stack(null,0),
+                new WorkbenchTransaction.Stack("clock#2",1,1,32))){
+            slots.set(33,updated);
+            actual.set(33,updated);
+            invalid(()->new WorkbenchTransaction.Receipt(frozen,"episode",8,actual,empty(9),
+                    stack("drawer",1),"net.minecraft.inventory.SlotCrafting",slots));
+        }
+        check("clock#2".equals(result.operationBefore.get(33).item),"外部改动不能修改实际扣料基线");
     }
     private static WorkbenchTransaction.Intent intent(List<Integer> grid, List<WorkbenchTransaction.Stack> before, List<Integer> reserve) {
         return new WorkbenchTransaction.Intent("task", "snapshot", 1, "action", 1, "episode", 7, 0,

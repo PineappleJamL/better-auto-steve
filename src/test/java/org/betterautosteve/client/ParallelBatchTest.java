@@ -12,6 +12,7 @@ import java.util.*;
 /** 真实调度与两个独立写前文件。首台机器延迟出货，另一台不得因切换丢失批次。 */
 public final class ParallelBatchTest {
     public static void main(String[] args)throws Exception{
+        run("missingSide");run("missingOwner");
         run("independent");run("shared");run("busy");run("unknown");run("changed");run("unknownReceipt");
         run("generic");run("genericShared");run("startup");run("residual");run("parent");run("ownerChanged");run("rotate");run("earlyStop");
         run("many");run("consumeFirst");run("spaceBusy");run("spaceBoth");run("spacePartial");run("spaceStop");
@@ -130,6 +131,8 @@ public final class ParallelBatchTest {
             int id=first.readyParentRecipe(Collections.singletonList(recipe));
             if(id!=1){throw new AssertionError("错误的独立批次 "+id);}
             extra.prepareParent(first,linked,id);
+            b.checkBackpackCurrent=true;
+            b.goalSnapshotChange=()->b.bag.set(35,new Stack("external",1,64,64));
             ParallelBatch batch=new ParallelBatch(supplier,linked,extra,null,false,c.sequence);
             for(int i=0;i<75&&!extra.canYield();i++){
                 b.sequence=++c.sequence;
@@ -183,7 +186,7 @@ public final class ParallelBatchTest {
             if(mode.equals("startup")&&!second&&a.sequence<65){
                 return new MachineIsolation.Result(Collections.emptySet(),false,false,false,"多方块结构尚未稳定");
             }
-            boolean busy=!second&&mode.equals("busy")&&a.sequence<100;
+            boolean busy=!second&&(mode.equals("busy")||mode.equals("missingOwner"))&&a.sequence<100;
             boolean residue=!second&&mode.equals("residual")&&a.sequence<100;
             boolean unknown=second&&mode.equals("unknown")&&a.sequence<120;
             boolean changed=second&&(mode.equals("changed")&&b.durable!=null
@@ -208,6 +211,21 @@ public final class ParallelBatchTest {
                         overlap.close();first.resumeReads();overlap=null;
                     }
                 }catch(IllegalStateException ex){
+                    if(mode.startsWith("missing")){
+                        Map<String,Object> detail=overlap.currentRun().status();
+                        int recipe=mode.equals("missingSide")?1:0;
+                        List<?> items=(List<?>)detail.get("reasonItems");
+                        if(!"BLOCKED".equals(detail.get("phase"))||!"NONE".equals(detail.get("batchFeedState"))
+                                ||!"CONFIRMED".equals(detail.get("feedState"))||!Integer.valueOf(recipe).equals(detail.get("failureRecipe"))
+                                ||!"缺少材料".equals(TaskMonitorView.status(detail,true,false,false))
+                                ||!ex.getMessage().equals(detail.get("reason"))||!ex.getMessage().contains("1 件")
+                                ||items.size()!=1||!("raw"+recipe).equals(((Map<?,?>)items.get(0)).get("identity"))
+                                ||!Long.valueOf(1).equals(((Map<?,?>)items.get(0)).get("amount"))
+                                ||a.actions.size()+b.actions.size()!=1){
+                            throw new AssertionError("并行缺料应保留本批未投、全轮已投和实际缺口 "+mode+" "+detail+" "+ex.getMessage());
+                        }
+                        overlap.close();run.pause();return;
+                    }
                     if(!mode.equals("changed")&&!mode.equals("unknownReceipt")&&!mode.equals("ownerChanged")){throw ex;}
                     failed=true;overlap.close();run.pause();break;
                 }
@@ -215,7 +233,7 @@ public final class ParallelBatchTest {
                 if(mode.equals("rotate")&&tick==155&&!run.checkingGoal()){
                     throw new AssertionError("主批已收齐，不能卡在等待副批结算 "+run.status());
                 }
-                if((mode.equals("rotate")||mode.equals("ownerChanged")||mode.equals("earlyStop"))
+                if((mode.equals("rotate")||mode.equals("ownerChanged")||mode.equals("earlyStop")||mode.equals("missingOwner"))
                         &&b.actions.size()==1&&secondHeld==null){
                     secondHeld=b.values.remove(nodes.get(3).item.physicalSlotId());
                     if(mode.equals("earlyStop")){
@@ -242,6 +260,7 @@ public final class ParallelBatchTest {
                         if(attempted||candidate!=1){throw new AssertionError("重复或错误候选");}
                         attempted=true;
                         copy(a,b);
+                        if(mode.startsWith("missing")){b.bag.set(mode.equals("missingSide")?1:0,new Stack(null,0,64,64));}
                         SerialRouteWorldPort child=new SerialRouteWorldPort(b,()->b.sequence,route,plan,"episode",null);
                         child.guard=new MachineGuard("test",probe);
                         child.borrowBatch(first,candidate);

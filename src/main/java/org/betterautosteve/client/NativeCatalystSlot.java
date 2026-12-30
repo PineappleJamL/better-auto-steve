@@ -158,6 +158,12 @@ final class NativeCatalystSlot {
         requireContext(true);
     }
 
+    /** 仅在原生派发许可被领取、点击及插入许可回调之前抛出。 */
+    static final class BackpackChanged extends ReflectiveOperationException {
+        private static final long serialVersionUID=1L;
+        BackpackChanged(){super("原生槽写入前背包实物已改变");}
+    }
+
     static final class Move {
         final Map<String,Object> request;
         private final List<Stack> before;
@@ -174,9 +180,22 @@ final class NativeCatalystSlot {
         void requireSameUnsentMove(Move previous)throws ReflectiveOperationException {
             Map<String,Object> expected=new LinkedHashMap<>(previous.request);
             expected.put("windowId",request.get("windowId"));
-            if(!CatalystLedger.sameRequest(expected,request)||!same(previous.before,before)){
+            previous.requireBoundSlots(before);
+            if(!CatalystLedger.sameRequest(expected,request)){
                 throw failure("重新靠近时原生槽或实物已改变，禁止沿用原请求");
             }
+        }
+
+        // 等待落盘或重新靠近期间只依赖指定背包槽和整台机器。点击期间仍核对全部实物。
+        private void requireBoundSlots(List<Stack> current)throws ReflectiveOperationException {
+            int slot=from.player?from.physical:to.physical;
+            if(before.size()!=current.size()||before.size()<=36||slot<0||slot>=36){
+                throw failure("原生槽位布局不符");
+            }
+            for(int i=36;i<before.size();i++){
+                if(!before.get(i).sameValue(current.get(i))){throw failure("机器实物已改变，禁止沿用原请求");}
+            }
+            if(!before.get(slot).sameValue(current.get(slot))){throw new BackpackChanged();}
         }
     }
 
@@ -189,17 +208,7 @@ final class NativeCatalystSlot {
     boolean needsReview(){return uncertain;}
 
     /** 从一个明确的真实背包槽搬运，或从绑定输入槽取回。先返回纯请求供写前日志保存。 */
-    Move prepare(String actionId,boolean install,int machineSlot,int backpackSlot,String identity,int amount)
-            throws ReflectiveOperationException {
-        return prepare(actionId,install,machineSlot,backpackSlot,identity,amount,false);
-    }
-
-    Move prepareCleanup(String actionId,int machineSlot,int backpackSlot,String identity,int amount)
-            throws ReflectiveOperationException {
-        return prepare(actionId,false,machineSlot,backpackSlot,identity,amount,true);
-    }
-
-    private Move prepare(String actionId,boolean install,int machineSlot,int backpackSlot,String identity,int amount,boolean cleanup)
+    Move prepare(String actionId,boolean install,int machineSlot,int backpackSlot,String identity,int amount,boolean cleanup,Move previous)
             throws ReflectiveOperationException {
         requireContext(true);
         if(uncertain||executed||pending!=null){throw failure("原催化剂操作尚未确认或窗口额度已用完");}
@@ -207,7 +216,15 @@ final class NativeCatalystSlot {
         GenericNativeConfigurationSlots.Entry machine=entry(false,machineSlot),main=entry(true,backpackSlot);
         GenericNativeConfigurationSlots.Entry from=install?main:machine,to=install?machine:main;
         List<Stack> before=snapshot();
+        if(previous!=null){previous.requireBoundSlots(before);}
         Stack source=observe(from),target=observe(to);
+        if(install?source.count<amount||!identity.equals(source.item)
+                :identity.equals(source.item)&&source.count>=amount&&!canMove(source,target,identity,amount)){
+            // 初次开窗时旧背包目标可能已被占用。机器端或权限异常仍按原路径停止。
+            requireContext(true);
+            if(!same(before,snapshot())){throw failure("预检期间机器或背包已经改变");}
+            throw new BackpackChanged();
+        }
         if(!canMove(source,target,identity,amount)
                 ||!Boolean.TRUE.equals(invoke(from.nativeSlot,new Class<?>[]{playerType},
                         new Object[]{player},"canTakeStack","func_82869_a"))){
@@ -225,11 +242,19 @@ final class NativeCatalystSlot {
     }
 
     /** 只接受原请求的写前记录确认。不在未知结果上点击重试或恢复。 */
-    Map<String,Object> execute(Move move,Map<String,Object> durable)throws ReflectiveOperationException {
+    Map<String,Object> execute(Move move,Map<String,Object> durable,Runnable claimDispatch)throws ReflectiveOperationException {
         requireContext(true);
-        if(move==null||pending!=move||!CatalystLedger.sameRequest(move.request,durable)||!same(move.before,snapshot())){
+        if(move==null||pending!=move||!CatalystLedger.sameRequest(move.request,durable)){
             throw failure("催化剂写前记录或实际库存已变化");
         }
+        List<Stack> before=snapshot();
+        move.requireBoundSlots(before);
+        if(!move.source.sameValue(observe(move.from))||!move.target.sameValue(observe(move.to))
+                ||!Boolean.TRUE.equals(invoke(move.from.nativeSlot,new Class<?>[]{playerType},
+                        new Object[]{player},"canTakeStack","func_82869_a"))){
+            throw failure("催化剂写前记录或实际库存已变化");
+        }
+        claimDispatch.run();
         pending=null;
         executed=true;
         try{
@@ -245,7 +270,7 @@ final class NativeCatalystSlot {
                 throw failure("原生来源槽拒绝放回分出的余量");
             }
             requireContext(true);
-            if(!same(move.before,snapshot())){throw failure("原生插入许可回调改变了库存");}
+            if(!same(before,snapshot())){throw failure("原生插入许可回调改变了库存");}
             nativeClick(move.from,0);
             requireCursor(move.source.item,move.source.count);
             int unplaced=move.source.count;
@@ -264,7 +289,7 @@ final class NativeCatalystSlot {
             requireContext(true);
             List<Stack> after=snapshot();
             Stack sourceAfter=observe(move.from),targetAfter=observe(move.to);
-            if(!changedOnly(move.before,after,move.from,move.to)||sourceAfter.count!=unplaced
+            if(!changedOnly(before,after,move.from,move.to)||sourceAfter.count!=unplaced
                     ||unplaced>0&&!move.source.item.equals(sourceAfter.item)
                     ||targetAfter.count!=move.target.count+move.quantity||!move.source.item.equals(targetAfter.item)){
                 throw failure("催化剂搬运后的真实库存不守恒");

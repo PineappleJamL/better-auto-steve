@@ -106,7 +106,25 @@ public final class GtVirtualCircuitNativeTest {
         Fixture altered=new Fixture();altered.items.slow=true;
         check(altered.port.pollPrepare(TARGET,3)==null,"完整背包未完成时保持等待");
         altered.player.inventory.mainInventory[8].stackSize++;
-        reject(()->pollPrepare(altered,3),"分帧期间已读机器或背包变化必须拒绝");
+        check(pollPrepare(altered,3)!=null&&altered.machine.writes==0,"两片之间背包正常变化仍能完成准备");
+        for(int setting:new int[]{0,9}){changingBackpack(setting);}
+        for(int fault=1;fault<=5;fault++){
+            Fixture badCopy=new Fixture();NativeStack source=badCopy.player.inventory.mainInventory[8];
+            source.stackTagCompound=new Tag(7);source.copyFault=fault;
+            reject(()->pollPrepare(badCopy,3),"背包副本共享可变标签或内容不符应拒绝："+fault);
+            check(badCopy.machine.writes==0,"不可信背包副本不得进入setter");
+        }
+        Fixture isolated=new Fixture();isolated.machine.meta.stacks=new NativeStack[64];
+        Tag liveTag=new Tag(7);isolated.player.inventory.mainInventory[8].stackTagCompound=liveTag;
+        GtVirtualCircuit.Request copyRequest=pollPrepare(isolated,3);GtVirtualCircuit.Result receipt=null;
+        for(int tick=0;tick<2000&&receipt==null;tick++){
+            if(isolated.machine.writes>0){liveTag.value++;}
+            receipt=isolated.port.pollExecute(copyRequest,data->isolated.machine.persisted=true);
+        }
+        check(receipt!=null&&receipt.confirmed&&isolated.machine.writes==1&&liveTag.value>7,"写后跨片变更原标签不污染回执");
+        for(String stage:new String[]{"before","operationBefore","after"}){
+            check("private@7".equals(backpackSlot(receipt.evidence,stage).get("item")),"证据只描述提交时隔离的标签："+stage);
+        }
         Fixture ghostChange=new Fixture();ghostChange.machine.meta.stacks[1]=new NativeStack(new Circuit(),0,5);ghostChange.machine.failure=11;
         reject(()->pollPrepare(ghostChange,3),"读取编号后ghost清空不能发布旧编号观察");
         Fixture lateCallback=new Fixture();lateCallback.machine.failure=12;
@@ -117,7 +135,28 @@ public final class GtVirtualCircuitNativeTest {
         check(revoked.port.pollExecute(granted,data->revoked.machine.persisted=true)==null,"原生写前观察仍分帧等待");
         revoked.player.capabilities.allowEdit=false;GtVirtualCircuit.Result denied=null;
         for(int i=0;i<2000&&denied==null;i++){denied=revoked.port.pollExecute(granted,data->revoked.machine.persisted=true);}
-        check(denied!=null&&!denied.confirmed&&revoked.machine.writes==0,"跨tick撤销修改权限后零setter");
+        check(denied!=null&&!denied.confirmed&&denied.notWritten&&revoked.machine.writes==0,"跨tick撤销修改权限确认未写入");
+        Fixture retry=new Fixture();retry.items.transientFailures=2;
+        GtVirtualCircuit.Request retried=pollPrepare(retry,3);
+        retry.items.transientFailures=2;
+        GtVirtualCircuit.Result ok=retry.port.execute(retried,data->retry.machine.persisted=true);
+        check(ok.confirmed&&!ok.notWritten&&retry.machine.writes==1,"准备与执行各允许两次只读观察失效后自动重查");
+        Fixture exhausted=new Fixture();GtVirtualCircuit.Request limited=pollPrepare(exhausted,3);
+        exhausted.items.transientFailures=10;
+        GtVirtualCircuit.Result failed=exhausted.port.execute(limited,data->exhausted.machine.persisted=true);
+        check(failed.notWritten&&!failed.confirmed&&exhausted.machine.writes==0&&exhausted.items.transientFailures==7,
+                "连续只读重查失败有上限且无写入");
+        Fixture pendingMutation=new Fixture();GtVirtualCircuit.Request guarded=pollPrepare(pendingMutation,3);
+        GtVirtualCircuit.Result mutation=pendingMutation.port.execute(guarded,data->{
+            pendingMutation.machine.persisted=true;
+            pendingMutation.player.inventory.mainInventory[8].stackTagCompound="unexpected";
+        });
+        check(mutation.notWritten&&!mutation.confirmed&&pendingMutation.machine.writes==0,"同片写前许可回调不得改写背包");
+        Fixture lateStale=new Fixture();GtVirtualCircuit.Request late=pollPrepare(lateStale,3);
+        lateStale.machine.failure=23;
+        GtVirtualCircuit.Result stale=lateStale.port.execute(late,data->lateStale.machine.persisted=true);
+        check(!stale.confirmed&&!stale.notWritten&&lateStale.machine.writes==1&&lateStale.port.needsRescan(),"写后同类读取失效保留未知");
+        reject(()->lateStale.port.execute(late,data->{}),"写后读取失效不能重发");
         Fixture working=new Fixture();working.items.slow=true;GtVirtualCircuit.Request workingRequest=null;
         for(int i=0;i<2000&&workingRequest==null;i++){
             working.machine.meta.stacks[2].stackSize=2+i%8;
@@ -135,7 +174,7 @@ public final class GtVirtualCircuitNativeTest {
             Fixture callback=new Fixture();callback.items.slow=true;callback.machine.failure=failure;
             GtVirtualCircuit.Request callbackRequest=pollPrepare(callback,9);GtVirtualCircuit.Result callbackResult=null;
             for(int i=0;i<2000&&callbackResult==null;i++){callbackResult=callback.port.pollExecute(callbackRequest,data->callback.machine.persisted=true);}
-            check(callbackResult!=null&&!callbackResult.confirmed&&callback.port.needsRescan()&&callback.machine.writes==1,
+            check(callbackResult!=null&&!callbackResult.confirmed&&!callbackResult.notWritten&&callback.port.needsRescan()&&callback.machine.writes==1,
                     "分片执行setter及通知篡改仍仅一次setter且UNKNOWN："+failure);
         }
         for(int failure=14;failure<=15;failure++){
@@ -167,11 +206,49 @@ public final class GtVirtualCircuitNativeTest {
         bagChanged.player.inventory.mainInventory[8].stackSize++;
         GtVirtualCircuit.Result bagResult=null;
         for(int i=0;i<2000&&bagResult==null;i++){bagResult=bagChanged.port.pollExecute(bagRequest,data->bagChanged.machine.persisted=true);}
-        check(bagResult!=null&&!bagResult.confirmed&&bagChanged.machine.writes==0,"准备后私人物品变化仍阻止设置");
+        check(bagResult!=null&&bagResult.confirmed&&bagChanged.machine.writes==1,"准备后私人物品变化不阻止设置");
+        check(backpackCount(bagResult.evidence,"before")==7&&backpackCount(bagResult.evidence,"operationBefore")==8
+                &&backpackCount(bagResult.evidence,"after")==8,"回执保留请求和提交两份独立背包证据");
+        Fixture swapped=new Fixture();GtVirtualCircuit.Request original=pollPrepare(swapped,2);
+        swapped.player.inventory.mainInventory=swapped.player.inventory.mainInventory.clone();
+        GtVirtualCircuit.Result replaced=swapped.port.execute(original,data->swapped.machine.persisted=true);
+        check(!replaced.confirmed&&swapped.machine.writes==0,"背包原数组被替换不得沿用旧授权");
+        Fixture tainted=new Fixture();tainted.machine.failure=22;
+        reject(()->pollPrepare(tainted,3),"同片只读描述修改背包标签不得发布");
+        check(tainted.machine.writes==0,"准备回调篡改标签不能写电路");
         System.out.println("GtVirtualCircuitNativeTest synthetic clock: prepareMs="+preparationClock/1000000L+" preparePolls="+sliced.preparePolls
                 +" executePolls="+executionPolls+" writes="+sliced.machine.writes+" maxSlotsPreparePolls="+large.preparePolls);
         System.out.println("GtVirtualCircuitNativeTest mock4096 maxExecutionPollMs="+largestPoll/1000000.0);
         System.out.println("GtVirtualCircuitNativeTest: "+checks+" checks passed");
+    }
+    private static void changingBackpack(int setting)throws Exception {
+        Fixture f=new Fixture();f.items.slow=true;
+        if(setting==0){f.machine.meta.stacks[1]=new NativeStack(new Circuit(),0,1);}
+        GtVirtualCircuit.Request prepared=null;
+        for(int tick=0;tick<2000&&prepared==null;tick++){
+            f.player.inventory.mainInventory[8].stackTagCompound=new Tag(tick);
+            f.player.inventory.mainInventory[8].stackSize=1+tick%8;
+            prepared=f.port.pollPrepare(TARGET,setting);
+        }
+        check(prepared!=null&&f.machine.writes==0,"连续变化时仍能准备设置或清空电路");
+        final Map<String,Object> wal=prepared.toData();GtVirtualCircuit.Result result=null;
+        int atWrite=0;
+        for(int tick=0;tick<2000&&result==null;tick++){
+            int count=9+tick%32;
+            f.player.inventory.mainInventory[8]=new NativeStack("private",count,0);
+            result=f.port.pollExecute(prepared,data->{check(data.equals(wal),"跨刻背包变化不得改写WAL");f.machine.persisted=true;});
+            if(f.machine.writes>0&&atWrite==0){atWrite=count;}
+        }
+        check(result!=null&&result.confirmed&&f.machine.writes==1&&atWrite>0,"连续换栈期间一次提交并核实");
+        check(result.evidence.get("before").equals(wal.get("before"))&&backpackCount(result.evidence,"operationBefore")==atWrite
+                &&backpackCount(result.evidence,"after")==atWrite,"提交后的变化不能污染同刻守恒证据");
+    }
+    private static int backpackCount(Map<String,Object> evidence,String stage){
+        return (Integer)backpackSlot(evidence,stage).get("count");
+    }
+    private static Map<?,?> backpackSlot(Map<String,Object> evidence,String stage){
+        Map<?,?> resources=(Map<?,?>)((Map<?,?>)evidence.get(stage)).get("resources");
+        return (Map<?,?>)((java.util.List<?>)resources.get("backpack")).get(8);
     }
     private static boolean occupied(Map<String,Object> evidence,String stage){
         return (Boolean)((Map<?,?>)evidence.get(stage)).get("occupied");
@@ -242,12 +319,26 @@ public final class GtVirtualCircuitNativeTest {
         public void setCircuitConfig(int setting){handler.setStackInSlot(1,setting==0?null:new NativeStack(new Circuit(),0,setting));}
     }
     public static final class Circuit { }
+    private static final class Tag {
+        int value;
+        Tag(int value){this.value=value;}
+        @Override public boolean equals(Object other){return other instanceof Tag&&value==((Tag)other).value;}
+        @Override public int hashCode(){return value;}
+    }
     public static final class NativeStack {
-        final Object item;public int stackSize;final int damage;public Object stackTagCompound;
+        final Object item;public int stackSize;final int damage;public Object stackTagCompound;int copyFault;
         NativeStack(Object item,int count,int damage){this.item=item;stackSize=count;this.damage=damage;}
         public Object getItem(){return item;}
         public int getItemDamage(){return damage;}
-        public NativeStack copy(){NativeStack copy=new NativeStack(item,stackSize,damage);copy.stackTagCompound=stackTagCompound;return copy;}
+        public NativeStack copy(){
+            NativeStack copy=new NativeStack(copyFault==4?"other":item,copyFault==2?stackSize+1:stackSize,copyFault==3?damage+1:damage);
+            copy.stackTagCompound=stackTagCompound instanceof Tag&&copyFault!=1
+                    ?new Tag(((Tag)stackTagCompound).value+(copyFault==5?1:0)):stackTagCompound;
+            return copy;
+        }
+        public static boolean areItemStacksEqual(NativeStack a,NativeStack b){
+            return a.item==b.item&&a.stackSize==b.stackSize&&a.damage==b.damage&&java.util.Objects.equals(a.stackTagCompound,b.stackTagCompound);
+        }
     }
     public static final class Machine {
         final Player player;final Meta meta;public final World worldObj;public boolean tileEntityInvalid;
@@ -288,9 +379,12 @@ public final class GtVirtualCircuitNativeTest {
         public Machine getTileEntity(int x,int y,int z){return machine;}
     }
     private static final class Items implements GenericInventoryPort.Access {
-        final Player player;long clock;boolean slow;int machineDescriptions;Items(Player player){this.player=player;}
+        final Player player;long clock;boolean slow;int machineDescriptions,transientFailures;Items(Player player){this.player=player;}
         @Override public long nanoTime(){return clock;}
-        @Override public Object resolve(Endpoint endpoint){return player.inventory;}
+        @Override public Object resolve(Endpoint endpoint)throws ReflectiveOperationException {
+            if(transientFailures>0){transientFailures--;throw new GenericInventoryPort.BackpackChangedException();}
+            return player.inventory;
+        }
         @Override public int size(Object inventory){return 36;}
         @Override public int limit(Object inventory){return 64;}
         @Override public Object playerArray(Object inventory){return player.inventory.mainInventory;}
@@ -300,20 +394,27 @@ public final class GtVirtualCircuitNativeTest {
         }
         @Override public int[] accessible(Object inventory,int side,int size){int[] slots=new int[36];for(int i=0;i<36;i++){slots[i]=i;}return slots;}
         @Override public Object stack(Object inventory,int slot){return player.inventory.mainInventory[slot];}
-        @Override public GenericInventoryPort.Value describe(Object raw,int limit){
+        @Override public GenericInventoryPort.Value describe(Object raw,int limit)throws ReflectiveOperationException {
             if(slow){clock+=10000000L;}
             Machine machine=player.worldObj.machine;
+            if(machine.failure==22){player.inventory.mainInventory[8].stackTagCompound="changed";}
             if(raw!=null&&"machine".equals(((NativeStack)raw).item)&&machine.failure==19&&++machineDescriptions==12){machine.meta.stacks[0].stackSize++;}
             if(machine.writes>0){
+                if(machine.failure==23){throw new GenericInventoryPort.BackpackChangedException();}
                 if(machine.failure==16){machine.meta.stacks[0].stackSize++;}
                 if(machine.failure==17){player.capabilities.allowEdit=false;}
                 if(machine.failure==18){player.inventory.mainInventory[8].stackSize++;}
             }
             NativeStack stack=(NativeStack)raw;return stack==null?new GenericInventoryPort.Value(null,0,64,limit)
-                    :new GenericInventoryPort.Value(stack.item instanceof Circuit?"physical-circuit:"+stack.damage:String.valueOf(stack.item),stack.stackSize,64,limit);
+                    :new GenericInventoryPort.Value(stack.item instanceof Circuit?"physical-circuit:"+stack.damage:String.valueOf(stack.item)
+                            +(stack.stackTagCompound instanceof Tag?"@"+((Tag)stack.stackTagCompound).value:""),stack.stackSize,64,limit);
         }
-        @Override public Object freeze(Object raw){return raw==null?null:new Object[]{raw,((NativeStack)raw).stackSize,((NativeStack)raw).damage};}
-        @Override public boolean stable(Object guard){if(guard==null){return true;}Object[] state=(Object[])guard;NativeStack stack=(NativeStack)state[0];return Integer.valueOf(stack.stackSize).equals(state[1])&&Integer.valueOf(stack.damage).equals(state[2]);}
+        @Override public Object freeze(Object raw){
+            if(raw==null){return null;}
+            NativeStack stack=(NativeStack)raw;Object tag=stack.stackTagCompound;
+            return new Object[]{raw,stack.stackSize,stack.damage,tag instanceof Tag?new Tag(((Tag)tag).value):tag};
+        }
+        @Override public boolean stable(Object guard){if(guard==null){return true;}Object[] state=(Object[])guard;NativeStack stack=(NativeStack)state[0];return Integer.valueOf(stack.stackSize).equals(state[1])&&Integer.valueOf(stack.damage).equals(state[2])&&java.util.Objects.equals(stack.stackTagCompound,state[3]);}
         @Override public Object copy(Object raw,int count){NativeStack original=(NativeStack)raw;return new NativeStack(original.item,count,original.damage);}
         @Override public boolean extractAllowed(Object inventory,Endpoint endpoint,Object stack){throw new AssertionError("虚拟电路不搬运实体");}
         @Override public boolean insertAllowed(Object inventory,Endpoint endpoint,Object stack){throw new AssertionError("虚拟电路不搬运实体");}

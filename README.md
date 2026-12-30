@@ -2,6 +2,12 @@
 
 Better Auto Steve 是面向 GT New Horizons 2.9.1 单人世界的 Minecraft 1.7.10 Forge 模组。它读取当前 NEI 合成树，按玩家配置的仓储、机器和槽位，让角色步行取料、投料和收货。任务保留原配方路线与目标数量。
 
+## 遇到问题
+
+先[搜索已有反馈](https://github.com/PineappleJamL/better-auto-steve/issues?q=is%3Aissue)。同样的问题可以补充到原帖，其他问题请[填写 Bug 反馈表](https://github.com/PineappleJamL/better-auto-steve/issues/new?template=bug_report.yml)。请写明助手和整合包版本、发生时间、操作步骤、预期和实际结果。日志只需贴出错前后约 30 秒，先移除个人信息。
+
+如果已经投料、数量异常或结果待核实，按 Esc 暂停，先核对机器、背包和仓储。重新开始会按当前库存建立新任务，可能再次投料。请保留原记录，在世界副本中复测。
+
 ## 使用
 
 1. 先备份世界和配置，在测试副本中安装。关闭游戏后将 JAR 放入该实例的 `mods` 目录，只保留一个版本。

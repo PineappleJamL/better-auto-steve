@@ -34,12 +34,12 @@ public final class GtVirtualCircuitPollingTest {
         GtVirtualCircuit.Request pending=null;for(int i=0;i<20&&pending==null;i++){pending=(GtVirtualCircuit.Request)invoke(prepare,uncertain,TARGET,4);}
         failure.failAfterWrite=true;final GtVirtualCircuit.Request unknown=pending;
         result=null;for(int i=0;i<30&&result==null;i++){result=(GtVirtualCircuit.Result)invoke(execute,uncertain,pending,(GenericFluidTransfer.PendingScope)data->failure.persisted=true);}
-        check(result!=null&&!result.confirmed&&uncertain.needsRescan()&&failure.writes==1,"setter后读取异常保留UNKNOWN");
+        check(result!=null&&!result.confirmed&&!result.notWritten&&uncertain.needsRescan()&&failure.writes==1,"setter后读取异常保留UNKNOWN");
         reject(()->invoke(execute,uncertain,unknown,(GenericFluidTransfer.PendingScope)data->{}));check(failure.writes==1,"UNKNOWN后不重试");
         Fake revoke=new Fake();GtVirtualCircuit denied=new GtVirtualCircuit(revoke,"world");GtVirtualCircuit.Request r=null;
         for(int i=0;i<20&&r==null;i++){r=(GtVirtualCircuit.Request)invoke(prepare,denied,TARGET,5);}
         result=(GtVirtualCircuit.Result)invoke(execute,denied,r,(GenericFluidTransfer.PendingScope)data->{throw new IllegalStateException("Esc撤销");});
-        check(result!=null&&!result.confirmed&&revoke.writes==0,"分帧写前许可撤销不写");
+        check(result!=null&&!result.confirmed&&result.notWritten&&!denied.needsRescan()&&revoke.writes==0,"分帧写前许可撤销不写");
         System.out.println("GtVirtualCircuitPollingTest: "+checks+" checks passed");
     }
     private static Object invoke(Method method,Object target,Object... args)throws Exception {

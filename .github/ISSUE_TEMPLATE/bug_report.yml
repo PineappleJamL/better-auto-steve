@@ -1,0 +1,48 @@
+name: 报告 Bug
+description: 报告任务受阻、搬运异常、崩溃或其他可复现的问题。
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        如果提示已投料、收货结果待核实，或物品数量异常，请先按 Esc 暂停，核对背包、机器和仓储。重新开始任务可能再次投料。请勿为复现而冒险操作原存档。
+
+        这里的内容公开可见。请遮掉玩家名、UUID、聊天、服务器地址、本机路径、令牌和其他隐私信息。请勿上传完整存档、启动器配置或未经检查的日志。
+  - type: input
+    id: versions
+    attributes:
+      label: 助手版本和 GTNH 版本
+      description: 从 Releases 下载的请填版本号，自行构建的请填提交号。版本不清楚时可填 JAR 文件名。
+      placeholder: "例如 v0.1.0，GTNH 2.9.1，单人世界"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 出现问题前做了什么？
+      description: 写下操作顺序和复现频率。涉及合成时，请写明目标、主任务或补料、机器及槽位，是否并行或共用端口。不确定的地方可以写未知。
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 预期结果和实际情况
+      description: 请尽量附上发生时间、步骤号和监控原文。可粘贴已遮盖隐私的截图。
+    validations:
+      required: true
+  - type: dropdown
+    id: progress
+    attributes:
+      label: 当时的任务进度
+      options:
+        - 尚未投料
+        - 已投料，等待收货
+        - 已收货，正在取回模具或收尾
+        - 结果待核实或不确定
+        - 与任务执行无关
+  - type: textarea
+    id: logs
+    attributes:
+      label: 脱敏日志片段（可选）
+      description: 从实例的 logs/fml-client-latest.log 或 logs/latest.log 中截取出错前后约 30 秒。崩溃时可附 crash-reports 中对应的异常和调用栈。请先检查隐私。
+      render: text

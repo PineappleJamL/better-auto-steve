@@ -213,7 +213,19 @@ public final class CatalystLedgerTest {
         cleanup.put("station",mold.slot.inventorySlot(mold.slot.inventorySlots,mold.slot.slot,3).toData());
         cleanup.put("item",scrap.item);cleanup.put("source",scrap.toData());cleanup.put("target",empty.toData());
         cleanup.put("windowId",7);
-        Snapshot firstWindow=ledger.write(setup.withPending(cleanup));
+        Snapshot unused=ledger.write(setup.withPending(cleanup));
+        expectArgument(()->ledger.read().cancelUnsentWindow(cleanup),"从磁盘读到的在途请求禁止推定未派发");
+        Map<String,Object> forged=new LinkedHashMap<>(cleanup);forged.put("action","wrong");
+        expectArgument(()->unused.cancelUnsentWindow(forged),"另一笔请求不得撤销");
+        Snapshot cancelled=unused.cancelUnsentWindow(cleanup);
+        expectArgument(()->unused.claimNativeDispatch(cleanup),"撤销后旧窗口不得点击");
+        expectArgument(()->unused.cancelUnsentWindow(cleanup),"同一未派发许可不得二次撤销");
+        check(ledger.read().pending!=null,"撤销提交前仍保留原请求");
+        Snapshot safe=ledger.write(cancelled);
+        check(safe.pending==null&&safe.remaining==setup.remaining&&safe.nextNode==setup.nextNode&&safe.debts.equals(setup.debts),
+                "撤销只清未派发请求，不得计算进度");
+        cleanup.put("action","cleanup-input-reselected");
+        Snapshot firstWindow=ledger.write(safe.withPending(cleanup));
         Map<String,Object> renewed=new LinkedHashMap<>(cleanup);
         renewed.put("windowId",8);
         expectArgument(()->ledger.read().rebindUnsentWindow(renewed),"落盘回读窗口无未派发许可");
@@ -224,6 +236,7 @@ public final class CatalystLedgerTest {
         expectArgument(()->firstWindow.rebindUnsentWindow(renewed),"已放弃的旧窗口不能重开第二次");
         expectArgument(()->beforeScrap.confirmedCatalyst(receipt(cleanup,empty,scrap)),"旧窗回执不能结算新窗口");
         beforeScrap.claimNativeDispatch(renewed);
+        expectArgument(()->beforeScrap.cancelUnsentWindow(renewed),"派发后即使尚未读到回执也禁止撤销");
         expectArgument(()->beforeScrap.rebindUnsentWindow(renewed),"已派发或结果未知的窗口不能重开");
         expectArgument(()->beforeScrap.claimNativeDispatch(renewed),"同一授权只能派发一次");
         cleanup.put("windowId",8);
@@ -233,7 +246,12 @@ public final class CatalystLedgerTest {
 
         Snapshot recorded=ledger.write(afterScrap.withDebt(mold));
         cleanup.put("action","cleanup-prior-catalyst");cleanup.put("item",mold.identity);cleanup.put("source",molds.toData());
-        Snapshot beforeMold=ledger.write(recorded.withPending(cleanup));
+        Snapshot cancelledMold=ledger.write(recorded.withPending(cleanup)).cancelUnsentWindow(cleanup);
+        expectIOException(()->ledger.write(cancelledMold.withoutDebt(mold)),"不能通过撤销清掉实际归还义务");
+        Snapshot retry=ledger.write(cancelledMold);
+        check(retry.debts.equals(recorded.debts)&&retry.pending==null,"撤销后保留模具原槽归还记录");
+        cleanup.put("action","cleanup-prior-catalyst-next");
+        Snapshot beforeMold=ledger.write(retry.withPending(cleanup));
         expectArgument(()->beforeMold.confirmedCatalyst(receipt(cleanup,empty,scrap)),"不同物品的回执不能结算本轮催化剂");
         Snapshot afterMold=ledger.write(beforeMold.confirmedCatalyst(receipt(cleanup,empty,molds)).withoutDebt(mold));
         check(afterMold.remaining==4&&afterMold.debts.isEmpty()&&afterMold.pending==null,

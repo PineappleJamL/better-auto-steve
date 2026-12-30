@@ -30,7 +30,7 @@ final class CatalystMachineOperations implements SerialRouteWorldPort.CatalystOp
     private Stack installedAtDeparture;
     private boolean installing;
     private List<Stack> beforeMove;
-    private int backpackSlot,moveAmount;
+    private int backpackSlot,moveAmount,backpackChanges;
 
     CatalystMachineOperations(Machine machine,CatalystLedger ledger){
         this.machine=machine;
@@ -201,10 +201,19 @@ final class CatalystMachineOperations implements SerialRouteWorldPort.CatalystOp
     }
 
     private Progress finishMove(CatalystRunFile checkpoint,SerialRouteWorldPort.CatalystSupply supply)throws Exception {
-        Progress progress=machine.move(moving,installing,backpackSlot,moveAmount,checkpoint);
+        Progress progress;
+        try{progress=machine.move(moving,installing,backpackSlot,moveAmount,checkpoint);}
+        catch(CatalystWindowTransfer.BackpackReselect changed){
+            moving=null;beforeMove=null;
+            if(++backpackChanges>3){
+                return Progress.blocked(installing?"写入前背包或候选槽持续变化，复核三次仍未稳定，本次动作未执行"
+                        :"取回模具前背包持续变化，复核三次仍未稳定，尚未取回模具");
+            }
+            return Progress.busy("重新核对模具和背包槽位");
+        }
         if(!progress.finished()){return progress;}
         supply.confirmed(beforeMove,moving.slot,moving.identity,moveAmount,installing);
-        beforeMove=null;moving=null;
+        beforeMove=null;moving=null;backpackChanges=0;
         return Progress.busy();
     }
 

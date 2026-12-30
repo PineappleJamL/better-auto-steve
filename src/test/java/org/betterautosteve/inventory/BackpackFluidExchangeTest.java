@@ -74,13 +74,60 @@ public final class BackpackFluidExchangeTest {
             Fake f=new Fake();BackpackFluidExchange.Request r=f.prepare();f.failure=i;
             if(i==1){f.slots[10]=new Stack("changed",null,1);}
             BackpackFluidExchange.Result result=f.exchange.execute(r,data->{if(f.failure==0){throw new IllegalStateException("未持久确认");}f.persisted=true;});
+            if(i==1){
+                check(result.confirmed&&!f.exchange.needsRescan()&&f.writes==2&&"changed".equals(f.slots[10].getItem()),
+                        "换装等候期间无关物品变化保留，真实换装仍只一次");
+                check(r.toData().equals(result.evidence.get("request"))&&result.evidence.get("operationBefore") instanceof List<?>
+                        &&((List<?>)result.evidence.get("operationBefore")).get(10).equals(((List<?>)result.evidence.get("after")).get(10)),
+                        "落盘请求不改，按同刻背包实物验证换装守恒");
+                reject(()->f.exchange.execute(r,data->{}));continue;
+            }
             check(!result.confirmed&&f.exchange.needsRescan()&&f.writes==(i<2?0:1),"回调或持久确认异常停止后续写入 "+i);
             reject(()->f.exchange.execute(r,data->{}));reject(f::prepare);
         }
+        for(int changed:new int[]{6,7,9}){
+            Fake current=new Fake();current.slots[9]=new Stack("private",null,1);current.reserved.set(9,1);
+            BackpackFluidExchange.Request before=current.prepare();current.slots[changed].stackSize++;
+            try{current.exchange.execute(before,data->current.persisted=true);throw new AssertionError("相关槽变化不得沿用旧换装请求");}
+            catch(GenericInventoryPort.BackpackChangedException expected){check(current.writes==0&&!current.exchange.needsRescan(),"确认未写的换装允许重查");}
+            reject(()->current.exchange.execute(before,data->{}));
+            check(current.prepare()!=null,"可用新鲜背包重新计划");
+        }
+        Fake occupied=new Fake();occupied.slots[6].stackSize=2;
+        BackpackFluidExchange.Request shell=occupied.prepare();occupied.slots[shell.shellSlot]=new Stack("picked-up",null,1);
+        try{occupied.exchange.execute(shell,data->occupied.persisted=true);throw new AssertionError("空壳预留位已被占用");}
+        catch(GenericInventoryPort.BackpackChangedException expected){check(occupied.writes==0&&occupied.prepare().shellSlot!=shell.shellSlot,"空壳重选位置不覆盖拾取物");}
+        Fake vacated=new Fake();vacated.slots[6].stackSize=2;vacated.slots[0]=new Stack("tool",null,1);
+        BackpackFluidExchange.Request relocated=vacated.prepare();vacated.slots[0]=null;
+        try{vacated.exchange.execute(relocated,data->vacated.persisted=true);throw new AssertionError("新空位改变返还顺序");}
+        catch(GenericInventoryPort.BackpackChangedException expected){check(vacated.writes==0&&vacated.prepare().shellSlot==0,"返还位变化先复查");}
+        Fake callback=new Fake();BackpackFluidExchange.Request original=callback.prepare();
+        check(!callback.exchange.execute(original,data->{callback.persisted=true;callback.slots[11]=new Stack("unexpected",null,1);}).confirmed
+                &&callback.writes==0&&callback.exchange.needsRescan(),"首次持久许可回调改背包不纳入新基线");
+        Fake partial=new Fake();BackpackFluidExchange.Request attempt=partial.prepare();partial.slots[9]=new Stack("changed",null,1);
+        check(!partial.exchange.execute(attempt,data->{partial.persisted=true;if(partial.writes>0){throw new GenericInventoryPort.BackpackChangedException();}}).confirmed
+                &&partial.writes==1&&partial.exchange.needsRescan(),"刷新后写入异常仍保留未知");
         Fake f=new Fake();BackpackFluidExchange.Request r=f.prepare();f.exchange.discard();
         reject(()->f.exchange.execute(r,data->{}));check(f.writes==0,"取消后不派发");
     }
     private static void preflight()throws Exception {
+        Fake drifting=new Fake();drifting.slots[10]=new Stack("clock-a",null,1);
+        List<WorkbenchTransaction.Stack> observed=drifting.snapshot();drifting.slots[10]=new Stack("clock-b",null,1);
+        BackpackFluidExchange.Request fresh=drifting.exchange.prepare(BAG,drifting.reserved,observed,ID,6,500);
+        check(fresh!=null&&fresh.before.get(10).sameValue(drifting.snapshot().get(10))&&drifting.writes==0,
+                "换装准备阶段采用新鲜无关物品且不提前写入");
+        for(int changed:new int[]{2,6,8}){
+            Fake guarded=new Fake();guarded.slots[8]=new Stack("private",null,1);guarded.reserved.set(8,1);
+            List<WorkbenchTransaction.Stack> expected=guarded.snapshot();
+            if(changed==2){guarded.slots[2]=new Stack(new Dynamic(),null,1);}
+            else{guarded.slots[changed].stackSize++;}
+            try{guarded.exchange.prepare(BAG,guarded.reserved,expected,ID,6,500);throw new AssertionError("不能沿用旧保留量");}
+            catch(GenericInventoryPort.BackpackChangedException change){
+                check(change.slot==changed&&guarded.writes==0&&!guarded.exchange.needsRescan(),"新接收件、来源和保留件变化要先重查 "+changed);
+            }
+            if(changed==2){guarded.reserved.set(2,1);}
+            check(guarded.prepare().targetSlot==7,"按最新保留量重选，避开新接收件 "+changed);
+        }
         Fake f=new Fake();f.slots[6]=new Stack("bucket-empty",null,1);
         check(f.exchange.canSplitFill(BAG,f.reserved,f.snapshot(),ID,6,1000,500)&&f.slots[6].fluid==null&&f.writes==0,
                 "只读预检证明装满后能精确换装");

@@ -30,6 +30,24 @@ public final class CatalystMachineOperationsTest {
         check(reused.moves.equals(Collections.singletonList("take old 1"))&&reused.bag.get(0).item.equals("old"),
                 "本轮使用的预装催化剂返回背包");
 
+        Fixture relocated=new Fixture(null);
+        relocated.bag.set(0,new Stack("new",1,64,64));relocated.reselections=1;relocated.ready();
+        check(relocated.moves.equals(Collections.singletonList("install new 1"))&&relocated.bag.get(5).count==0
+                &&"new".equals(relocated.machine.item),"开窗前来源换槽，重新选中实物且只安装一次");
+        relocated.reselections=1;relocated.finish();
+        check(relocated.moves.equals(Arrays.asList("install new 1","take new 1"))&&relocated.machine.count==0
+                &&"private".equals(relocated.bag.get(0).item)&&"new".equals(relocated.bag.get(1).item)
+                &&relocated.file.poll().debts.isEmpty(),"归还目标被占，未执行确认后重选空槽，不覆盖私人物品");
+
+        Fixture busy=new Fixture("new");busy.ready();busy.reselections=10;
+        Progress result=null;
+        for(int tick=0;tick<8;tick++){
+            result=busy.operations.returnCatalysts(busy.file.poll(),busy.file,busy);
+            if(result.blockage()!=null){break;}
+        }
+        check(result.blockage()!=null&&result.blockage().contains("尚未取回模具")&&busy.reselections==6
+                &&busy.machine.count==1&&busy.file.poll().debts.size()==1&&busy.moves.isEmpty(),"持续变化最多三次复核，不消除归还义务");
+
         Fixture swap=new Fixture("old");
         check(!swap.prepare("old").finished()&&swap.prepare("old").finished(),"先确认本轮曾使用的旧件");
         for(int tick=0;tick<12&&!swap.prepare("new").finished();tick++){ }
@@ -282,7 +300,7 @@ public final class CatalystMachineOperationsTest {
         boolean walk,verified;
         String active,location,preferred;
         @Override public String preferredCatalyst(CatalystRouteBindings.Stage stage,Endpoint endpoint){return preferred;}
-        int ticksLeft;
+        int ticksLeft,reselections;
         final Map<String,CatalystRouteBindings.Stage> stages;
         final CatalystRunFile file;
         final CatalystMachineOperations operations;
@@ -365,6 +383,12 @@ public final class CatalystMachineOperationsTest {
         }
         public Progress move(Debt permit,boolean install,int slot,int amount,CatalystRunFile checkpoint)throws Exception{
             if(walk&&!"机器".equals(location)){throw new AssertionError("没有到达机器，不能搬运");}
+            if(reselections>0){
+                reselections--;
+                if(install){bag.set(5,bag.get(slot));bag.set(slot,EMPTY);}
+                else{bag.set(slot,new Stack("private",1,64,64));}
+                throw new CatalystWindowTransfer.BackpackReselect();
+            }
             Stack source=install?bag.get(slot):machine,target=install?machine:bag.get(slot);
             if(!NativeCatalystSlot.canMove(source,target,permit.identity,amount)){throw new AssertionError("无权模拟此动作");}
             Map<String,Object> request=new LinkedHashMap<>();

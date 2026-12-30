@@ -105,7 +105,31 @@ public final class EmptyFluidCarrierMergeTest {
         }
         Fake stale=new Fake();stale.put(2,"empty-a",2);stale.put(7,"empty-a",3);EmptyFluidCarrierMerge merge=stale.merge();
         EmptyFluidCarrierMerge.Request request=merge.prepare(BAG,reserved());stale.put(8,"unrelated",1);
-        check(!merge.execute(request,data->{stale.persisted=true;}).confirmed&&stale.writes==0,"新鲜全背包与落盘前快照不同，零写停止");
+        EmptyFluidCarrierMerge.Result refreshed=merge.execute(request,data->{stale.persisted=true;});
+        check(refreshed.confirmed&&stale.writes==2&&stale.slots[2].count==5&&stale.slots[7]==null
+                &&"unrelated".equals(stale.slots[8].identity),"合堆等待中新增的无关物品保持原样");
+        check(request.toData().equals(refreshed.evidence.get("request"))&&refreshed.evidence.get("operationBefore") instanceof List<?>
+                &&((List<?>)refreshed.evidence.get("operationBefore")).get(8).equals(((List<?>)refreshed.evidence.get("after")).get(8)),
+                "落盘请求不改，以真实写入前后背包核实未移动槽");
+        for(int changed:new int[]{2,7,9}){
+            Fake f=new Fake();f.put(2,"empty-a",2);f.put(7,"empty-a",3);f.put(9,"private",1);
+            List<Integer> counts=reserved();counts.set(9,1);
+            EmptyFluidCarrierMerge unit=f.merge();EmptyFluidCarrierMerge.Request before=unit.prepare(BAG,counts);
+            f.slots[changed].count++;
+            try{unit.execute(before,data->f.persisted=true);throw new AssertionError("相关槽变化不得使用旧合堆请求");}
+            catch(GenericInventoryPort.BackpackChangedException expected){check(f.writes==0&&!unit.needsRescan(),"确认未写的合堆允许重查");}
+            reject(()->unit.execute(before,data->{}),"未执行的旧合堆也不能重放");
+            check(unit.prepare(BAG,counts)!=null,"允许重新按实物计划");
+        }
+        Fake callback=new Fake();callback.put(2,"empty-a",2);callback.put(7,"empty-a",3);
+        EmptyFluidCarrierMerge guarded=callback.merge();EmptyFluidCarrierMerge.Request prepared=guarded.prepare(BAG,reserved());
+        check(!guarded.execute(prepared,data->{callback.persisted=true;callback.put(10,"in-callback",1);}).confirmed
+                &&callback.writes==0&&guarded.needsRescan(),"首次持久许可回调也不能改变任何槽");
+        Fake partial=new Fake();partial.put(2,"empty-a",2);partial.put(7,"empty-a",3);
+        EmptyFluidCarrierMerge interrupted=partial.merge();EmptyFluidCarrierMerge.Request attempt=interrupted.prepare(BAG,reserved());
+        partial.put(8,"new",1);
+        check(!interrupted.execute(attempt,data->{partial.persisted=true;if(partial.writes>0){throw new GenericInventoryPort.BackpackChangedException();}}).confirmed
+                &&partial.writes==1&&interrupted.needsRescan(),"刷新后首写异常仍为未知且不得重试");
     }
     private static void cancelAndPending()throws Exception {
         Fake fake=new Fake();fake.put(2,"empty-a",1);fake.put(7,"empty-a",1);EmptyFluidCarrierMerge merge=fake.merge();
@@ -150,6 +174,21 @@ public final class EmptyFluidCarrierMergeTest {
         check(fixture.journals==4&&fixture.fake.slots[2].count==3&&fixture.fake.slots[8].count==7,
                 "两对各一份写前和回执，物品真实合堆守恒");
 
+        SerialFixture changed=new SerialFixture();changed.step();
+        Object first=changed.durable.get("action");
+        changed.fake.put(2,"picked-up",1);
+        changed.file.complete(null);changed.step();
+        Map<?,?> receipt=(Map<?,?>)changed.durable.get("receipt");
+        check("NOT_APPLIED".equals(receipt.get("status"))&&first.equals(receipt.get("request"))&&changed.fake.writes==0,
+                "合堆目标占用须给原请求记录未执行");
+        for(int tick=0;tick<4;tick++){changed.step();}
+        check(changed.journals==2&&changed.fake.writes==0,"未执行回执等待中不提前重选");
+        changed.file.complete(null);changed.step();changed.step();
+        check(changed.journals==3&&changed.fake.writes==0,"落盘后才为另一对空容器单独记账");
+        changed.file.complete(null);changed.step();changed.file.complete(null);changed.step();
+        check("VERIFIED".equals(changed.step())&&changed.progressCount==1000L&&changed.fake.writes==2
+                &&changed.fake.slots[8].count==7&&changed.fake.slots[7].count==2
+                &&"picked-up".equals(changed.fake.slots[2].identity),"重选不覆盖新物，原注液仅记一次");
         SerialFixture cancelled=new SerialFixture();cancelled.step();cancelled.discard();cancelled.file.complete(null);
         java.lang.reflect.Method service=cancelled.port.getClass().getDeclaredMethod("servicePending",boolean.class);service.setAccessible(true);
         check(Boolean.TRUE.equals(service.invoke(cancelled.port,false))&&cancelled.fake.writes==0,"停止丢弃串行pending，迟到文件确认不派发旧合堆");

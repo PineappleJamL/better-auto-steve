@@ -15,6 +15,12 @@ import static org.betterautosteve.task.SerialRouteRun.Progress;
 
 /** 一次原生槽搬运的服务端生命周期和客户端确认。 */
 final class CatalystWindowTransfer {
+    /** 仅在未派发、原请求已结清且原生窗口双端关闭后通知调用方重新检索。 */
+    static final class BackpackReselect extends Exception {
+        private static final long serialVersionUID=1L;
+        BackpackReselect(){super("原生搬运尚未执行，重新选择背包槽");}
+    }
+
     interface Journal {
         /** 写前保存原请求，成功时以含原请求的实物回执结算。 */
         Future<Void> write(Map<String,Object> request,Map<String,Object> receipt)throws Exception;
@@ -40,7 +46,7 @@ final class CatalystWindowTransfer {
     private NativeConfigurationWindow window;
     private NativeCatalystSlot slot;
     private NativeCatalystSlot.Move move;
-    private boolean wroteResult,dispatched,returning;
+    private boolean wroteResult,dispatched,returning,reselect;
     private int retryDelay;
     private NativeConfigurationWindow previousWindow;
     private NativeCatalystSlot.Move previousMove;
@@ -83,6 +89,15 @@ final class CatalystWindowTransfer {
 
     private Progress advance(Object player,Object world,BooleanSupplier authorized,CatalystRunFile checkpoint,Journal journal,
             Approach approach)throws Exception {
+        try{return step(player,world,authorized,checkpoint,journal,approach);}
+        catch(Exception|LinkageError error){
+            if(!dispatched){throw error;}
+            throw new IllegalStateException("催化剂搬运结果待核对，禁止重发："+error.getMessage(),error);
+        }
+    }
+
+    private Progress step(Object player,Object world,BooleanSupplier authorized,CatalystRunFile checkpoint,Journal journal,
+            Approach approach)throws Exception {
         boolean cleanup=stage==null;
         if(dispatched&&!wroteResult){throw new IllegalStateException("原生输入槽结果未知，禁止重发");}
         if(returning){
@@ -102,12 +117,20 @@ final class CatalystWindowTransfer {
         }
         if(failedByClient||!authorized.getAsBoolean()||checkpoint==null&&journal==null){throw new IllegalStateException("原生输入窗口已失去任务授权");}
         if(wroteResult){
-            if(checkpoint==null?!fileReady():checkpoint.poll()==null){return Progress.busy();}
+            if(checkpoint==null){
+                if((!reselect||file!=null)&&!fileReady()){return Progress.busy();}
+            }else{
+                CatalystLedger.Snapshot saved=checkpoint.poll();
+                if(saved==null){return Progress.busy();}
+                if(saved.pending!=null){throw new IllegalStateException("原生槽搬运尚未完成持久确认");}
+            }
             if(!ended()){
                 if(InteractionReach.canReach(player,endpoint)){window.close();}else{window.releaseForMovement();}
                 ticket=window.ticket();
             }
-            return released?Progress.done():Progress.busy("正在关闭原生输入窗口");
+            if(!released){return Progress.busy("正在关闭原生输入窗口");}
+            if(reselect){throw new BackpackReselect();}
+            return Progress.done();
         }
         if(!armed){checkDeadline();return Progress.busy("正在等待原生输入窗口");}
         if(!InteractionReach.canReach(player,endpoint)){
@@ -139,8 +162,10 @@ final class CatalystWindowTransfer {
         if(move==null){
             if(previousMove!=null&&durable==null&&!fileReady()){return Progress.busy();}
             if(cleanup&&durable!=null){cleanupDebt(durable);}
-            move=cleanup?slot.prepareCleanup(action,endpoint.slot,backpackSlot,identity,amount)
-                    :slot.prepare(action,install,endpoint.slot,backpackSlot,identity,amount);
+            try{move=slot.prepare(action,install,endpoint.slot,backpackSlot,identity,amount,cleanup,previousMove);}
+            catch(NativeCatalystSlot.BackpackChanged changed){
+                return cancelForReselect(previousMove,durable,checkpoint,journal,changed);
+            }
             if(previousMove!=null){move.requireSameUnsentMove(previousMove);}
             if(durable==null){file=journal.write(move.request,null);}
             else{
@@ -152,9 +177,15 @@ final class CatalystWindowTransfer {
         }
         if(durable==null&&!fileReady()){return Progress.busy();}
         Debt removed=durable==null||install?null:cleanup?cleanupDebt(durable):permit;
-        if(durable!=null){durable.claimNativeDispatch(checkpointRequest(move.request));}
-        dispatched=true;
-        Map<String,Object> receipt=slot.execute(move,durable==null?move.request:nativeRequest(durable.pending));
+        Map<String,Object> receipt;
+        try{
+            receipt=slot.execute(move,durable==null?move.request:nativeRequest(durable.pending),()->{
+                if(durable!=null){durable.claimNativeDispatch(checkpointRequest(move.request));}
+                dispatched=true;
+            });
+        }catch(NativeCatalystSlot.BackpackChanged changed){
+            return cancelForReselect(move,durable,checkpoint,journal,changed);
+        }
         if(durable==null){file=journal.write(null,receipt);}
         else{
             CatalystLedger.Snapshot applied=durable.confirmedCatalyst(checkpointReceipt(receipt,durable.pending));
@@ -169,6 +200,25 @@ final class CatalystWindowTransfer {
         }
         wroteResult=true;
         return Progress.busy();
+    }
+
+    private Progress cancelForReselect(NativeCatalystSlot.Move unsent,CatalystLedger.Snapshot durable,
+            CatalystRunFile checkpoint,Journal journal,NativeCatalystSlot.BackpackChanged changed)throws Exception {
+        if(dispatched||wroteResult){throw new IllegalStateException("原生输入槽结果未知，禁止重发");}
+        if(unsent!=null){
+            if(checkpoint!=null){
+                checkpoint.save(durable.cancelUnsentWindow(checkpointRequest(unsent.request)));
+            }else{
+                if(!fileReady()){throw new IllegalStateException("原生清理写前记录尚未确认");}
+                Map<String,Object> receipt=new java.util.LinkedHashMap<>();
+                receipt.put("status","NOT_APPLIED");receipt.put("request",unsent.request);receipt.put("reason",changed.getMessage());
+                file=java.util.Objects.requireNonNull(journal.write(null,Collections.unmodifiableMap(receipt)));
+            }
+        }else if(durable!=null&&durable.pending!=null||file!=null){
+            throw new IllegalStateException("原生槽存在未确认请求，禁止重新选槽");
+        }
+        reselect=true;wroteResult=true;
+        return Progress.busy("正在确认原生搬运未执行");
     }
 
     private Map<String,Object> checkpointRequest(Map<String,Object> nativeRequest){

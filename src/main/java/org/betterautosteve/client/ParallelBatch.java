@@ -90,6 +90,12 @@ final class ParallelBatch {
         if(next!=null){current=next;}
         currentPort().resumeReads();
     }
+    private static IllegalStateException stopForMissing(SerialRouteRun run){
+        // 不再等待补料的分支须先冻结自己的步骤、真实缺口和投料回执，再由宿主停止整轮。
+        SerialRouteRun.Missing need=run.missing();
+        run.stopForMissing("缺少材料，并行批次缺少 "+need.amount+(need.fluid?" mB":" 件"));
+        return new IllegalStateException(String.valueOf(run.status().get("reason")));
+    }
     /** 主批实收后只推进至下一次盘点前，等全部借出预算结清才允许重新选主批或唤醒父树。 */
     boolean tick(long tick,boolean released){
         if(closed){throw new IllegalStateException("并行调度已关闭");}
@@ -97,7 +103,8 @@ final class ParallelBatch {
         if(servicingOwner){
             if(!ownerDone){owner.tick();}
             ownerDone=owner.checkingGoal()&&primary.batchId()<0;
-            if(!owner.running()||owner.missing()!=null){throw new IllegalStateException(String.valueOf(owner.status().get("reason")));}
+            if(owner.missing()!=null){throw stopForMissing(owner);}
+            if(!owner.running()){throw new IllegalStateException(String.valueOf(owner.status().get("reason")));}
             if(released&&(ownerDone||primary.canYield())){
                 park(tick);spaceRevisit=tick+20;
                 if(ownerDone){offerAfter=0;}
@@ -116,7 +123,7 @@ final class ParallelBatch {
                 run.retryMissing();
                 return false;
             }
-            throw new IllegalStateException("并行批次投料时库存变化，缺少 "+run.missing().amount+(run.missing().fluid?" mB":" 件"));
+            throw stopForMissing(run);
         }
         if(!run.running()&&!deferred){
             Map<String,Object> terminal=run.status();

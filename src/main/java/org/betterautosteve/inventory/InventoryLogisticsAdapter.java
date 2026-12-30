@@ -297,11 +297,11 @@ public final class InventoryLogisticsAdapter {
         if(allowedRead==null){allowedRead=new ReadPair(candidate,config,before,reserved,episode);}
         ReadPair active=allowedRead;active.same(candidate,config,before,reserved,episode);
         try{
-            if(!active.poll()){return null;}
+            if(!active.poll(false)){return null;}
             active.requireCurrentCandidate();
             // 独立预读已分片；实际许可回调后仍在本片完整复核，false也不能跳过守恒。
             committingRead=active;
-            try{boolean allowed=transferAllowed(candidate,config,before,reserved,episode);allowedRead=null;return allowed;}
+            try{boolean allowed=transferAllowed(candidate,config,active.operationBefore,reserved,episode);allowedRead=null;return allowed;}
             finally{committingRead=null;}
         }catch(ReflectiveOperationException|RuntimeException|LinkageError error){active.discard();allowedRead=null;throw error;}
     }
@@ -336,11 +336,11 @@ public final class InventoryLogisticsAdapter {
         if(transferRead==null){transferRead=new ReadPair(intent,config,before,reserved,episode);}
         ReadPair active=transferRead;active.same(intent,config,before,reserved,episode);
         try{
-            if(!active.poll()){return null;}
+            if(!active.poll(temporary)){return null;}
             active.requireCurrentCandidate();
             // 拆栈到入目标的联合提交保持同tick；不把单边物品状态带到下一帧。
             committingRead=active;
-            try{return transfer(intent,config,before,reserved,episode,sequence,temporary);}finally{committingRead=null;transferRead=null;}
+            try{return transfer(intent,config,active.operationBefore,reserved,episode,sequence,temporary);}finally{committingRead=null;transferRead=null;}
         }catch(ReflectiveOperationException|RuntimeException|LinkageError error){active.discard();transferRead=null;throw error;}
     }
     private static boolean genericIntent(TransferIntent intent){return intent!=null&&(GenericInventoryPort.endpoint(intent.source)||GenericInventoryPort.endpoint(intent.target));}
@@ -348,6 +348,8 @@ public final class InventoryLogisticsAdapter {
         final TransferIntent intent;final Map<String,Object> scope;final List<Stack> before;final List<Integer> reserved;final String episode;
         final GenericInventoryPort.FrameRead read;
         final GenericInventoryPort.Frame station;
+        final GenericInventoryPort.BackpackFence fence;
+        List<Stack> operationBefore;
         GenericInventoryPort.Frame first,second;
         ReadPair(TransferIntent intent,TaskConfiguration config,List<Stack> before,List<Integer> reserved,String episode)throws ReflectiveOperationException {
             if(intent==null||config==null||before==null||reserved==null||before.size()!=36||reserved.size()!=36||uncertain||!intent.episode.equals(episode)){throw failure("分片物流请求或基线无效");}
@@ -355,7 +357,8 @@ public final class InventoryLogisticsAdapter {
             this.intent=intent;scope=config.toData();this.before=new ArrayList<Stack>(before);this.reserved=new ArrayList<Integer>(reserved);this.episode=episode;
             GenericInventoryPort port=generic();port.begin();
             Endpoint machine=intent.source.playerUuid==null?intent.source:intent.target;
-            station=port.frame(machine);
+            fence=port.new BackpackFence(intent.source.playerUuid!=null?intent.source:intent.target);
+            station=port.frame(machine);fence.verify();
             read=port.beginFrameRead(intent.source.playerUuid!=null?intent.source:intent.target);
         }
         void same(TransferIntent actual,TaskConfiguration config,List<Stack> actualBefore,List<Integer> actualReserved,String actualEpisode)throws ReflectiveOperationException {
@@ -368,9 +371,15 @@ public final class InventoryLogisticsAdapter {
             GenericInventoryPort.Frame machine=intent.source.playerUuid==null?first:second;
             requireCurrentMachineCandidate(intent,machine);
         }
-        boolean poll()throws ReflectiveOperationException {
-            if(read.poll()==null){return false;}
-            GenericInventoryPort port=generic();GenericInventoryPort.Frame bag=read.completedFrame();
+        boolean poll(boolean temporary)throws ReflectiveOperationException {
+            GenericInventoryPort port=generic();GenericInventoryPort.Frame bag;
+            Endpoint player=intent.source.playerUuid!=null?intent.source:intent.target;
+            if(fence.refresh()){
+                read.discard();port.begin();bag=port.frame(player);
+            }else{
+                if(read.poll()==null){fence.verify();return false;}
+                bag=read.completedFrame();
+            }
             // 跨片钉住机器身份和布局，内容以提交当tick的新鲜完整快照为准。
             port.begin();GenericInventoryPort.Frame machine=port.frame(station.endpoint);
             if(machine.inventory!=station.inventory||machine.virtualOwner!=station.virtualOwner
@@ -387,10 +396,24 @@ public final class InventoryLogisticsAdapter {
             first=intent.source.playerUuid!=null?bag:machine;
             second=intent.source.playerUuid!=null?machine:bag;
             if(first.inventory==second.inventory||!port.stableFrames(first,-1,second,-1)){throw failure("分片物流双端或完整物品变化");}
+            fence.verify();
+            operationBefore=new ArrayList<Stack>(before);
             for(int i=0;i<36;i++){
                 Stack baseline=before.get(i);GenericInventoryPort.Value actual=bag.values.get(i);Integer privateCount=reserved.get(i);
-                if(baseline==null||privateCount==null||privateCount<0||privateCount>baseline.count||!java.util.Objects.equals(baseline.item,actual.item)
-                        ||baseline.count!=actual.count||baseline.slotLimit!=actual.slotLimit||baseline.stackLimit!=actual.stackLimit){throw failure("分片物流完整背包或私人基线改变");}
+                if(baseline==null||privateCount==null||privateCount<0||privateCount>baseline.count||baseline.slotLimit!=actual.slotLimit){
+                    throw failure("分片物流完整背包或私人基线无效");
+                }
+                Stack current=new Stack(actual.item,actual.count,actual.stackLimit,actual.slotLimit);
+                if(baseline.sameValue(current)){continue;}
+                // 选中槽、保护量、同料总量及空位变化均交由原调度重新计算，不用新材料顶替旧授权。
+                // 腾位会把其它格全部锁定。无关物仍整格锁定且数量、上限未变时，以提交时实物做守恒核验。
+                boolean fullyHeld=temporary&&privateCount==baseline.count&&privateCount==actual.count
+                        &&baseline.stackLimit==actual.stackLimit;
+                if(i==player.slot||privateCount>0&&!fullyHeld||baseline.count==0||actual.count==0
+                        ||intent.acceptedTargetItems.contains(baseline.item)||intent.acceptedTargetItems.contains(actual.item)){
+                    throw new CandidateChangedException();
+                }
+                operationBefore.set(i,current);
             }
             return true;
         }
@@ -721,7 +744,8 @@ public final class InventoryLogisticsAdapter {
                     ||!port.stableFrames(from,source,to,target)){
                 throw failure("通用库存通知后完整双端、private或身份变化");
             }
-            TransferReceipt receipt=new TransferReceipt(intent,episode,sequence,sourceAfter.item,sourceAfter.count,targetAfter.item,targetAfter.count);
+            TransferReceipt receipt=new TransferReceipt(intent,episode,sequence,sourceAfter.item,sourceAfter.count,
+                    targetAfter.item,targetAfter.count,baseline);
             uncertain=false;genericAttempted=null;picked=null;sourceCandidate=null;targetCandidate=null;return receipt;
         }catch(ReflectiveOperationException|RuntimeException|LinkageError error){
             LOG.warn("通用物流写入回执核对失败 actionId="+intent.actionId+" item="+intent.item

@@ -201,7 +201,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         Map<String,Object> chanceCancellation;
         List<Stack> exchangeAfter;
         boolean merge,circuit,craft,countsBoundCraft,obsolete,preflight,startsChanceBatch,dispatched;
-        String craftedOutput,catalystFailure;
+        String craftedOutput,notAppliedFailure;
         long craftedAmount;
         long started=System.nanoTime();
         Future<Void> file;
@@ -274,7 +274,23 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         @Override public void verifyMachine(CatalystRouteBindings.Stage binding)throws Exception {
             for(Endpoint slot:binding.binding.catalystSlots.values()){verifyChanceMutation(slot,true);}
         }
-        @Override public List<Stack> backpack()throws Exception {return checkedBag();}
+        @Override public List<Stack> backpack()throws Exception {
+            // 这里只在原生搬运开始前计算缺口、选择背包槽。窗口在途及回执等待均不经过这里。
+            try{
+                List<Stack> current=checkedBag(catalystReadRetries>0);
+                access.requireBackpackCurrent();
+                catalystReadRetries=0;
+                return current;
+            }catch(BackpackChangedException|FreshReadBudgetException changed){
+                if(pending!=null||fluidPreparation!=null){throw changed;}
+                readBag=null;access.discardStockBag();
+                if(++catalystReadRetries>MAX_BACKPACK_REFRESH){
+                    throw new IllegalStateException(returningCollected?"取回模具前背包持续变化，复核三次仍未稳定，尚未取回模具":
+                            "写入前背包或候选槽持续变化，复核三次仍未稳定，本次动作未执行",changed);
+                }
+                throw new ReadPending();
+            }
+        }
         @Override public Progress full(List<Stack> before,Stack returning){
             return ledger==null?CatalystSupply.super.full(before,returning)
                     :needSpace(before,returning.item,returning.count,returning.stackLimit,"取回催化剂");
@@ -600,6 +616,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
     private final Map<List<Object>,Integer> itemSideAttempts=new LinkedHashMap<>();
     private List<Object> itemSideState;
     private List<Stack> itemSideBag;
+    private String itemSideIdentity;
     private long itemSideSequence=Long.MIN_VALUE;
     private int goalReadRetries;
     private long goalRetrySequence=Long.MIN_VALUE;
@@ -621,7 +638,8 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
     private String action="";
     // 补料分支与主任务共用本轮投料事实，重新开始则创建独立记录。
     private static final class FeedStatus {
-        boolean confirmed,awaiting;
+        boolean confirmed;
+        final Set<Pending> awaiting=new LinkedHashSet<>();
     }
     TaskMonitor monitor=new TaskMonitor();
     // 同一计划只借出一个已分配预算的批次。主端口停在投料前或最后一笔投料已确认的收货节点。
@@ -795,6 +813,36 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         return configuredStorage.canStoreAt(endpoint)&&!skipped(index)&&space.slot<group.size()&&group.get(space.slot).toData().equals(endpoint.toData())
                 &&(guard==null||guard.storageAllowed(endpoint.dimension,endpoint.x,endpoint.y,endpoint.z));
     }
+    private List<Stack> waitingBag(boolean inspectCarriers)throws Exception {
+        List<Stack> current;
+        try{
+            current=checkedBag();
+            access.requireBackpackCurrent();
+            if(inspectCarriers&&access.pollGoalFluid(bag.get(0),current,carrierStock.contents)==null){throw new ReadPending();}
+        }catch(BackpackChangedException changed){
+            if(itemPreparation!=null||pending!=null){throw changed;}
+            readBag=null;access.discardStockBag();
+            current=checkedBag(true);
+            // 满包时常规流体盘点需要多片。失效后与新物品快照共用本刻预算，不能永远只查第一片。
+            if(inspectCarriers&&access.freshGoalFluid(bag.get(0),current,carrierStock.contents)==null){throw new ReadPending();}
+        }
+        return current;
+    }
+
+    // 等待期间，私人占位物的更新不改变空位、任务可存数量或候选顺序。
+    private boolean sameWaitingSlots(List<Stack> before,List<Stack> actual,String incoming){
+        for(int i=0;i<36;i++){
+            Stack old=before.get(i),now=actual.get(i);
+            if(old.sameValue(now)){continue;}
+            if(!unreservedReplacement(old,now)||old.item.equals(incoming)||now.item.equals(incoming)
+                    ||old.count!=now.count||old.stackLimit!=now.stackLimit
+                    ||ledger!=null&&(ledger.movable(old.item)>0||ledger.movable(now.item)>0)
+                    ||carrierStock.contents.containsKey(old.item)||carrierStock.contents.containsKey(now.item)
+                    ||carrierStock.committed.containsKey(old.item)||carrierStock.committed.containsKey(now.item)){return false;}
+        }
+        return true;
+    }
+
     private Progress serviceSpace()throws Exception{
         SpaceWait wait=space;
         if(pending!=null){
@@ -815,7 +863,11 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         if(wait.sleeping&&sequence.getAsLong()<wait.retry){return Progress.busy(wait.reason);}
         wait.sleeping=false;
         try{
-            List<Stack> actual=checkedBag();
+            List<Stack> actual=waitingBag(wait.candidates==null&&sequence.getAsLong()>=wait.nextVisit
+                    &&(fluidTree||configuredStorage.inspectCarriers));
+            if(!sameBag(wait.before,actual)&&sameWaitingSlots(wait.before,actual,wait.incoming)){
+                ledger.observe(actual);java.util.Collections.copy(wait.before,actual);
+            }
             if(!sameBag(wait.before,actual)){
                 ledger.observe(actual);space=null;invalidateSpaceReads();
                 return Progress.busy("背包已变化，重新核对原操作");
@@ -824,11 +876,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                 wait.sleeping=true;wait.retry=sequence.getAsLong()+40;access.discardReads();readBag=null;
                 return Progress.busy(wait.reason);
             }
-            if(wait.candidates==null){
-                if((fluidTree||configuredStorage.inspectCarriers)
-                        &&access.pollGoalFluid(bag.get(0),actual,carrierStock.contents)==null){throw new ReadPending();}
-                chooseSpace(wait,actual);
-            }
+            if(wait.candidates==null){chooseSpace(wait,actual);}
             if(wait.candidates.isEmpty()||wait.group>=wait.order.length){wait.pause();return Progress.busy(wait.reason);}
             int index=wait.order[wait.group];
             List<Endpoint> group=sources.get(index);
@@ -870,7 +918,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         }catch(ReadPending more){return Progress.busy(wait.reason);}
         catch(BackpackChangedException|InventoryLogisticsAdapter.CandidateChangedException changed){
             if(pending!=null){throw changed;}
-            space=null;invalidateSpaceReads();return Progress.busy("存放前实物改变，重新核对");
+            retryBeforeWrite();space=null;invalidateSpaceReads();return Progress.busy("存放前实物改变，重新核对");
         }
     }
 
@@ -1093,7 +1141,12 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
     }
 
     private int confirmedInputs,batchInputs;
-    private boolean batchFeedStarted;
+    private boolean batchFeedStarted,batchFeedConfirmed;
+    private int preWriteChanges,catalystReadRetries;
+    private boolean returningCollected;
+    private void retryBeforeWrite(){
+        if(++preWriteChanges>MAX_BACKPACK_REFRESH){throw new IllegalStateException("写入前背包或候选槽持续变化，复核三次仍未稳定，本次动作未执行");}
+    }
     private String machineName="";
     private FeedStatus feedStatus=new FeedStatus();
 
@@ -1173,7 +1226,14 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
     }
     private Map<String,String> failureFacts(String machine){
         Map<String,String> facts=new LinkedHashMap<>();
-        facts.put("feedState",feedStatus.awaiting?"UNKNOWN":feedStatus.confirmed?"CONFIRMED":"NONE");
+        facts.put("feedConfirmed",Boolean.toString(feedStatus.confirmed));
+        facts.put("feedState",!feedStatus.awaiting.isEmpty()?"UNKNOWN":feedStatus.confirmed?"CONFIRMED":"NONE");
+        // 全轮共享已投提醒。只用本执行端当前批次的实物回执判断该批，不把预装原料算成投料。
+        if(returningCollected){facts.put("batchFeedState","COLLECTED");}
+        else if(route.recipes!=null){
+            facts.put("batchFeedState",recipeBatch==null?"NONE":feedStatus.awaiting.contains(pending)?"UNKNOWN":
+                    batchFeedConfirmed?"CONFIRMED":"NONE");
+        }
         if(!machine.isEmpty()){facts.put("failureMachine",machine);}
         return facts;
     }
@@ -1181,6 +1241,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         // 预检或首条检查点失败时，最近访问的仓储和上批机器均不是本批的操作地点。
         SerialRecipeConfiguration.Group group=route.recipes==null?null:route.recipes.group(recipeNodeId);
         Map<String,String> facts=failureFacts(machineName(group));
+        if(group!=null&&recipeNodeId!=batchId()){facts.put("batchFeedState","NONE");}
         if(group==null){return facts;}
         String products=failureProductPath(group);
         if(!products.isEmpty()){facts.put("failureProduct",products);}
@@ -2002,9 +2063,16 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         }
         if(oneBatch&&roundDone){return true;}
         if(requiredInBag!=null){
-            List<Stack> actual=access.goalBackpack(bag);
-            if(actual==null){return null;}
-            access.requireBackpackCurrent();
+            if(goalReadRetries>0&&goalRetrySequence==sequence.getAsLong()){return null;}
+            List<Stack> actual;
+            try{
+                actual=goalReadRetries==0?access.goalBackpack(bag):access.freshBackpack(bag);
+                if(actual==null){return null;}
+                access.requireBackpackCurrent();
+                goalReadRetries=0;
+            }catch(BackpackChangedException|FreshReadBudgetException changed){
+                return retryGoalRead(changed);
+            }
             for(Map.Entry<String,Long> row:requiredInBag.entrySet()){
                 if(bagAmount(actual,row.getKey())-reservedBag.items.getOrDefault(row.getKey(),0L)<row.getValue()){return true;}
             }
@@ -2036,13 +2104,18 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
             catch(ReadPending waiting){return null;}
             catch(BackpackChangedException|FreshReadBudgetException changed){
                 // 正式执行前也会重做一次库存判断。不得把写入、回执或已有批次送回盘点重试。
-                if(recipeStock!=null&&recipeRuns.isEmpty()&&recipeBatch==null&&pending==null
-                        &&itemPreparation==null&&fluidPreparation==null&&checkpoint==null){
-                    if(refreshStockBag(changed)){return null;}
-                    throw changed;
+                if(recipeBatch!=null||pending!=null||itemPreparation!=null||fluidPreparation!=null){throw changed;}
+                if(checkpoint!=null){
+                    CatalystLedger.Snapshot saved=checkpoint.poll();
+                    if(saved==null||saved.pending!=null){throw changed;}
                 }
-                recipeStock=null;batchCapacity=null;combinationScan=null;sourceIndex=0;sourceBlockedReason=null;
-                access.discardReads();return null;
+                if(!recipeRuns.isEmpty()){
+                    // 计划已经扣过预留，只重试尚未派发的批次容量，不重新计算已完成的批次。
+                    batchCapacity=null;combinationScan=null;
+                    return retryGoalRead(changed);
+                }
+                if(recipeStock!=null&&refreshStockBag(changed)){return null;}
+                throw changed;
             }
         }
         long observed=sequence.getAsLong();
@@ -2061,10 +2134,8 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
             goalReadWaiting=false;
             goalReadRetries=0;goalRetrySequence=Long.MIN_VALUE;
             return result;
-        }catch(BackpackChangedException changed){
-            goalBag=null;access.discardReads();
-            goalReadWaiting=true;goalRetrySequence=observed;
-            return null;
+        }catch(BackpackChangedException|FreshReadBudgetException changed){
+            return retryGoalRead(changed);
         }catch(org.betterautosteve.inventory.ReadBudgetExceededException exceeded){
             goalBag=null;
             access.discardReads();
@@ -3385,9 +3456,12 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
 
         // 库存数、可按量排出的载体和返还空间分别核对。不能拿另一入口的模拟余液探测真实背包。
         boolean ready()throws Exception {
-            access.requireBackpackCurrent();
+            try{access.requireBackpackCurrent();}
+            catch(BackpackChangedException changed){refreshUnrelated(changed);}
             if(!loaded){
-                if(access.pollGoalFluid(bag.get(0),original,contents)==null){return false;}
+                if((goalReadRetries>0?access.freshGoalFluid(bag.get(0),original,contents)
+                        :access.pollGoalFluid(bag.get(0),original,contents))==null){return false;}
+                if(!ancestorBag.empty()){reservedBag=ancestorBag.limits(original,contents);reset(candidate);}
                 loaded=true;
             }
             while(cursor<candidate.nodes.size()){
@@ -3431,6 +3505,30 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                 if(carrierSliceDone()&&cursor<candidate.nodes.size()){return false;}
             }
             return true;
+        }
+
+        // 分帧试算已消耗的格子、液体及预留不变时，只更新无关占位物。可用空间变化则重新试算。
+        void refreshUnrelated(BackpackChangedException changed)throws Exception {
+            if(!loaded){throw changed;}
+            List<Stack> actual=access.freshBackpack(bag);
+            Map<String,Contents> observed=new LinkedHashMap<>();
+            if(access.freshGoalFluid(bag.get(0),actual,observed)==null){throw changed;}
+            for(int i=0;i<36;i++){
+                Stack old=original.get(i),now=actual.get(i);
+                if(old.sameValue(now)){continue;}
+                if(!unreservedReplacement(old,now)||held.containsKey(old.item)||held.containsKey(now.item)
+                        ||contents.containsKey(old.item)||observed.containsKey(now.item)
+                        ||!projected.get(i).sameValue(old)||merged!=null&&!merged.get(i).sameValue(old)){throw changed;}
+                if(filling!=null&&i<filling.size()){
+                    SerialRoute.Node node=candidate.nodes.get(cursor);
+                    if(filling.get(i)!=null||probeCarrier(access.fluidTransfer(),i,node.identity,
+                            (int)Math.min(Integer.MAX_VALUE,node.amount),false)!=null){throw changed;}
+                }
+                original.set(i,now);projected.set(i,now);
+                if(combinationScan!=null){combinationScan.bag.set(i,now);}
+            }
+            if(checkedMerge){checkedMerge=false;merged=null;}
+            access.requireBackpackCurrent();
         }
 
         // 只从当前真实背包取单件样本，模拟后的数量仍属于各自槽位，不能重复计入。
@@ -3673,8 +3771,10 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
 
     private Boolean selectRecipeBatch(RecipeStock fresh)throws Exception {
         if(recipeBatch!=null){return false;}
+        if(goalReadRetries>0&&goalRetrySequence==sequence.getAsLong()){return null;}
+        List<Stack> before=fresh==null?null:fresh.backpack;
         if(ledger!=null&&batchCapacity==null&&!oneBatch&&recipeRuns.size()>1){
-            List<Stack> before=fresh==null?access.goalBackpack(bag):fresh.backpack;
+            if(before==null){before=goalReadRetries>0?access.freshBackpack(bag):access.goalBackpack(bag);}
             if(before==null){return null;}
             access.requireBackpackCurrent();
             preferConsumption(before);
@@ -3684,7 +3784,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         limitedPickup=false;
         if(candidate.nodes.stream().anyMatch(node->node.kind==SerialRoute.Kind.FLUID_INPUT)){
             if(batchCapacity==null){
-                List<Stack> before=fresh==null?access.goalBackpack(bag):fresh.backpack;
+                if(before==null){before=goalReadRetries>0?access.freshBackpack(bag):access.goalBackpack(bag);}
                 if(before==null){return null;}
                 batchCapacity=new BatchCapacity(before,candidate);
                 if(fresh!=null&&fresh.carriedFluids!=null){
@@ -3696,7 +3796,8 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
             limitedPickup=batchCapacity.attempts>1;
             batchCapacity=null;combinationScan=null;
         }
-        recipeBatch=candidate;
+        goalReadRetries=0;goalReadWaiting=false;goalRetrySequence=Long.MIN_VALUE;
+        recipeBatch=candidate;batchFeedConfirmed=false;
         confirmedSlotInputIdentities.clear();attemptedSlotCandidates.clear();
         ExecutionPlan.Node selectedRecipe=SerialRecipeConfiguration.recipe(plan,next.getKey());
         if(selectedRecipe!=null&&selectedRecipe.verifiedOutputAlternatives.size()>1
@@ -4054,8 +4155,17 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
     }
     private long supplyRecipeTarget=-1;
     private boolean recheckSharedTarget;
+    private Boolean retryGoalRead(ReflectiveOperationException changed)throws Exception{
+        if(pending!=null||fluidPreparation!=null){throw changed;}
+        goalBag=null;access.discardStockBag();
+        goalReadWaiting=true;goalRetrySequence=sequence.getAsLong();
+        if(++goalReadRetries>MAX_BACKPACK_REFRESH){
+            throw new IllegalStateException("写入前背包或候选槽持续变化，复核三次仍未稳定，本次动作未执行",changed);
+        }
+        return null;
+    }
     private Boolean readGoal() throws Exception {
-        if(goalBag==null){goalBag=access.goalBackpack(bag);}
+        if(goalBag==null){goalBag=goalReadRetries>0?access.freshBackpack(bag):access.goalBackpack(bag);}
         List<Stack> before=goalBag;
         if(before==null){return null;}
         access.requireBackpackCurrent();
@@ -4069,7 +4179,8 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         boolean met=satisfies(itemGoals,seenItems);
         if(!met){requireGoalOutput(itemGoals,seenItems,false);}
         if(!fluidGoals.isEmpty()){
-            Map<String,Long> seenFluids=access.pollGoalFluid(bag.get(0),before);
+            Map<String,Long> seenFluids=goalReadRetries>0?access.freshGoalFluid(bag.get(0),before,new LinkedHashMap<>())
+                    :access.pollGoalFluid(bag.get(0),before);
             if(seenFluids==null){return null;}
             for(String id:fluidGoals.keySet()){monitor.observed(id,true,seenFluids.getOrDefault(id,0L));}
             boolean fluidsMet=satisfies(fluidGoals,seenFluids);
@@ -4127,9 +4238,10 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         carrierProbes=0;carrierProbeStarted=0;
         boolean waitingRead=false;
         try{
-            if(pending==null&&checkpoint==null&&(inputCleanup==null||inputCleanup.nativeEndpoint==null)){access.requireBackpackCurrent();}
             if(space!=null){return serviceSpace();}
             if(fillSearch!=null){return serviceFillCarrier();}
+            if(pending==null&&fluidPreparation==null&&checkpoint==null&&!node.kind.circuit()
+                    &&(inputCleanup==null||inputCleanup.nativeEndpoint==null)){requireStepBag(node);}
             Progress progress=advance(node,remaining);
             if(progress.shortage()){
                 shortages.record("input",taskId,route,routePositions.getOrDefault(node.id,-1),node.identity,node.kind.fluid(),
@@ -4141,8 +4253,15 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
             return progress;
         }
         catch(ReadPending waiting){waitingRead=true;return Progress.busy();}
+        catch(CatalystWindowTransfer.BackpackReselect changed){
+            // 原生清槽独立于普通搬运。仅窗口关闭、未点击且旧请求已结算后允许重新选槽。
+            if(pending!=null||inputCleanup==null){throw changed;}
+            retryBeforeWrite();inputCleanup=null;invalidateSpaceReads();
+            return Progress.busy("清理输入前背包槽已变化，正在重新选槽");
+        }
         catch(BackpackChangedException changed){
             if(pending!=null){throw changed;}
+            retryBeforeWrite();
             reportBatchInvalidation("backpack-guard");
             checkingCarriers=null;
             resetSourceObservation();
@@ -4157,6 +4276,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         }
         catch(GenericFluidTransfer.CandidateChangedException changed){
             if(pending!=null){throw changed;}
+            retryBeforeWrite();
             access.discardReads();fluidPreparation=null;outputCarrierSlot=0;
             combinationScan=null;fluidBatch=null;outputScanBag=null;
             if(!collectAll()&&!movedOutput){outputRemaining=-1;}
@@ -4164,6 +4284,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         }
         catch(org.betterautosteve.inventory.InventoryLogisticsAdapter.CandidateChangedException changed){
             if(pending!=null){throw changed;}
+            retryBeforeWrite();
             resetSourceObservation();
             if(node.kind.craft()){return changedCraftStock();}
             // 许可前机器自然出料会淘汰旧候选；丢弃只读进度，下一tick按新鲜库存规划。
@@ -4197,12 +4318,12 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                 if(finishing.automaticClear!=null){throw circuitClearFailure(failure);}
                 throw failure;
             }
-            if(finishing.gridReturn){
+            if(finishing.gridReturn&&!finishing.obsolete){
                 // 原物归玩家所有。失效本次选材缓存，按真实背包重选，不抵扣任何合成次数。
                 invalidateSpaceReads();
                 return Progress.busy("已退回合成站九宫格原物，重新核对合成材料");
             }
-            if(finishing.exchangeAfter!=null){
+            if(!finishing.obsolete&&finishing.exchangeAfter!=null){
                 invalidateSpaceReads();
                 return Progress.busy("已确认背包换装，重新核对本次投液缺量");
             }
@@ -4211,10 +4332,10 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
             if(finishing.fluidResult!=null||finishing.craft||finishing.collectionResource>=0&&!finishing.obsolete){access.discardGoalRead();}
             combinationScan=null;
             if(finishing.obsolete){
-                if(finishing.catalystFailure!=null){return Progress.blocked(finishing.catalystFailure);}
+                if(finishing.notAppliedFailure!=null){return Progress.blocked(finishing.notAppliedFailure);}
                 Progress fallback=slotCandidateFallback(node,remaining,finishing);
                 if(fallback!=null){return fallback;}
-                if(node.kind.craft()&&!finishing.craft){return changedCraftStock();}
+                if(node.kind.craft()&&!finishing.craft&&!finishing.gridReturn){return changedCraftStock();}
                 if(node.kind.craft()){forgetCraftStock();resetSourceObservation();}
                 fluidBatch=null;
                 access.discardReads();itemPreparation=null;itemSideAttempts.clear();itemSideBag=null;
@@ -4286,7 +4407,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
             if(finishing.craft){
                 if(route.recipes!=null){
                     WorkbenchTransaction.Intent crafted=WorkbenchTransaction.Intent.fromData(finishing.mutation.request());
-                    spendRecipeBudget(crafted.grid,crafted.before,finishing.craftedBag,recipes.get(Integer.valueOf(node.identity)));
+                    spendRecipeBudget(crafted.grid,finishing.bagBefore,finishing.craftedBag,recipes.get(Integer.valueOf(node.identity)));
                 }
                 craftStockChanges=0;
                 craftDecision=null;
@@ -4376,9 +4497,10 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                 public Map<String,Object> request(){return request.toData();}
                 public Map<String,Object> execute()throws Exception {
                     stage="empty-carrier-merge-execute";
-                    EmptyFluidCarrierMerge.Result result=merger.execute(request,exact->{
+                    EmptyFluidCarrierMerge.Result result;
+                    try{result=merger.execute(request,exact->{
                         if(!request.toData().equals(exact)){throw new IllegalStateException("空载体合堆与已落盘请求不符");}
-                    });
+                    });}catch(BackpackChangedException changed){return notApplied(request.toData(),changed);}
                     if(!result.confirmed){throw new IllegalStateException("空载体合堆结果未知，请核对背包，禁止重发");}
                     return result.evidence;
                 }
@@ -4423,7 +4545,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                 implicitCatalystReady=true;
                 catalystSourceIdentity=null;sourceIndex=0;sourceBlockedReason=null;resetSourceObservation();
             }
-            access.requireBackpackCurrent();
+            if(!node.kind.circuit()){requireStepBag(node);}
         }
         if(node.kind.catalyst()){throw new IllegalStateException("催化剂执行端未接通");}
         if(collectionState!=null){return collectionOutput(node);}
@@ -4461,7 +4583,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         outputWaits.clear();
         pickupGroup=-1;pickupNeeds=null;pickupTotals=null;emptyOutputChecks=0;nextOutputCheck=Long.MIN_VALUE;
         action="";target=null;machineName=machineName(node.id);
-        nodeId=node.id;sourceIndex=0;sourceBlockedReason=null;outputRemaining=-1;outputCarrierSlot=0;activeOutputIdentity=null;
+        preWriteChanges=0;nodeId=node.id;sourceIndex=0;sourceBlockedReason=null;outputRemaining=-1;outputCarrierSlot=0;activeOutputIdentity=null;
         outputCollected=0;
         catalystSourceIdentity=null;
         combinationScan=null;fluidBatch=null;outputTiming=null;outputScanBag=null;movedOutput=false;
@@ -4726,7 +4848,8 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
     @Override public Progress returnCatalysts(CatalystLedger.Snapshot snapshot)throws Exception {
         requireActive();
         if(space!=null){return finishWalk()?serviceSpace():Progress.busy(action);}
-        describe(snapshot.debts.isEmpty()?null:snapshot.debts.get(0).slot,"取回模具");
+        returningCollected=snapshot.rounds>0&&!snapshot.debts.isEmpty();
+        describe(snapshot.debts.isEmpty()?null:snapshot.debts.get(0).slot,returningCollected?"已收货，正在取回模具":"取回模具");
         if(!snapshot.debts.isEmpty()&&checkpoint.occupied(snapshot.debts.get(0).slot)){
             return Progress.busy("等待共用催化剂批次收货");
         }
@@ -5114,7 +5237,9 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         GtVirtualCircuit adapter=access.circuit();
         if(circuitAdapter!=null&&circuitAdapter!=adapter){throw new IllegalStateException("编程电路执行上下文已改变");}
         circuitAdapter=adapter;
-        GtVirtualCircuit.Request request=adapter.pollPrepare(endpoint,setting);
+        GtVirtualCircuit.Request request;
+        try{request=adapter.pollPrepare(endpoint,setting);}
+        catch(Exception failure){throw new IllegalStateException("编程电路写入前复核失败，未写入："+failure.getMessage(),failure);}
         if(request==null){return Progress.busy(operation);}
         begin(new Mutation(){
             public Endpoint station(){return endpoint;}
@@ -5130,6 +5255,10 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                     if(!request.toData().equals(exact)){throw new IllegalStateException("电路动作与已落盘请求不符");}
                 });
                 if(result==null){return null;}
+                if(result.notWritten){
+                    pending.notAppliedFailure=(automatic?"旧编程电路未清空：":"")+"编程电路写入前复核失败，未写入："+result.evidence.get("reason");
+                    return notApplied(request.toData(),new IllegalStateException(pending.notAppliedFailure));
+                }
                 if(!result.confirmed){throw new IllegalStateException("编程电路结果未确认，停止且禁止重发；请核对机器："+result.evidence.get("reason"));}
                 pending.circuitChanged=request.changesSetting();
                 return result.evidence;
@@ -5421,7 +5550,14 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         if(cleanup!=null){
             if(!node.item.toData().equals(cleanup.station().toData())){throw new IllegalStateException("合成站退料位置与绑定不符");}
             describe(node.item,"退回合成站九宫格原物");
-            begin(cleanup,0,false);
+            begin(new Mutation(){
+                public Endpoint station(){return cleanup.station();}
+                public Map<String,Object> request(){return cleanup.request();}
+                public Map<String,Object> execute()throws Exception{
+                    try{return cleanup.execute();}
+                    catch(BackpackChangedException changed){return notApplied(cleanup.request(),changed);}
+                }
+            },0,false);
             return Progress.busy(action);
         }
         if(route.recipes!=null&&!withinRecipeBudget(grid,before,recipe)){
@@ -5493,7 +5629,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                 try{receipt=access.workbenchCraft(request,sequence.getAsLong());}
                 catch(BackpackChangedException changed){return notApplied(request.toData(),changed);}
                 if(!receipt.intent.toData().equals(request.toData())){throw new IllegalStateException("工作台合成回执身份不符");}
-                pending.bagBefore=request.before;pending.craftedBag=receipt.after;
+                pending.bagBefore=receipt.operationBefore;pending.craftedBag=receipt.after;
                 return receipt.toData();
             }
         },1,false);
@@ -6479,7 +6615,11 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                     public Map<String,Object> execute()throws Exception {
                         stage="fluid-exchange-execute";
                         access.exchange();
-                        Map<String,Object> receipt=plan.execute();
+                        Map<String,Object> receipt;
+                        try{receipt=plan.execute();}
+                        catch(BackpackChangedException changed){return notApplied(plan.request(),changed);}
+                        if(plan.operationBefore()!=null){pending.bagBefore=plan.operationBefore();}
+                        pending.exchangeAfter=plan.after();
                         if(receipt==null){throw new IllegalStateException("换装回执未知，保留原请求，禁止重发");}
                         return receipt;
                     }
@@ -6968,7 +7108,18 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         long now=sequence.getAsLong();
         if(now<search.retry){return waiting;}
         try{
-            List<Stack> actual=checkedBag();
+            List<Stack> actual=waitingBag(false);
+            if(!sameBag(search.before,actual)&&sameWaitingSlots(search.before,actual,null)){
+                boolean changedCarrier=false;
+                for(int i=0;i<36;i++){
+                    if(search.before.get(i).sameValue(actual.get(i))){continue;}
+                    if(probeCarrier(access.fluidTransfer(),i,search.identity,(int)Math.min(Integer.MAX_VALUE,search.amount),false)!=null
+                            ||probeCarrier(access.fluidTransfer(),i,search.identity,Integer.MAX_VALUE,true)!=null){
+                        changedCarrier=true;break;
+                    }
+                }
+                if(!changedCarrier){java.util.Collections.copy(search.before,actual);}
+            }
             if(!sameBag(search.before,actual)){
                 fillSearch=null;invalidateSpaceReads();
                 return Progress.busy("背包已变化，重新核对流体容器");
@@ -7073,7 +7224,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         }catch(ReadPending more){return waiting;}
         catch(BackpackChangedException|InventoryLogisticsAdapter.CandidateChangedException changed){
             if(pending!=null){throw changed;}
-            fillSearch=null;invalidateSpaceReads();return waiting;
+            retryBeforeWrite();fillSearch=null;invalidateSpaceReads();return waiting;
         }
     }
 
@@ -7349,6 +7500,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
             GenericFluidTransfer.Direction direction,boolean counts,TaskConfiguration.FluidBinding source,
             CombinationScan over,GenericFluidPort.Observation seen)throws Exception {
         stage="fluid-prepare";
+        List<Stack> planned=readBag;
         List<Integer> reservations=over==null?noReservation:exchangeReservations(over.bag);
         DisplacedInput displaced=direction.inputCleanup()?takingDisplaced:null;
         long expected=displaced==null?0:(recipeStock==null?countedStock:recipeStock.counted).getOrDefault(displaced.key,0L);
@@ -7359,6 +7511,12 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
             private GenericFluidTransfer.Request request;
             public Map<String,Object> request(){return request.toData();}
             public Map<String,Object> execute()throws Exception{
+                // 已交给流体端独立双读。旧检索失效时先排除换槽，再由新请求核实全部相关槽。
+                try{access.requireBackpackCurrent();}
+                catch(BackpackChangedException changed){
+                    if(planned==null||!planned.get(slot).sameValue(access.freshBackpack(bag).get(slot))){throw changed;}
+                    access.discardGoalRead();
+                }
                 long preparationStarted=System.nanoTime();
                 if(outputTiming!=null){outputTiming.preparePolls++;}
                 try{request=transfer.pollPrepare(taskId,snapshotId,action,episode,1,revision,observed,0,address,direction,slot,identity,amount,reservations);}
@@ -7371,7 +7529,8 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                 }finally{if(outputTiming!=null){outputTiming.prepareNanos+=System.nanoTime()-preparationStarted;}}
                 if(request==null){return null;}
                 final GenericFluidTransfer.Request prepared=request;
-                if(over!=null&&(!sameBag(over.bag,prepared.backpackBefore)||!sameTanks(seen.tanks,prepared.tanksBefore)
+                if(planned!=null&&!compatibleFluidPlan(prepared,planned)){throw new BackpackChangedException();}
+                if(over!=null&&(!compatibleFluidPlan(prepared,over.bag)||!sameTanks(seen.tanks,prepared.tanksBefore)
                         ||!reservations.equals(exchangeReservations(prepared.backpackBefore))
                         ||sourceAmount(address,identity,seen)<amount||!access.exchange().canSplitFill(bag.get(0),
                         reservations,prepared.backpackBefore,identity,slot,amount,over.overTail))){
@@ -7393,7 +7552,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                         throw new IllegalStateException("待取回的输入罐余量已变化，未提交抽液请求");
                     }
                 }
-                if(fluidBatch!=null&&(!sameBag(fluidBatch.expectedBag,prepared.backpackBefore)
+                if(fluidBatch!=null&&(!compatibleFluidPlan(prepared,fluidBatch.expectedBag)
                         ||!sameTanks(fluidBatch.expectedTanks,prepared.tanksBefore))){
                     // 准备尚未写前登记，此时现场偏离整批预期，应先重算剩余组合。
                     reportBatchInvalidation("prepared-facts");fluidBatch=null;combinationScan=null;transfer.discardRead();access.discardReads();
@@ -7431,6 +7590,20 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
             }
         };
         prepareFluidMove();
+    }
+    private boolean compatibleFluidPlan(GenericFluidTransfer.Request request,List<Stack> earlier){
+        if(sameBag(earlier,request.backpackBefore)){return true;}
+        if(!request.compatibleBackpack(earlier)){return false;}
+        for(int i=0;i<36;i++){
+            Stack prior=earlier.get(i);
+            if(!prior.sameValue(request.backpackBefore.get(i))&&carrierStock.contents.containsKey(prior.item)){return false;}
+        }
+        if(fluidBatch!=null){
+            for(BatchMove move:fluidBatch.moves){
+                if(!earlier.get(move.slot).sameValue(request.backpackBefore.get(move.slot))){return false;}
+            }
+        }
+        return true;
     }
     private Progress prepareFluidMove()throws Exception {
         stage="fluid-prepare";
@@ -7667,8 +7840,8 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                 throw new IllegalStateException("流体结果待核对，已保留写前记录："+pending.fluidResult.evidence.get("reason"));
             }
             if(pending.feed){
-                feedStatus.awaiting=false;
-                if(!pending.obsolete){feedStatus.confirmed=true;if(guard!=null){guard.confirmedFeed();}}
+                feedStatus.awaiting.remove(pending);
+                if(!pending.obsolete){batchFeedConfirmed=true;feedStatus.confirmed=true;if(guard!=null){guard.confirmedFeed();}}
             }
             if(!pending.obsolete){
                 if(pending.exchangeAfter!=null){
@@ -7685,7 +7858,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                 }
                 if(ledger!=null){
                     if(pending.itemResult!=null){ledger.confirmed(pending.itemResult,pending.bagBefore);}
-                    if(pending.fluidResult!=null){ledger.confirmed(pending.fluidResult.request.backpackBefore,pending.fluidResult.backpackAfter);}
+                    if(pending.fluidResult!=null){ledger.confirmed(pending.fluidResult.operationBefore,pending.fluidResult.backpackAfter);}
                     if(pending.craft){ledger.crafted(pending.bagBefore,pending.craftedBag,pending.craftedOutput,pending.craftedAmount);}
                 }
                 if(pending.itemResult!=null){
@@ -7702,7 +7875,11 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                 confirmCarrierChanges(pending);
             }
             timing.receipt(pending.obsolete);
-            pending=null;return true;
+            Pending settled=pending;pending=null;
+            // 确认未执行的回执落盘后才允许重新规划。新动作只在有真实进展或换节点后重置预算。
+            if(!settled.obsolete){preWriteChanges=0;}
+            else if(settled.notAppliedFailure==null&&!settled.storageRejected){retryBeforeWrite();}
+            return true;
         }
         if(stopping){
             // 分片电路可能已设置、尚在读回；取消只保留原写前记录，不能伪造空回执。
@@ -7720,7 +7897,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                 guard.beforeWrite(pending.feed||pending.circuit||releaseOutput);
             }
             pending.dispatched=true;
-            if(pending.feed){feedStatus.awaiting=true;}
+            if(pending.feed){feedStatus.awaiting.add(pending);}
             receipt=pending.mutation.execute();
             pending.failed=false;
             // 电路读取分片只保留原在途请求；原生setter由协调器保证最多一次。
@@ -7822,7 +7999,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         if(finishing.obsolete||finishing.circuit||finishing.merge||finishing.exchangeAfter!=null){return confirmed;}
         SerialRoute.Node node=plannedNode(route.nodes.get(saved.nextNode));
         if(finishing.craft){
-            WorkbenchTransaction.Receipt crafted=WorkbenchTransaction.Receipt.fromData(receipt);
+            WorkbenchTransaction.Receipt crafted=WorkbenchTransaction.Receipt.fromSerialData(receipt);
             if(!CatalystLedger.sameRequest(saved.pending,crafted.intent.toData())){throw new IllegalStateException("工作台回执与本轮原请求不同");}
             return finishing.countsBoundCraft?confirmed.withProgress(saved.nextNode,Math.subtractExact(saved.remaining,1),saved.rounds):confirmed;
         }
@@ -7920,7 +8097,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
             TaskRuntime.Slot physical=from.endpoint.playerUuid==null?from:to;
             List<Object> state=java.util.Arrays.<Object>asList(block.toData(),physical.item,physical.count,physical.stackLimit,physical.slotLimit,kind);
             if(!state.equals(itemSideState)||itemSideBag==null||!sameBag(itemSideBag,before)){
-                itemSideAttempts.clear();itemSideState=state;itemSideBag=new ArrayList<Stack>(before);
+                itemSideAttempts.clear();itemSideState=state;itemSideBag=new ArrayList<Stack>(before);itemSideIdentity=from.item;
             }
             sideIndex=itemSideAttempts.getOrDefault(sideKey,0);if(sideIndex>=6){return false;}
             // 命中面只定位同一物理槽；一次tick只核一个真实插取许可，拒绝不是可操作面的证明。
@@ -8011,6 +8188,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                 }
                 if(receipt==null){return null;}
                 if(!receipt.intent.toData().equals(request.toData())){throw new IllegalStateException("实地物品回执身份不符");}
+                if(ledger!=null&&receipt.operationBefore!=null){pending.bagBefore=receipt.operationBefore;}
                 pending.itemResult=request;
                 return receipt.toData();
             }
@@ -8026,6 +8204,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
     private Map<String,Object> notApplied(Map<String,Object> request,Exception changed){
         // 仅内核在实物动作前给出的专用信号可撤销；原请求回执落盘前禁止重规划。
         pending.obsolete=true;
+        if(pending.feed){feedStatus.awaiting.remove(pending);}
         return notApplied(request,changed.getMessage());
     }
     private void requireCatalystBeforeFeed()throws CatalystFeedRejected {
@@ -8039,7 +8218,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
     }
     private Map<String,Object> rejectCatalystFeed(CatalystFeedRejected rejected){
         // 只读模具核验发生在真正投料前；先结算零动作，再停止路线。
-        pending.catalystFailure=rejected.getMessage();
+        pending.notAppliedFailure=rejected.getMessage();
         return notApplied(pending.mutation.request(),rejected);
     }
     private static final class CatalystFeedRejected extends Exception {
@@ -8055,12 +8234,91 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         return Collections.unmodifiableMap(cancelled);
     }
 
-    private List<Stack> checkedBag()throws Exception {
-        if(readBag==null){readBag=access.pollBackpack(bag);}
+    private boolean unreservedReplacement(Stack old,Stack now){
+        return old.count>0&&now.count>0&&old.slotLimit==now.slotLimit
+                &&!reservedBag.items.containsKey(old.item)&&!reservedBag.items.containsKey(now.item)
+                &&!ancestorBag.items.containsKey(old.item)&&!ancestorBag.items.containsKey(now.item);
+    }
+    private void requireStepBag(SerialRoute.Node node)throws Exception {
+        try{access.requireBackpackCurrent();}
+        catch(BackpackChangedException changed){
+            if(node.kind.craft()&&craftPlanningBag!=null&&itemPreparation==null&&space==null
+                    &&fillSearch==null&&!checkReservedCarriers&&node.id.equals(nodeId)){
+                List<Stack> actual=access.freshBackpack(bag);
+                Set<String> protectedItems=craftCandidates(node.craftRecipeNodeId());
+                for(WorkbenchSelection recipe:recipes.values()){
+                    protectedItems.add(recipe.output);protectedItems.addAll(recipe.returnsPerRun.keySet());
+                }
+                for(int i=0;i<36;i++){
+                    Stack old=craftPlanningBag.get(i),now=actual.get(i);
+                    if(old.sameValue(now)){continue;}
+                    if(!unreservedReplacement(old,now)||WorkbenchTransaction.matchesIngredient(protectedItems,old.item)
+                            ||WorkbenchTransaction.matchesIngredient(protectedItems,now.item)){throw changed;}
+                }
+                // 材料和候选槽未变。沿用试摆游标，容量、产物和返还仍用新背包预演。
+                access.requireBackpackCurrent();
+                if(craftVariants!=null){java.util.Collections.copy(craftVariants.bag,actual);}
+                if(stockVariantGrids!=null){java.util.Collections.copy(stockVariantGrids.bag,actual);}
+                readBag=actual;return;
+            }
+            // 已拒绝的面不授予任何权限。仅保留同一物理槽的探测进度，下一面仍以最新实物核验。
+            if(itemSideBag!=null&&!itemSideAttempts.isEmpty()&&itemPreparation==null&&combinationScan==null
+                    &&space==null&&fillSearch==null&&!checkReservedCarriers&&node.id.equals(nodeId)){
+                List<Stack> actual=access.freshBackpack(bag);
+                for(int i=0;i<36;i++){
+                    Stack old=itemSideBag.get(i),now=actual.get(i);
+                    if(old.sameValue(now)){continue;}
+                    if(!unreservedReplacement(old,now)||itemSideIdentity.equals(old.item)||itemSideIdentity.equals(now.item)){throw changed;}
+                }
+                access.requireBackpackCurrent();
+                itemSideBag=new ArrayList<>(actual);readBag=actual;return;
+            }
+            // 一个无关槽每刻更新不应让载体检索永远从第零格开始。仅复用已验证且未变化的候选。
+            CombinationScan scan=combinationScan;
+            if(scan==null||scan.planned||!node.kind.fluid()||!node.id.equals(nodeId)||!scan.identity.equals(node.identity)
+                    ||scan.input!=node.kind.input()||batchCapacity!=null||space!=null||fillSearch!=null
+                    ||itemPreparation!=null||checkReservedCarriers||!scan.oversized.isEmpty()){throw changed;}
+            List<Stack> actual=access.freshBackpack(bag);
+            for(int i=0;i<36;i++){
+                Stack old=scan.bag.get(i),now=actual.get(i);
+                if(old.sameValue(now)){continue;}
+                if(old.count==0||now.count==0||old.slotLimit!=now.slotLimit||carrierStock.contents.containsKey(old.item)
+                        ||ancestorBag.items.containsKey(old.item)||ancestorBag.items.containsKey(now.item)){throw changed;}
+                for(SerialFluidCombination.Carrier carrier:scan.carriers){
+                    String item=scan.bag.get(carrier.slot).item;
+                    if(i==carrier.slot||item.equals(old.item)||item.equals(now.item)){throw changed;}
+                }
+                if(i<scan.slot){
+                    if(carrierSliceDone()){throw changed;}
+                    GenericFluidTransfer transfer=access.fluidTransfer();
+                    int limit=(int)Math.min(Integer.MAX_VALUE,scan.amount);
+                    if(probeCarrier(transfer,i,scan.identity,limit,scan.input)!=null){throw changed;}
+                    // 与首次扫描一样，固定满容器不能直接分量排液，仍可能先换装再取用。
+                    if(scan.input&&limit<Integer.MAX_VALUE&&access.exchange()!=null
+                            &&probeCarrier(transfer,i,scan.identity,Integer.MAX_VALUE,true)!=null){throw changed;}
+                }
+            }
+            access.requireBackpackCurrent();
+            readBag=actual;
+            for(int i=0;i<36;i++){scan.bag.set(i,actual.get(i));}
+        }
+    }
+    private List<Stack> checkedBag()throws Exception {return checkedBag(false);}
+    private List<Stack> checkedBag(boolean fresh)throws Exception {
+        if(readBag==null){
+            try{readBag=fresh?access.freshBackpack(bag):access.pollBackpack(bag);}
+            catch(BackpackChangedException changed){
+                // 等待路径由 waitingBag 统一重读，避免沿用旧搜索对应的流体分片。
+                if(fresh||pending!=null||space!=null||fillSearch!=null||preWriteChanges==0){throw changed;}
+                access.discardStockBag();fresh=true;
+                readBag=access.freshBackpack(bag);
+            }
+        }
         if(readBag==null){if(outputTiming!=null){outputTiming.backpackWaits++;}throw new ReadPending();}
         if(checkReservedCarriers){
             // 分量排液会改变物品身份。按实物重建整件保护，防止工作台或后续投料吃掉应归父任务的余液。
-            if(access.pollGoalFluid(bag.get(0),readBag,carrierStock.contents)==null){throw new ReadPending();}
+            if((fresh?access.freshGoalFluid(bag.get(0),readBag,carrierStock.contents)
+                    :access.pollGoalFluid(bag.get(0),readBag,carrierStock.contents))==null){throw new ReadPending();}
             reservedBag=ancestorBag.limits(readBag,carrierStock.contents);
             checkReservedCarriers=false;
         }

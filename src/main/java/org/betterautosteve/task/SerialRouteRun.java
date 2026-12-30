@@ -260,7 +260,8 @@ public final class SerialRouteRun {
         return TaskConfiguration.data("phase", phase.name(), "index", index, "rounds", rounds,
                 "failureAction",failureDetails.get("failureAction"),"failureTarget",failureDetails.get("failureTarget"),
                 "failureMachine",failureDetails.get("failureMachine"),"feedState",failureDetails.get("feedState"),
-                "failureProduct",failureDetails.get("failureProduct"),
+                "feedConfirmed",failureDetails.get("feedConfirmed"),
+                "batchFeedState",failureDetails.get("batchFeedState"),"failureProduct",failureDetails.get("failureProduct"),
                 "failureRecipe",failureRecipe,"materialLabel",failureDetails.get("materialLabel"),"dependency",dependency,
                 "unverifiedStorage",failureDetails.get("unverifiedStorage"),
                 "remaining", remaining, "reason", reason, "running", running(),
@@ -620,10 +621,11 @@ public final class SerialRouteRun {
                 // 实际收货失败的端点来自当前动作。批次摘要只负责产物路径，不能覆盖该现场坐标。
                 Map<String,String> live=ports.failureDetails();
                 for(Map.Entry<String,String> entry:live.entrySet()){
-                    if(entry.getValue()!=null){failureDetails.putIfAbsent(entry.getKey(),entry.getValue());}
+                    if("failureTarget".equals(entry.getKey())&&entry.getValue()!=null){failureDetails.put(entry.getKey(),entry.getValue());}
+                    else if(entry.getValue()!=null){failureDetails.putIfAbsent(entry.getKey(),entry.getValue());}
                 }
             }
-            failureDetails.put("failureAction",preparingBatch>=0?"确认批次记录，本批尚未派发":phase==Phase.NODE||phase==Phase.SHORTAGE?"核对当前配方步骤，本批执行已停止":"核对配方批次，本批尚未派发");
+            failureDetails.putIfAbsent("failureAction",preparingBatch>=0?"确认批次记录，本批尚未派发":phase==Phase.NODE||phase==Phase.SHORTAGE?"核对当前配方步骤，本批执行已停止":"核对配方批次，本批尚未派发");
             // 只展示本批计划。未生成批次时，准确定位的材料只能附上原配置量。
             List<Map<String,Object>> items=new java.util.ArrayList<>();
             SerialRecipeConfiguration.Group group=route.recipes==null?null:route.recipes.group(failureRecipe);

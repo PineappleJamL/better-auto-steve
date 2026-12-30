@@ -828,8 +828,12 @@ public final class TaskRuntimeHost implements AutoCloseable {
                 }
                 CatalystWindowTransfer transfer=catalystTransfer;
                 if(!transfer.matches(permit,install,slot,amount)){throw new IllegalStateException("已有不同的催化剂动作");}
-                SerialRouteRun.Progress progress=transfer.poll(player,world,()->catalystTransfer==transfer
-                        &&catalystAuthorized(runningEpisode),checkpoint,access::reach);
+                SerialRouteRun.Progress progress;
+                try{progress=transfer.poll(player,world,()->catalystTransfer==transfer
+                        &&catalystAuthorized(runningEpisode),checkpoint,access::reach);}
+                catch(CatalystWindowTransfer.BackpackReselect changed){
+                    catalystTransfer=null;access.discardReads();throw changed;
+                }
                 if(progress.finished()){catalystTransfer=null;access.discardReads();}
                 return progress;
             }
@@ -924,7 +928,11 @@ public final class TaskRuntimeHost implements AutoCloseable {
                 }
                 CatalystWindowTransfer transfer=catalystTransfer;
                 if(!transfer.matchesCleanup(endpoint,identity,slot,amount)){throw new IllegalStateException("原生输入槽已有其它动作");}
-                SerialRouteRun.Progress progress=transfer.pollCleanup(player,world,()->catalystTransfer==transfer&&catalystAuthorized(runningEpisode),checkpoint,journal,approach);
+                SerialRouteRun.Progress progress;
+                try{progress=transfer.pollCleanup(player,world,()->catalystTransfer==transfer&&catalystAuthorized(runningEpisode),checkpoint,journal,approach);}
+                catch(CatalystWindowTransfer.BackpackReselect changed){
+                    catalystTransfer=null;discardReads();throw changed;
+                }
                 if(progress.finished()){catalystTransfer=null;discardReads();}
                 return progress;
             }
@@ -1162,10 +1170,12 @@ public final class TaskRuntimeHost implements AutoCloseable {
                         if(request==null){return null;}
                         return new Plan(){
                             public Map<String,Object> request(){return request.toData();}
-                            public List<WorkbenchTransaction.Stack> after(){return request.after;}
+                            private BackpackFluidExchange.Result result;
+                            public List<WorkbenchTransaction.Stack> after(){return result==null?request.after:result.backpackAfter;}
+                            public List<WorkbenchTransaction.Stack> operationBefore(){return result==null?null:result.operationBefore;}
                             public Map<String,Object> execute()throws Exception {
                                 requireSerialAccess(runningEpisode);
-                                BackpackFluidExchange.Result result=adapter.execute(request,exact->{
+                                result=adapter.execute(request,exact->{
                                     requireSerialAccess(runningEpisode);
                                     if(!request.toData().equals(exact)){throw new IllegalStateException("背包换装与已落盘请求不符");}
                                 });
@@ -1222,7 +1232,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
             }
             @Override public WorkbenchTransaction.Receipt workbenchCraft(WorkbenchTransaction.Intent intent,long sequence)throws Exception {
                 requireSerialAccess(runningEpisode);
-                return workbench.craft(intent,runningEpisode,sequence);
+                return workbench.craftCurrent(intent,runningEpisode,sequence);
             }
             @Override public Future<Void> journal(Map<String,Object> entry){
                 // 连同子孙任务的写前意图计数，回执未明时也禁止改派。
@@ -1501,7 +1511,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
                     // 面板会截短长原因；每轮仅在首次阻断时留下完整诊断，避免后续只能猜测。
                     LOG.warn("event=serial_route_blocked reason="+terminal.get("reason")+" action="+terminal.get("failureAction")
                             +" recipe="+terminal.get("failureRecipe")+" reviewIndex="+terminal.get("reviewIndex")
-                            +" target="+terminal.get("failureTarget")+" feed="+terminal.get("feedState")+" supply="+(frame!=null)
+                            +" target="+terminal.get("failureTarget")+" feed="+terminal.get("feedState")+" batchFeed="+terminal.get("batchFeedState")+" feedConfirmed="+terminal.get("feedConfirmed")+" supply="+(frame!=null)
                             +TaskFailureFeedback.dependencyLog(terminal.get("dependency"))
                             +TaskFailureFeedback.fluidInputLog(terminal.get("reasonItems")));
                 }

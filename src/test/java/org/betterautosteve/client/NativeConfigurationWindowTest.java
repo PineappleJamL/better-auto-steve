@@ -184,6 +184,31 @@ public final class NativeConfigurationWindowTest {
         reject(()->transfer.pollCleanup(player,player.worldObj,()->true,null,unwritten,reach));
         check(walks[0]==3,"客户端撤销后不再寻路");
 
+        Fake release=new Fake(ConfigurationRead.Kind.INVENTORY);
+        NativeConfigurationWindow open=automation(release);open.open();
+        CatalystWindowTransfer stale=new CatalystWindowTransfer(req,9,at,"scrap",0,1);
+        stale.ticket=open.ticket();stale.armed=true;
+        setTransfer(stale,"window",open);
+        setTransfer(stale,"wroteResult",true);
+        setTransfer(stale,"reselect",true);
+        java.util.concurrent.CompletableFuture<Void> notApplied=new java.util.concurrent.CompletableFuture<>();
+        setTransfer(stale,"file",notApplied);
+        check(!stale.pollCleanup(player,player.worldObj,()->true,null,unwritten,reach).finished()&&release.closes==0,
+                "零动作结算未落盘不能提前关闭或重选");
+        notApplied.complete(null);
+        check(!stale.pollCleanup(player,player.worldObj,()->true,null,unwritten,reach).finished()&&release.closes==1,
+                "关窗后未等客户端释放不能提前重选");
+        stale.released=true;
+        try{stale.pollCleanup(player,player.worldObj,()->true,null,unwritten,reach);throw new AssertionError("未点击不能当作已搬运");}
+        catch(CatalystWindowTransfer.BackpackReselect expected){checks++;}
+
+        CatalystWindowTransfer disk=new CatalystWindowTransfer(req,9,at,"scrap",0,1);
+        setTransfer(disk,"dispatched",true);setTransfer(disk,"wroteResult",true);
+        java.util.concurrent.CompletableFuture<Void> failed=new java.util.concurrent.CompletableFuture<>();
+        failed.completeExceptionally(new java.io.IOException("disk"));setTransfer(disk,"file",failed);
+        try{disk.pollCleanup(player,player.worldObj,()->true,null,unwritten,reach);throw new AssertionError("写后落盘失败不能重选");}
+        catch(IllegalStateException expected){check(expected.getMessage().contains("结果待核对"),"原生点击后持久失败明确提示结果未知");}
+
         CatalystWindowTransfer executed=new CatalystWindowTransfer(req,9,at,"scrap",0,1);
         NativeConfigurationWindow machine=automation(a);machine.open();
         executed.ticket=machine.ticket();executed.armed=true;

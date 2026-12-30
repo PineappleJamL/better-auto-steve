@@ -39,7 +39,7 @@ public final class SerialRuntimeJournal {
         if (!receipt.containsKey("resultSlotClass") && !receipt.containsKey("gridAfter")
                 && !workbenchRequest(receipt.get("intent"))) { return null; }
         if (entry.get("action") != null) { throw new IllegalArgumentException("工作台回执不能和在途动作并存"); }
-        WorkbenchTransaction.Receipt confirmed = WorkbenchTransaction.Receipt.fromData(receipt);
+        WorkbenchTransaction.Receipt confirmed = WorkbenchTransaction.Receipt.fromSerialData(receipt);
         requireWorkbenchContext(entry,confirmed.intent);
         return confirmed;
     }

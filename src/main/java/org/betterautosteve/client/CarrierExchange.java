@@ -9,6 +9,8 @@ import org.betterautosteve.task.WorkbenchTransaction.Stack;
 interface CarrierExchange {
     interface Plan {
         Map<String,Object> request();
+        /** 原生换装以实际提交当刻的完整背包记账。旧执行端仍使用准备时的基线。 */
+        default List<Stack> operationBefore(){return null;}
         List<Stack> after();
         Map<String,Object> execute()throws Exception;
     }

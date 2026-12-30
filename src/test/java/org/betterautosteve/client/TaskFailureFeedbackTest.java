@@ -16,6 +16,10 @@ public final class TaskFailureFeedbackTest {
     private TaskFailureFeedbackTest() { }
 
     public static void main(String[] args)throws Exception {
+        backpackReceiptPriority();
+        returnMoldFeedback();
+        mixedFeedFeedback();
+        circuitBatchFeedback();
         machineChecks();
         Map<String,Object> route=new LinkedHashMap<>();
         route.put("reviewIndex",0);
@@ -133,6 +137,137 @@ public final class TaskFailureFeedbackTest {
         dependencyRun(false);
         dependencyRun(true);
         System.out.println("TaskFailureFeedbackTest passed");
+    }
+
+    private static void backpackReceiptPriority(){
+        Map<String,Object> route=new LinkedHashMap<>();
+        for(String[] pair:new String[][]{
+                {"背包换装结果未知，禁止重发","背包换装"},
+                {"空载体合堆结果未知，请核对背包，禁止重发","空载体合堆"},
+                {"工作台加工已经尝试，结果待核对；不得重发","工作台加工"},
+                {"工作台上次加工结果未知，禁止重发","工作台加工"},
+                {"催化剂搬运结果待核对，禁止重发","催化剂操作"}}){
+            for(String feed:new String[]{"NONE","UNKNOWN","CONFIRMED"}){
+                route.put("feedState",feed);
+                route.put("reason","节点 48："+pair[0]+"：主背包内容已变化，需要重新检索：private-tag");
+                String shown=TaskFailureFeedback.from(route).lines.toString();
+                check(shown.contains(pair[1])&&shown.contains("禁止重发")&&shown.contains("背包")
+                        &&!shown.contains("重新检索")&&!shown.contains("private-tag")&&!shown.contains("重试"),
+                        "写后结果未知优先于背包变化附文 "+shown);
+            }
+        }
+    }
+
+    private static void returnMoldFeedback(){
+        Map<String,Object> route=new LinkedHashMap<>();
+        route.put("supplyFailure",true);
+        route.put("reviewIndex",47);
+        route.put("failureTarget","(25,7,9)");
+        route.put("failureAction","已收货，正在取回模具");
+        route.put("batchFeedState","COLLECTED");
+        route.put("feedState","CONFIRMED");
+        route.put("feedConfirmed","true");
+        String limit="取回模具前背包持续变化，复核三次仍未稳定，尚未取回模具";
+        route.put("reason",limit+"：private-tag");
+        String shown=TaskFailureFeedback.from(route).lines.toString();
+        check(shown.contains("第 48 步")&&shown.contains("补料·取回模具 (25,7,9)")&&shown.contains(limit)
+                &&shown.contains("本批已收货，模具待取回")&&shown.contains("本轮已确认投料")&&shown.contains("避免重复投料")
+                &&!shown.contains("本批尚未投料")&&!shown.contains("投料结果待")&&!shown.contains("private-tag")
+                &&!shown.contains("现场已变化"),"第 48 步已收货，取回前重查耗尽不能抹除进度 "+shown);
+        route.put("feedState","NONE");
+        shown=TaskFailureFeedback.from(route).lines.toString();
+        check(shown.contains("本批已收货，模具待取回")&&!shown.contains("本轮已确认投料")&&!shown.contains("投料结果待")
+                &&!shown.contains("尚未投料"),"使用预装材料也可能收齐，不能编造投料回执 "+shown);
+        route.put("failureAction","取回模具");
+        route.put("feedState","UNKNOWN");
+        shown=TaskFailureFeedback.from(route).lines.toString();
+        check(shown.contains("本批已收货，模具待取回")&&shown.contains("本轮已确认投料")&&shown.contains("仍有回执待核实")
+                &&shown.contains("避免重复投料"),"并行分支的未知回执须独立保留 "+shown);
+        for(String unknown:new String[]{"催化剂操作结果未确认","催化剂搬运结果待核对，禁止重发；请检查原生窗口及光标","原生输入槽结果未知，禁止重发"}){
+            route.put("reason",unknown);
+            shown=TaskFailureFeedback.from(route).lines.toString();
+            check(shown.contains("本批已收货，模具归还结果待核实")&&shown.contains("禁止重发")
+                    &&!shown.contains("模具待取回")&&!shown.contains("尚未取回模具")&&!shown.contains("重试"),
+                    "已操作但结果未知时不能声称模具仍在机器 "+shown);
+        }
+        route.put("failureAction","清理输入槽");
+        route.put("batchFeedState","NONE");
+        route.put("feedState","CONFIRMED");
+        shown=TaskFailureFeedback.from(route).lines.toString();
+        check(shown.contains("原生输入槽")&&shown.contains("禁止重发")&&!shown.contains("催化剂"),
+                "共用原生入口的普通输入清理不能误报催化剂故障 "+shown);
+        route.put("failureAction","取回模具");
+        route.put("reason","主背包内容已变化，需要重新检索");
+        shown=TaskFailureFeedback.from(route).lines.toString();
+        check(shown.contains("主背包内容已变化")&&shown.contains("本轮已确认投料")&&!shown.contains("现场已变化")
+                &&!shown.contains("尚未投料")&&!shown.contains("已收货"),"旧版归还记录只显示可证实的进度 "+shown);
+    }
+
+    private static void mixedFeedFeedback(){
+        Map<String,Object> route=new LinkedHashMap<>();
+        route.put("feedState","UNKNOWN");
+        route.put("feedConfirmed","true");
+        route.put("reason","节点 6：通用物流已尝试，结果待确认；不得回滚或重发");
+        for(String batch:new String[]{"UNKNOWN","NONE","CONFIRMED"}){
+            route.put("batchFeedState",batch);
+            String shown=TaskFailureFeedback.from(route).lines.toString();
+            String current="UNKNOWN".equals(batch)?"本批投料结果待核实":"NONE".equals(batch)?"本批尚未投料":"本批已投料";
+            check(shown.contains(current)&&shown.contains("本轮已确认投料")&&shown.contains("避免重复投料")
+                    &&shown.contains("待核实")&&shown.contains("禁止回滚或重发")&&!shown.contains("重试"),
+                    "同轮已有投料和未知回执不能相互覆盖 "+shown);
+        }
+        route.put("feedConfirmed","false");
+        route.put("batchFeedState","UNKNOWN");
+        check(!TaskFailureFeedback.from(route).lines.toString().contains("本轮已确认投料"),"未知动作不能推定本轮曾经投料");
+        route.put("feedState","CONFIRMED");
+        route.put("batchFeedState","NONE");
+        String limit="写入前背包或候选槽持续变化，复核三次仍未稳定，本次动作未执行";
+        route.put("reason","节点 12："+limit+"：private-tag");
+        String shown=TaskFailureFeedback.from(route).lines.toString();
+        check(shown.contains(limit)&&shown.contains("本批尚未投料")&&shown.contains("避免重复投料")
+                &&!shown.contains("private-tag")&&!shown.contains("重试"),"重查用尽必须准确指明本次未执行 "+shown);
+    }
+
+    private static void circuitBatchFeedback(){
+        Map<String,Object> route=new LinkedHashMap<>();
+        route.put("reviewIndex",22);
+        route.put("supplyFailure",true);
+        route.put("failureAction","前往机器投料");
+        route.put("failureTarget","(8,64,19)");
+        route.put("reason","节点 23：旧编程电路未清空：编程电路写入前复核失败，未写入：分片背包原始物品或槽位变化 private-tag");
+        route.put("feedState","CONFIRMED");
+        route.put("batchFeedState","NONE");
+        String shown=TaskFailureFeedback.from(route).lines.toString();
+        check(shown.contains("第 23 步")&&shown.contains("补料·自动清空编程电路 (8,64,19)")
+                &&shown.contains("写入前复核失败，未写入")&&shown.contains("背包")&&!shown.contains("private-tag")
+                &&shown.contains("本批尚未投料")&&shown.contains("本轮已确认投料")&&shown.contains("避免重复投料")
+                &&!shown.contains("回执未确认")&&!shown.contains("缺少材料"),"写前失败和全轮已投必须分开 "+shown);
+        route.put("reason","节点 23：编程电路写入前复核失败，未写入");
+        route.put("feedState","NONE");
+        route.remove("supplyFailure");
+        shown=TaskFailureFeedback.from(route).lines.toString();
+        check(shown.contains("设置编程电路")&&shown.contains("写入前复核失败，未写入")&&shown.contains("本批尚未投料")&&!shown.contains("背包"),
+                "手动设置没有背包变化证据时不能猜测原因 "+shown);
+        route.put("reason","编程电路写入前复核失败，未写入：分片背包上下文或权限变化");
+        shown=TaskFailureFeedback.from(route).lines.toString();
+        check(shown.contains("权限")&&!shown.contains("背包物品或槽位发生变化"),"权限变化不能误报物品变化 "+shown);
+        route.put("reason","节点 23：旧编程电路未清空：编程电路结果未确认，停止且禁止重发");
+        route.put("batchFeedState","UNKNOWN");
+        route.put("feedState","CONFIRMED");
+        shown=TaskFailureFeedback.from(route).lines.toString();
+        check(shown.contains("本批投料结果待核实")&&shown.contains("本轮已确认投料")
+                &&shown.contains("禁止重发")&&!shown.contains("未写入")&&!shown.contains("重试"),"写后未知不得误判未投 "+shown);
+        route.put("batchFeedState","CONFIRMED");
+        shown=TaskFailureFeedback.from(route).lines.toString();
+        check(shown.contains("本批已投料")&&shown.contains("避免重复投料"),"本批投料已确认 "+shown);
+        route.put("feedState","UNKNOWN");
+        shown=TaskFailureFeedback.from(route).lines.toString();
+        check(shown.contains("本批已投料")&&shown.contains("本轮投料结果待核对")&&shown.contains("避免重复投料"),
+                "本批已投不能替代本轮其他待核对的回执 "+shown);
+        route.put("reason","节点 23：无法核实缺料候选：private-tag");
+        shown=TaskFailureFeedback.from(route).lines.toString();
+        check(!shown.contains("缺少材料")&&shown.contains("无法核实缺料候选")&&!shown.contains("private-tag"),
+                "核实失败不是材料短缺 "+shown);
     }
 
     private static void machineChecks(){

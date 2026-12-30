@@ -12,8 +12,16 @@ public final class TransferReceipt {
     public final String targetItemAfter;
     public final long sourceAfter;
     public final long targetAfter;
+    /** 仅本轮腾位账本使用。旧回执和非背包搬运不附带运行中的观察，不改变持久化格式。 */
+    public final java.util.List<WorkbenchTransaction.Stack> operationBefore;
     public TransferReceipt(TransferIntent intent, String episode, long serverSequence,
             String sourceItemAfter, long sourceAfter, String targetItemAfter, long targetAfter) {
+        this(intent,episode,serverSequence,sourceItemAfter,sourceAfter,targetItemAfter,targetAfter,null);
+    }
+    public TransferReceipt(TransferIntent intent, String episode, long serverSequence,
+            String sourceItemAfter, long sourceAfter, String targetItemAfter, long targetAfter,
+            java.util.List<WorkbenchTransaction.Stack> operationBefore) {
+        this.operationBefore=operationBefore==null?null:java.util.Collections.unmodifiableList(new java.util.ArrayList<>(operationBefore));
         text(episode);
         if (intent == null || !episode.equals(intent.episode) || serverSequence <= intent.serverSequence
                 || sourceAfter != intent.sourceExpectedAfter || targetAfter != intent.targetExpectedAfter

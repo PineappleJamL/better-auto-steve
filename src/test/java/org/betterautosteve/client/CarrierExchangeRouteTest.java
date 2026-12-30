@@ -28,6 +28,13 @@ public final class CarrierExchangeRouteTest {
         directStep();
         borrowWholeBucket();
         fixedCellsNeedOneExchange();
+        Scenario late=new Scenario(500,false,false);
+        late.receiver();late.access.checkBackpackCurrent=true;
+        late.access.bag.set(6,new Stack("ordinary",1,64,64));
+        late.run(1);
+        late.cells(1);late.run(250);
+        check(late.remaining==0&&late.exchanges==1&&late.access.movedFluidAmounts.equals(Collections.singletonList(500))
+                &&"residual-500".equals(late.access.bag.get(8).item),"扫过的普通物品换成固定大容量单元后仍须换装");
         preferDirectTransfer();
         borrowReceiver();
         unknownExchangeDoesNotRetry();

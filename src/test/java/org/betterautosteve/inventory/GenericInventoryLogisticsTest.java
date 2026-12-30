@@ -29,6 +29,7 @@ public final class GenericInventoryLogisticsTest {
         craftStockProof();
         movingStockProof();
         liveMachineObservation();
+        liveBackpackObservation();
         staleCandidateIsReadAgain();
         preflightUsesLiveSearch();
         transferWaits();
@@ -261,6 +262,37 @@ public final class GenericInventoryLogisticsTest {
         Boolean allowed=null;
         for(int tick=0;tick<1000&&allowed==null;tick++){allowed=actor.pollTransferAllowed(fresh,scope,baseline,privateCounts,"episode");}
         check(Boolean.TRUE.equals(allowed),"新候选按实际2件重新完整核验");
+    }
+    private static void liveBackpackObservation()throws Exception {
+        for(boolean feed:new boolean[]{false,true}){
+            Fake live=new Fake(72);live.readCost=1000000L;live.bag.raw[7]=new Raw("clock-0",1);
+            (feed?live.bag:live.store).raw[feed?0:71]=new Raw("ore",5);
+            InventoryLogisticsAdapter actor=adapter(live);
+            TransferIntent tx=intent(feed?TaskSession.Kind.FEED:TaskSession.Kind.COLLECT,
+                    feed?bag(0):point(71),feed?point(71):bag(0),5,0,64,64,2);
+            TaskConfiguration scope=config(tx.source,tx.target,tx.kind);
+            List<Stack> original=before(live);List<Integer> privateCounts=reserved(live);
+            Boolean allowed=null;TransferReceipt receipt=null;
+            for(int tick=1;tick<=1000&&receipt==null;tick++){
+                live.bag.raw[7]=new Raw("clock-"+tick,1);
+                if(allowed==null){allowed=actor.pollTransferAllowed(tx,scope,original,privateCounts,"episode");}
+                else{receipt=actor.pollTransfer(tx,scope,original,privateCounts,"episode",2);}
+            }
+            check(Boolean.TRUE.equals(allowed)&&receipt!=null&&live.decrements==1&&live.sets==1&&!actor.needsRescan(),
+                    "无关背包物品每刻更新时，许可及写前复核仍只提交一次");
+            for(int slot:new int[]{0,7,35}){
+                Fake stale=new Fake(72);stale.readCost=1000000L;stale.bag.raw[35]=new Raw("private",1);
+                (feed?stale.bag:stale.store).raw[feed?0:71]=new Raw("ore",5);
+                InventoryLogisticsAdapter blocked=adapter(stale);List<Stack> before=before(stale);List<Integer> held=reserved(stale);
+                check(blocked.pollTransfer(tx,scope,before,held,"episode",2)==null,"先分片等待");
+                stale.bag.raw[slot]=new Raw(slot==35?"changed-private":"ore",2);
+                try{
+                    for(int i=0;i<1000;i++){blocked.pollTransfer(tx,scope,before,held,"episode",2);}
+                    throw new AssertionError("相关库存变化不得执行原请求");
+                }catch(InventoryLogisticsAdapter.CandidateChangedException expected){checks++;}
+                check(stale.decrements==0&&stale.sets==0&&!blocked.needsRescan(),"原槽、同料及受保护物品变化均在零写入时重新核实");
+            }
+        }
     }
     private static void liveMachineObservation()throws Exception {
         for(boolean copies:new boolean[]{false,true}){
@@ -655,6 +687,27 @@ public final class GenericInventoryLogisticsTest {
     private static void temporaryStorage()throws Exception{
         Endpoint source=bag(0),target=point(0);
         TaskConfiguration scope=config(source,target,TaskSession.Kind.DEPOSIT);
+        for(boolean sameMaterial:new boolean[]{false,true}){
+            Fake f=new Fake(72);f.bag.raw[0]=new Raw("ore",48);f.bag.raw[35]=new Raw("watch",1);
+            InventoryLogisticsAdapter actor=adapter(f);
+            TransferIntent request=intent(TaskSession.Kind.DEPOSIT,source,target,48,0,64,64,48);
+            List<Stack> baseline=before(f);List<Integer> counts=reserved(f);
+            try{
+                for(int tick=2;tick<100;tick++){
+                    f.bag.raw[35]=new Raw(sameMaterial?"ore":"watch-"+tick,1);
+                    org.betterautosteve.task.TransferReceipt actual=actor.pollTemporaryStorage(request,scope,baseline,counts,"episode",tick);
+                    if(actual!=null){
+                        check(actual.operationBefore!=null&&f.bag.raw[35].item.equals(actual.operationBefore.get(35).item),
+                                "腾位记账必须按真实提交时的完整背包观察外部变化");
+                        break;
+                    }
+                }
+                check(!sameMaterial&&f.decrements==1&&f.store.raw[0].count==48&&f.bag.raw[35].item.startsWith("watch-"),
+                        "腾位时其余整槽保护的无关物品可以更新，仍只移动本轮份额");
+            }catch(InventoryLogisticsAdapter.CandidateChangedException changed){
+                check(sameMaterial&&f.decrements==0,"只有同料变化才应取消此候选");
+            }
+        }
         for(int existing:new int[]{0,16}){
             Fake f=new Fake(72);f.bag.raw[0]=new Raw("ore",48);
             if(existing>0){f.store.raw[0]=new Raw("ore",existing);}

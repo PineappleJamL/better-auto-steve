@@ -76,6 +76,18 @@ public final class WorkbenchAdapter {
             }catch(BackpackFullException full){throw failure("背包空间不足，无法退回合成站九宫格全部物品，已保留原物");}
             after=Collections.unmodifiableList(target);
         }
+        private GridReturn forBackpack(List<Stack> current)throws ReflectiveOperationException{
+            if(sameBag(before,current)){return this;}
+            for(int i=0;i<36;i++){
+                Stack old=before.get(i),now=current.get(i);
+                if(old.sameValue(now)){continue;}
+                if(old.count==0||now.count==0||old.slotLimit!=now.slotLimit||now.alternativeReturn!=null
+                        ||!old.sameValue(after.get(i))||original.stream().anyMatch(s->old.item.equals(s.item)||now.item.equals(s.item))){
+                    throw new GenericInventoryPort.BackpackChangedException();
+                }
+            }
+            return new GridReturn(station,tile,original,current);
+        }
         private static List<Object> values(List<Stack> stacks){
             List<Object> result=new ArrayList<>();
             for(Stack value:stacks){result.add(value.toData());}
@@ -100,39 +112,58 @@ public final class WorkbenchAdapter {
     }
     /** 只有本次请求已落盘且到站后，才可将已核定的九格原物一次退回。 */
     public Map<String,Object> returnGrid(GridReturn plan)throws ReflectiveOperationException{
+        checkContext(plan.station);
+        List<Stack> current=access.backpack();
         validate(plan.station);
         if(access.persistentStation()!=plan.tile||!sameStacks(plan.original,access.stationGrid())){throw failure("合成站或九宫格已改变，停止退回");}
-        requireBag(plan.before,access.backpack());
+        requireBag(current,access.backpack());
+        GridReturn active=plan.forBackpack(current);
         try{
-            access.evacuate(plan);
+            access.evacuate(active);
             access.dirty();
             validate(plan.station);
             if(access.persistentStation()!=plan.tile){throw failure("合成站已更换");}
             List<Stack> empty=access.stationGrid(),actual=access.backpack();
-            if(empty.size()!=9||empty.stream().anyMatch(s->s.count!=0)||!sameBag(plan.after,actual)){
+            if(empty.size()!=9||empty.stream().anyMatch(s->s.count!=0)||!sameBag(active.after,actual)){
                 throw failure("合成站退回数量或位置不符");
             }
             Map<String,Object> receipt=new java.util.LinkedHashMap<>();
             receipt.put("request",plan.request());receipt.put("after",GridReturn.values(actual));
             receipt.put("remainingGrid",GridReturn.values(empty));
+            if(active!=plan){receipt.put("operationBefore",GridReturn.values(active.before));}
             return receipt;
         }catch(ReflectiveOperationException|RuntimeException|LinkageError error){
             uncertain=true;
             throw new ReflectiveOperationException("合成站退回结果未知，请核对九宫格和背包，禁止重发",error);
         }
     }
-    public void validate(Endpoint station) throws ReflectiveOperationException {
+    private void checkContext(Endpoint station) throws ReflectiveOperationException {
         if (Thread.currentThread()!=owner || station==null || !worldKey.equals(station.worldKey)
                 || !WORKBENCH.equals(station.adapter) || station.adapterVersion!=1 || station.slot!=0
                 || station.playerUuid!=null || station.side!=-1) { throw failure("工作台线程、世界或端点不符"); }
         if (uncertain) { throw failure("工作台上次加工结果未知，禁止重发"); }
+    }
+    public void validate(Endpoint station) throws ReflectiveOperationException {
+        checkContext(station);
         access.validate(station);
     }
     public Receipt craft(Intent intent, String episode, long sequence) throws ReflectiveOperationException {
+        return craft(intent,episode,sequence,false);
+    }
+    public Receipt craftCurrent(Intent intent,String episode,long sequence) throws ReflectiveOperationException {
+        return craft(intent,episode,sequence,true);
+    }
+    private Receipt craft(Intent intent,String episode,long sequence,boolean refresh) throws ReflectiveOperationException {
+        // 背包按玩家自身权限读取。站点及配方回调开始后，不能再把现场变化归为跨刻更新。
+        checkContext(intent.station);
+        List<Stack> operationBefore=refresh?access.backpack():intent.before;
         validate(intent.station);
         Object origin=access.persistentStation();
         if (!intent.episode.equals(episode) || sequence<=intent.serverSequence) { throw failure("加工代次或序号不符"); }
-        requireInitialBag(intent.before, access.backpack());
+        if(refresh){
+            requireBag(operationBefore,access.backpack());
+            if(!intent.compatibleBackpack(operationBefore)){throw new GenericInventoryPort.BackpackChangedException();}
+        }else{requireInitialBag(intent.before,access.backpack());}
         Object table=access.prepare(intent);
         Stack preview=access.result(table);
         if (!intent.output.equals(preview.item) || intent.outputCount!=preview.count) { throw failure("原生工作台实际结果与冻结路线不符"); }
@@ -153,20 +184,20 @@ public final class WorkbenchAdapter {
         }
         table=access.executionTable(intent.station,previewTable);
         String nativeType=access.resultSlotClass(table);
-        validate(intent.station); requireBag(intent.before,access.backpack());
+        validate(intent.station); requireBag(operationBefore,access.backpack());
         if(origin!=access.persistentStation()){throw failure("加工前合成站已改变");}
-        requireSpace(intent,preview,returns);
+        requireSpace(afterInputs(intent,operationBefore),preview,returns,0);
         heldTable=table;
         try {
             access.consume(intent);
             if(table!=previewTable){
                 validate(intent.station);
-                if(origin!=access.persistentStation()||!sameBag(afterInputs(intent),access.backpack())){
+                if(origin!=access.persistentStation()||!sameBag(afterInputs(intent,operationBefore),access.backpack())){
                     throw failure("实际扣料或合成站已改变");
                 }
                 access.loadGrid(table,previewTable);
                 if(!sameStacks(access.grid(previewTable),access.grid(table))||!preview.sameValue(access.result(table))
-                        ||!sameBag(afterInputs(intent),access.backpack())){throw failure("合成站实际配方或材料已改变");}
+                        ||!sameBag(afterInputs(intent,operationBefore),access.backpack())){throw failure("合成站实际配方或材料已改变");}
             }
             heldOutput=access.pick(table);
             access.completePickup(table,heldOutput);
@@ -175,10 +206,10 @@ public final class WorkbenchAdapter {
             // Forge 可能已将部分返还并入背包，其余仍在格中。先核对两处合计，再取格内返还。
             List<Stack> grid=access.grid(table);
             List<Stack> bag=access.backpack();
-            verifyNativeReturns(intent,bag,grid);
+            verifyNativeReturns(intent,operationBefore,bag,grid);
             access.collectGrid(table,grid);
             access.insert(heldOutput);
-            Receipt receipt=new Receipt(intent,episode,sequence,access.backpack(),access.grid(table),actual,nativeType);
+            Receipt receipt=new Receipt(intent,episode,sequence,access.backpack(),access.grid(table),actual,nativeType,operationBefore);
             access.dirty();
             // 原生同步也会触发回调。同步前已守恒的回执只能用于未被回调改变的现场。
             validate(intent.station);
@@ -205,7 +236,7 @@ public final class WorkbenchAdapter {
         List<Stack> returns=access.previewReturns(table);
         validate(intent.station);
         requireBag(intent.before,access.backpack());
-        requireSpace(intent,output,returns);
+        requireSpace(afterInputs(intent,intent.before),output,returns,0);
         return Collections.unmodifiableList(new ArrayList<Stack>(returns));
     }
     /** 在工作台现场用已核对的仓储副本预览。实际扣料仍只接受背包 Intent。 */
@@ -232,8 +263,8 @@ public final class WorkbenchAdapter {
         if(before.size()!=36 || actual.size()!=36){throw failure("加工必须完整核对36槽");}
         return sameStacks(before,actual);
     }
-    private static List<Stack> afterInputs(Intent intent) {
-        List<Stack> bag=new ArrayList<Stack>(intent.before);
+    private static List<Stack> afterInputs(Intent intent,List<Stack> operationBefore) {
+        List<Stack> bag=new ArrayList<Stack>(operationBefore);
         for (int source : intent.grid) {
             if (source<0) { continue; }
             Stack stack=bag.get(source);
@@ -241,9 +272,6 @@ public final class WorkbenchAdapter {
                     new Stack(stack.item,stack.count-1,stack.stackLimit,stack.slotLimit));
         }
         return bag;
-    }
-    private static void requireSpace(Intent intent,Stack output,List<Stack> returns) throws ReflectiveOperationException {
-        requireSpace(afterInputs(intent),output,returns,0);
     }
     private static void requireSpace(List<Stack> bag,Stack output,List<Stack> returns,int index) throws ReflectiveOperationException {
         if (index==returns.size()) {
@@ -281,8 +309,8 @@ public final class WorkbenchAdapter {
         }
         return true;
     }
-    private static void verifyNativeReturns(Intent intent,List<Stack> bag,List<Stack> grid) throws ReflectiveOperationException {
-        List<Stack> base=afterInputs(intent);
+    private static void verifyNativeReturns(Intent intent,List<Stack> operationBefore,List<Stack> bag,List<Stack> grid) throws ReflectiveOperationException {
+        List<Stack> base=afterInputs(intent,operationBefore);
         Map<String,Long> actual=new java.util.LinkedHashMap<String,Long>();
         for (int i=0;i<36;i++) {
             Stack before=base.get(i),after=bag.get(i);

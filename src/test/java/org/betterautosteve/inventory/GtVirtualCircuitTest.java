@@ -26,7 +26,7 @@ public final class GtVirtualCircuitTest {
             Fake fake=new Fake();GtVirtualCircuit port=new GtVirtualCircuit(fake,"world");GtVirtualCircuit.Request request=port.prepare(BLOCK,3);
             fake.failure=failure;
             GtVirtualCircuit.Result result=port.execute(request,data->{fake.persisted=true;if(fake.failure==1){fake.items++;}});
-            check(!result.confirmed&&port.needsRescan(),"身份、权限、库存或原生setter异常进入UNKNOWN："+failure);
+            check(!result.confirmed&&result.notWritten==(failure<=4)&&port.needsRescan()==(failure>=5),"按setter是否进入区分未写和未知："+failure);
             int writes=fake.writes;reject(()->port.execute(request,data->{}),"UNKNOWN不重放");check(fake.writes==writes,"UNKNOWN零重发");
         }
         Fake missing=new Fake();GtVirtualCircuit port=new GtVirtualCircuit(missing,"world");GtVirtualCircuit.Request request=port.prepare(BLOCK,2);

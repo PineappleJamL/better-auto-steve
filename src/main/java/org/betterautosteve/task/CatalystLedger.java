@@ -153,6 +153,10 @@ public final class CatalystLedger {
         Snapshot stored=read();
         if(stored.completed){throw new IOException("催化剂任务已经结束");}
         if(stored.revision!=draft.revision){throw new IOException("催化剂记录已有较新确认，禁止覆盖");}
+        boolean cancelled=draft.window.compareAndSet(Window.CANCELLED,Window.NONE);
+        if(cancelled&&(stored.pending==null||!stored.pending.equals(draft.pending)||!stored.sameProgress(draft))){
+            throw new IOException("撤销前原生窗口请求或任务进度已变化");
+        }
         boolean renewed=draft.window.compareAndSet(Window.REBOUND,Window.NONE);
         if(renewed&&!sameWindowAction(stored.pending,draft.pending)){
             throw new IOException("更换原生窗口时在途请求或任务进度已变化");
@@ -180,7 +184,7 @@ public final class CatalystLedger {
         }
         validateTransition(stored,draft);
         Snapshot next=new Snapshot(recipeContext,Math.addExact(draft.revision,1),draft.nextNode,draft.remaining,
-                draft.rounds,draft.collected,draft.debts,draft.pending,null,draft.completed,draft.batch);
+                draft.rounds,draft.collected,draft.debts,cancelled?null:draft.pending,null,draft.completed,draft.batch);
         Map<String,Object> payload=next.toData(route.recipes!=null);
         TaskSessionStore.writeValidated(file,data("payload",payload,"checksum",digest(payload)),MAX_BYTES,this::decode);
         if((stored.pending==null||renewed)&&next.pending!=null&&nativeInputMove(next.pending)){
@@ -216,7 +220,7 @@ public final class CatalystLedger {
     }
 
     // 只在当前进程内随成功的写前回执签发。落盘回读的在途请求永远没有派发或换窗许可。
-    private enum Window { NONE, UNSENT, REBOUND }
+    private enum Window { NONE, UNSENT, REBOUND, CANCELLED }
 
     private static boolean sameWindowAction(Map<String,Object> previous,Map<String,Object> current){
         if(previous==null||current==null||!nativeInputMove(previous)){return false;}
@@ -849,6 +853,15 @@ public final class CatalystLedger {
             }
             next.window.set(Window.REBOUND);
             return next;
+        }
+        /** 仅本轮内存持有的未派发许可可取消。草稿保留完整原请求，持久核对后才释放，不生成搬运回执。 */
+        public Snapshot cancelUnsentWindow(Map<String,Object> request){
+            if(!sameRequest(pending,request)||!window.compareAndSet(Window.UNSENT,Window.NONE)){
+                throw new IllegalArgumentException("原生动作已经派发或无法证明未执行，禁止撤销");
+            }
+            Snapshot draft=update(nextNode,remaining,rounds,collected,debts,pending);
+            draft.window.set(Window.CANCELLED);
+            return draft;
         }
         public void claimNativeDispatch(Map<String,Object> request){
             if(!sameRequest(pending,request)||!window.compareAndSet(Window.UNSENT,Window.NONE)){

@@ -5,6 +5,7 @@ import com.google.gson.JsonParser;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -140,6 +141,31 @@ public final class WorkbenchTransaction {
             return counts(describeGrid(grid,before,null));
         }
         public Map<String,Long> nominalInputs() { return counts(nominalGrid); }
+        /** 仅放过等待写前记录期间与本次配方无关的占位更新。空位、私人预留和可合堆身份仍须重算。 */
+        public boolean compatibleBackpack(List<Stack> current) {
+            if (current==null||current.size()!=36) { return false; }
+            Set<String> protectedItems=null;
+            for (int i=0;i<36;i++) {
+                Stack old=before.get(i),now=current.get(i);
+                if (old.sameValue(now)) { continue; }
+                if (now==null||old.count==0||now.count==0||old.slotLimit!=now.slotLimit
+                        ||now.alternativeReturn!=null||privateReserved.get(i)>0) { return false; }
+                if (protectedItems==null) {
+                    protectedItems=new HashSet<>(nominalGrid);
+                    protectedItems.addAll(inputs().keySet());
+                    protectedItems.add(output);
+                    for (Stack returned:expectedReturns) {
+                        protectedItems.add(returned.item);
+                        if (returned.alternativeReturn!=null) { protectedItems.add(returned.alternativeReturn.item); }
+                    }
+                    for (String item:new ArrayList<>(protectedItems)) {
+                        if (item!=null) { protectedItems.add(toolCandidateKey(item)); }
+                    }
+                }
+                if (matchesIngredient(protectedItems,old.item)||matchesIngredient(protectedItems,now.item)) { return false; }
+            }
+            return true;
+        }
         private static Map<String,Long> counts(List<String> gridItems) {
             Map<String,Long> result = new LinkedHashMap<String,Long>();
             for (String item : gridItems) {
@@ -183,17 +209,23 @@ public final class WorkbenchTransaction {
         public final Intent intent;
         public final String episode, resultSlotClass;
         public final long serverSequence;
-        public final List<Stack> after, gridAfter;
+        public final List<Stack> operationBefore, after, gridAfter;
         public final Stack output;
         private final Map<String,Long> actualReturns;
         public Receipt(Intent intent, String episode, long serverSequence, List<Stack> after, List<Stack> gridAfter,
                 Stack output, String resultSlotClass) {
+            this(intent,episode,serverSequence,after,gridAfter,output,resultSlotClass,intent==null?null:intent.before);
+        }
+        public Receipt(Intent intent,String episode,long serverSequence,List<Stack> after,List<Stack> gridAfter,
+                Stack output,String resultSlotClass,List<Stack> operationBefore) {
             text(episode); text(resultSlotClass);
             if (intent == null || !nativeResultSlot(resultSlotClass)
                     || !episode.equals(intent.episode) || serverSequence <= intent.serverSequence || output == null
                     || !intent.output.equals(output.item) || intent.outputCount != output.count || output.alternativeReturn!=null) {
                 throw new IllegalArgumentException("加工回执身份、真实结果或时序不符");
             }
+            if (!intent.compatibleBackpack(operationBefore)) { throw new IllegalArgumentException("工作台实际背包与写前记录不兼容"); }
+            this.operationBefore=sameValues(intent.before,operationBefore)?intent.before:concreteStacks(operationBefore,36);
             this.after = concreteStacks(after,36); this.gridAfter = concreteStacks(gridAfter,9);
             for (Stack slot : this.gridAfter) { if (slot.count != 0) { throw new IllegalArgumentException("原生加工余料尚未进入背包"); } }
             int[] used = consumed(intent.grid);
@@ -205,7 +237,7 @@ public final class WorkbenchTransaction {
                 if (stack.alternativeReturn!=null) { recordLimit(limits,stack.alternativeReturn); }
             }
             for (int i = 0; i < 36; i++) {
-                Stack before = intent.before.get(i), actual = this.after.get(i);
+                Stack before = this.operationBefore.get(i), actual = this.after.get(i);
                 int remaining = before.count - used[i];
                 if (actual.slotLimit != before.slotLimit || actual.count < intent.privateReserved.get(i)) {
                     throw new IllegalArgumentException("加工改变槽规则或私人预留");
@@ -233,9 +265,27 @@ public final class WorkbenchTransaction {
             Integer previous=limits.put(stack.item,stack.stackLimit);
             if (previous!=null&&previous!=stack.stackLimit) { throw new IllegalArgumentException("同身份返还堆叠规则不符"); }
         }
+        private static boolean sameValues(List<Stack> frozen,List<Stack> current) {
+            for (int i=0;i<36;i++) { if (!frozen.get(i).sameValue(current.get(i))) { return false; } }
+            return true;
+        }
         public Map<String,Object> toData() {
-            return data("intent",intent.toData(),"episode",episode,"serverSequence",serverSequence,"after",stackData(after),
+            Map<String,Object> base=data("intent",intent.toData(),"episode",episode,"serverSequence",serverSequence,"after",stackData(after),
                     "gridAfter",stackData(gridAfter),"output",output.toData(),"resultSlotClass",resultSlotClass);
+            if (operationBefore==intent.before) { return base; }
+            Map<String,Object> value=new LinkedHashMap<>(base);
+            value.put("operationBefore",stackData(operationBefore));
+            return Collections.unmodifiableMap(value);
+        }
+        /** 串行路线额外保存扣料时的真实基线，历史整包回放仍只接受旧格式。 */
+        public static Receipt fromSerialData(Map<String,Object> value) {
+            if (!value.containsKey("operationBefore")) { return fromData(value); }
+            fields(value,"intent","episode","serverSequence","after","gridAfter","output","resultSlotClass","operationBefore");
+            Receipt receipt=new Receipt(Intent.fromData(map(value.get("intent"))),string(value,"episode"),number(value,"serverSequence"),
+                    readStacks(value.get("after"),36),readStacks(value.get("gridAfter"),9),Stack.fromData(map(value.get("output"))),
+                    string(value,"resultSlotClass"),readStacks(value.get("operationBefore"),36));
+            if (receipt.operationBefore==receipt.intent.before) { throw new IllegalArgumentException("工作台实际背包基线重复"); }
+            return receipt;
         }
         public static Receipt fromData(Map<String,Object> value) {
             fields(value,"intent","episode","serverSequence","after","gridAfter","output","resultSlotClass");

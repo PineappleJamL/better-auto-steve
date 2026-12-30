@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 public final class GenericFluidTransferTest {
     private static int checks;
     public static void main(String[] args)throws Exception {
+        backpackChanges();
         pollingPreparation();dynamicPreparation();obsoleteBeforeWrite();physicalBinding();depletedBeforeWrite();depletedPreparation();initiallyInsufficient();nativeDirectionChanges();
         for(GenericFluidTransfer.Direction direction:GenericFluidTransfer.Direction.values()){
             Fake fake=new Fake(direction);GenericFluidTransfer transfer=new GenericFluidTransfer(fake);GenericFluidTransfer.Request request=prepare(transfer,fake);
@@ -48,6 +49,59 @@ public final class GenericFluidTransferTest {
         check(fake.drains==0,"缺流体直接规划拒绝");
         stacked();consumed();partial();fullBackpack();privateAndMalformed();legacy();setterCallbacks();filledResultMerges();inputCleanup();
         System.out.println("GenericFluidTransferTest: "+checks+" checks");
+    }
+    private static void backpackChanges()throws Exception {
+        for(GenericFluidTransfer.Direction direction:GenericFluidTransfer.Direction.values()){
+            Fake live=new Fake(direction);GenericFluidTransfer transfer=new GenericFluidTransfer(live);
+            live.bag.set(7,new Stack("clock-1",1,1,64));
+            live.bag.set(2,new Stack(live.bag.get(2).item,2,64,64));
+            check(transfer.pollPrepare("task","snapshot","moving","episode",1,3,1,0,live.address,direction,2,"5:water:null",1000,live.reserved)==null,"首次观察零写入");
+            live.bag.set(7,new Stack("clock-2",1,1,64));
+            GenericFluidTransfer.Request request=transfer.pollPrepare("task","snapshot","moving","episode",1,3,1,0,live.address,direction,2,"5:water:null",1000,live.reserved);
+            check(request!=null&&"clock-2".equals(request.backpackBefore.get(7).item),"准备采用最新完整背包");
+            live.bag.set(7,new Stack("clock-3",1,1,64));
+            check(request.compatibleBackpack(live.bag)&&!GenericFluidTransfer.Request.fromData(request.toData()).compatibleBackpack(live.bag),
+                    "仅本次现场候选能据最新无关实物继续");
+            GenericFluidTransfer.Result result=transfer.execute(request,data->{check(request.toData().equals(data),"WAL 保留原始请求");live.persisted=true;});
+            check(result.confirmed&&"clock-3".equals(result.backpackAfter.get(7).item)&&live.fills+live.drains==1,"无关物品在等待落盘时更新，不影响装排液与拆栈");
+            check(GenericFluidTransfer.Result.fromData(result.evidence).evidence.equals(result.evidence),"原请求及实际操作基线完整往返");
+            Map<String,Object> forged=new LinkedHashMap<>(result.evidence);
+            forged.put("operationBefore",request.toData().get("backpackBefore"));
+            reject(()->GenericFluidTransfer.Result.fromData(forged),"不同操作前后基线不能伪装成守恒");
+            Fake callback=new Fake(direction);callback.bag.set(7,new Stack("clock-1",1,1,64));
+            GenericFluidTransfer guarded=new GenericFluidTransfer(callback);GenericFluidTransfer.Request original=prepare(guarded,callback);
+            GenericFluidTransfer.Result invalid=guarded.execute(original,data->{
+                callback.persisted=true;callback.bag.set(7,new Stack("clock-2",1,1,64));
+            });
+            check(!invalid.confirmed&&callback.fills+callback.drains+callback.replaces==0,"同刻首次 pending 回调修改无关物品不得当作片间更新");
+            for(int slot:new int[]{0,2,8,9}){
+                Fake stale=new Fake(direction);stale.bag.set(2,new Stack(stale.bag.get(2).item,2,64,64));
+                GenericFluidTransfer blocked=new GenericFluidTransfer(stale);GenericFluidTransfer.Request pending=prepare(blocked,stale);
+                stale.bag.set(slot,new Stack(slot==9?"clock":slot==8?"new-book":"changed",1,1,64));
+                try{
+                    blocked.execute(pending,data->stale.persisted=true);
+                    throw new AssertionError("容器、返还槽、占用或预留变化不能沿用旧请求");
+                }catch(GenericFluidTransfer.CandidateChangedException expected){checks++;}
+                check(!blocked.needsRescan()&&stale.fills+stale.drains+stale.replaces==0,"相关变化只在真实写入前允许重查");
+            }
+            for(boolean old:new boolean[]{false,true}){
+                Fake stale=new Fake(direction);stale.bag.set(7,new Stack(old?"other-carrier":"clock",1,1,64));
+                GenericFluidTransfer blocked=new GenericFluidTransfer(stale);GenericFluidTransfer.Request pending=prepare(blocked,stale);
+                stale.bag.set(7,new Stack(old?"clock":"other-carrier",1,1,64));
+                try{
+                    blocked.execute(pending,data->stale.persisted=true);
+                    throw new AssertionError("旧或新物品实际为容器时必须先重新核算");
+                }catch(GenericFluidTransfer.CandidateChangedException expected){checks++;}
+                check(stale.fills+stale.drains+stale.replaces==0&&!blocked.needsRescan(),"其它容器变化不触碰本次端口");
+            }
+        }
+        Fake half=new Fake(GenericFluidTransfer.Direction.CARRIER_TO_TANK);half.bag.set(7,new Stack("clock-1",1,1,64));
+        GenericFluidTransfer guarded=new GenericFluidTransfer(half);GenericFluidTransfer.Request before=prepare(guarded,half);
+        half.bag.set(7,new Stack("clock-2",1,1,64));half.failure=3;
+        GenericFluidTransfer.Result unknown=guarded.execute(before,data->half.persisted=true);
+        check(!unknown.confirmed&&guarded.needsRescan()&&half.fills==1&&half.replaces==0
+                &&GenericFluidTransfer.Result.fromData(unknown.evidence).evidence.equals(unknown.evidence),"操作基线刷新后原生半写保留完整 UNKNOWN 证据");
+        reject(()->guarded.execute(before,data->{}),"刷新后半写禁止重试");
     }
     private static void inputCleanup()throws Exception {
         Fake current=new Fake(GenericFluidTransfer.Direction.SEPARATE_INPUT_TANK_TO_CARRIER);
@@ -235,7 +289,9 @@ public final class GenericFluidTransferTest {
         }
         Fake changed=new Fake(GenericFluidTransfer.Direction.CARRIER_TO_TANK);GenericFluidTransfer transfer=new GenericFluidTransfer(changed);
         GenericFluidTransfer.Request request=prepare(transfer,changed);changed.tankAmount=500;changed.bag.set(9,new Stack("late-private",1,64,64));
-        check(!transfer.execute(request,data->changed.persisted=true).confirmed&&transfer.needsRescan(),"罐体变化不能将背包变化变成可重试候选");
+        try{transfer.execute(request,data->changed.persisted=true);throw new AssertionError("罐体和背包同时变化不能沿用旧请求");}
+        catch(GenericFluidTransfer.CandidateChangedException expected){checks++;}
+        check(!transfer.needsRescan()&&changed.fills+changed.drains+changed.replaces==0,"罐体和空位在首次写入前变化，可明确确认零动作");
     }
     private static void dynamicPreparation()throws Exception {
         for(GenericFluidTransfer.Direction direction:GenericFluidTransfer.Direction.values()){
@@ -387,6 +443,12 @@ public final class GenericFluidTransferTest {
             return new GenericFluidTransfer.Candidate(consumed?new Stack(null,0,64,64):new Stack(partial?"half-filled":direction==GenericFluidTransfer.Direction.CARRIER_TO_TANK?"empty":"filled",1,64,64),new GenericFluidPort.Tank("water","null",amount,amount),null);
         }
         public boolean stable(GenericFluidTransfer.State state){return true;}
+        public java.util.Set<String> carriers(GenericFluidTransfer.State state,List<Stack> previous){
+            if("other-carrier".equals(state.backpack.get(7).item)&&(previous==null||!previous.get(7).sameValue(state.backpack.get(7)))){
+                return Collections.singleton("other-carrier");
+            }
+            return Collections.emptySet();
+        }
         public boolean candidateStable(GenericFluidTransfer.Candidate candidate){return failure!=7;}
         public boolean permitted(GenericFluidTransfer.State state,GenericFluidPort.Address address,GenericFluidTransfer.Direction direction,GenericFluidTransfer.Candidate candidate){
             permittedCalls++;

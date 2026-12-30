@@ -48,6 +48,17 @@ public final class SerialCircuitWorldPortTest {
         check(access.fixture.setting==5&&access.fixture.setCalls==2&&"output".equals(serial.run.status().get("nodeId")),"同机2到5按保存顺序确认，后续物流等待真实产物");
         check(!SerialRuntimeJournal.needsReview(access.file,"world")&&access.reads==1,"电路不读物品槽，只有到输出才读库存，回执已闭合");
 
+        Access rejected=new Access();Scenario noWrite=new Scenario(rejected);
+        noWrite.run.tick();noWrite.run.tick();rejected.fixture.reject=true;
+        CompletableFuture<Void> original=rejected.gate;original.complete(null);
+        for(int tick=0;tick<15;tick++){noWrite.run.tick();}
+        check(noWrite.run.running()&&rejected.fixture.setCalls==0&&rejected.gate!=original,
+                "明确未写入也须等待未执行回执落盘");
+        rejected.gate.complete(null);
+        for(int tick=0;tick<20;tick++){noWrite.run.tick();}
+        check("BLOCKED".equals(noWrite.run.status().get("phase"))&&rejected.fixture.setCalls==0
+                &&String.valueOf(noWrite.run.status().get("reason")).contains("编程电路写入前复核失败，未写入")
+                &&!SerialRuntimeJournal.needsReview(rejected.file,"world"),"手动设电路写前拒绝不遗留未知动作、不自动重发");
         Access unknown=new Access();unknown.fixture.throwAfterSet=true;Scenario failed=new Scenario(unknown);
         failed.run.tick();failed.run.tick();unknown.gate.complete(null);failed.run.tick();
         for(int tick=0;tick<20;tick++){failed.run.tick();}

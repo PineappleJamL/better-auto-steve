@@ -36,6 +36,28 @@ public final class TaskMonitorViewTest {
         check(!TaskMonitorView.sameRun("a",null,"b",null),"失去轮次的终态仍按世界隔离");
         check(TaskMonitorView.sameRun("a",null,"a",null),"已结束的窗口仍允许查看");
         java.util.Map<String,Object> state=new java.util.LinkedHashMap<>();
+        state.put("phase","BLOCKED");
+        state.put("reason","节点 23：旧编程电路未清空：编程电路写入前复核失败，未写入");
+        check(TaskMonitorView.status(state,true,false,true).equals("任务受阻"),"其他材料的缺口不能覆盖电路阻断");
+        state.put("batchFeedState","COLLECTED");
+        state.put("reason","取回模具前背包持续变化，复核三次仍未稳定，尚未取回模具");
+        check(TaskMonitorView.status(state,true,false,true).equals("任务受阻"),"其他分支的缺口不能覆盖取回模具的实际停因");
+        state.remove("batchFeedState");
+        state.put("reason","逐槽批次缺少已冻结候选身份");
+        check(TaskMonitorView.status(state,true,false,true).equals("模组异常"),"内部异常优先于残留缺口");
+        state.put("reason","无法核实缺料候选：权限变化");
+        check(TaskMonitorView.status(state,true,false,true).equals("任务受阻"),"无法核实不能当作缺料");
+        for(String reason:new String[]{"节点 3：仅从现货供应，缺少 3 件","缺少材料，当前缺口未选择补料任务","工作台合成缺料：铁锭"}){
+            state.put("reason",reason);
+            check(TaskMonitorView.status(state,true,false,true).equals("缺少材料"),"真实缺料仍要显示 "+reason);
+        }
+        state.put("phase","COMPLETED");
+        check(TaskMonitorView.status(state,true,false,true).equals("任务已完成"),"完成优先于历史缺口");
+        state.put("phase","PAUSED");
+        check(TaskMonitorView.status(state,true,false,true).equals("本轮已停止"),"主动停止不等于缺料");
+        check(TaskMonitorView.status(state,false,false,true).equals("执行中")
+                &&TaskMonitorView.status(state,false,true,true).equals("正在停止…"),"运行中状态不变");
+        state.clear();
         java.util.Map<String,Object> supply=new java.util.LinkedHashMap<>();
         supply.put("token","request");supply.put("identity","dust");supply.put("amount",1);
         state.put("serialSupply",supply);state.put("serialRoute",java.util.Collections.emptyMap());

@@ -12,6 +12,10 @@ import java.util.regex.Pattern;
 final class TaskFailureFeedback {
     private static final String LEGACY_FLUID_INPUT="背包内流体足量，但载体不能按当前数量投料";
     private static final String ITEM_SOURCE_BLOCKED="来源有材料，但当前无法取到背包";
+    private static final String CIRCUIT_BEFORE_WRITE="编程电路写入前复核失败，未写入";
+    private static final String PRE_WRITE_LIMIT="写入前背包或候选槽持续变化，复核三次仍未稳定，本次动作未执行";
+    private static final String RETURN_LIMIT="取回模具前背包持续变化，复核三次仍未稳定，尚未取回模具";
+    private static final String BACKPACK_CHANGED="主背包内容已变化，需要重新检索";
     private static final Pattern RECIPE_NODE=Pattern.compile("^配方节点 ([0-9]{1,3})：");
     private static final Pattern OCCUPIED_INPUT=Pattern.compile("(输入液格|输入槽) ([0-9]{1,9}) (?:仍有|已有不同物品)");
     private static final Pattern SLOT_EVIDENCE=Pattern.compile(
@@ -44,8 +48,12 @@ final class TaskFailureFeedback {
         }
         // 取料时站点是仓储，不能将其坐标标在当前配方的机器名后。
         String operation=action instanceof String&&!((String)action).isEmpty()?(String)action:"未记录";
+        if("已收货，正在取回模具".equals(operation)){operation="取回模具";}
         Object target=route.get("failureTarget");
         String raw=String.valueOf(route.get("reason"));
+        if(raw.contains(CIRCUIT_BEFORE_WRITE)||circuitReceiptBlock(raw)){
+            operation=raw.contains("旧编程电路未清空")?"自动清空编程电路":"设置编程电路";
+        }
         // 旧版在前往流体入口前就受阻，保留的动作与坐标属于上一个到达点。
         if(raw.contains(LEGACY_FLUID_INPUT)){operation="核对流体投料";}
         // 扫完来源才报告取料失败，最后访问的坐标不一定是有货却无法取出的槽。
@@ -56,20 +64,31 @@ final class TaskFailureFeedback {
         int split=reason.indexOf("，请");
         String cause=split<0?reason:reason.substring(0,split);
         String advice=split<0?"请检查现场和步骤配置。":reason.substring(split+1);
-        Object feed=route.get("feedState");
-        String state;
-        boolean knownReceiptBlock=unknownReceiptBlock(raw)||fluidReceiptBlock(raw)||circuitReceiptBlock(raw)||catalystReceiptBlock(raw);
-        if("CONFIRMED".equals(feed)){
-            state="本轮已确认投料";
+        Object feed=route.get("feedState"),batch=route.get("batchFeedState");
+        // 旧版在收货后清空了批次，归还期的 NONE 无法证明这批没有投料。
+        if("取回模具".equals(action)&&"NONE".equals(batch)){batch=null;}
+        boolean collected="COLLECTED".equals(batch);
+        boolean mixed="UNKNOWN".equals(feed)&&"true".equals(route.get("feedConfirmed"));
+        boolean none="NONE".equals(feed)&&(batch==null||"NONE".equals(batch));
+        String state=mixed?"本轮已确认投料，仍有回执待核实":
+                "CONFIRMED".equals(feed)?"本轮已确认投料":none?"本轮尚未投料":"本轮投料结果待核对";
+        boolean knownReceiptBlock=unknownReceiptBlock(raw)||fluidReceiptBlock(raw)||circuitReceiptBlock(raw)
+                ||catalystReceiptBlock(raw)||backpackReceiptAction(raw)!=null;
+        if(mixed||"CONFIRMED".equals(feed)||"CONFIRMED".equals(batch)){
             // 保留疏通、补料等针对性建议，去掉可能再次派料的重启提示。
             advice=advice.replace("后重试。","。").replace("再试。","。");
             if(split<0||advice.contains("重新启动")||advice.contains("重试")){advice="";}
             advice+="请核对已投材料，避免重复投料。";
-        }else if("NONE".equals(feed)){
-            state="本轮尚未投料";
-        }else{
-            state="本轮投料结果待核对";
-            if(!knownReceiptBlock){advice="请先核对背包和机器内的材料。";}
+        }else if(!none&&!knownReceiptBlock&&!collected){
+            advice="请先核对背包和机器内的材料。";
+        }
+        if(collected){
+            // 收货和归还是两笔动作。归还尚无回执时不能宣称模具仍在原槽。
+            String mold=knownReceiptBlock?"模具归还结果待核实":"模具待取回";
+            state="本批已收货，"+mold+("CONFIRMED".equals(feed)||"UNKNOWN".equals(feed)?" · "+state:"");
+        }else if(batch!=null){
+            String current="CONFIRMED".equals(batch)?"本批已投料":"NONE".equals(batch)?"本批尚未投料":"本批投料结果待核实";
+            state=!mixed&&batch.equals(feed)?current:current+" · "+state;
         }
         List<String> summary=new ArrayList<>();
         summary.add("当前步骤："+step);
@@ -92,7 +111,7 @@ final class TaskFailureFeedback {
             if(!amounts.isEmpty()){summary.add(amounts);}
         }
         Object unverified=route.get("unverifiedStorage");
-        if(unverified instanceof String&&(raw.contains("仅从现货供应，缺少")||raw.contains("缺少材料")||raw.contains("缺料"))){
+        if(unverified instanceof String&&materialShortage(raw)){
             summary.add((String)unverified);
         }
         summary.add("投料状态："+state);
@@ -251,15 +270,35 @@ final class TaskFailureFeedback {
                 ||raw.contains("冻结批次的步骤与配方和容量不符")||raw.contains("检查点不属于冻结批次");
     }
 
+    static boolean materialShortage(String raw){
+        return raw.contains("仅从现货供应，缺少")||raw.contains("工作台合成缺料")||raw.contains("上游步骤需要独立配置")
+                ||raw.contains("缺少材料，")||raw.endsWith("缺少材料")||raw.contains("缺少合成材料")||raw.endsWith("缺少催化剂");
+    }
+
     private static String reason(String raw){return reason(raw,"");}
 
+    private static String backpackReceiptAction(String raw){
+        if(raw.contains("背包换装结果未知")){return "背包换装";}
+        if(raw.contains("空载体合堆结果未知")){return "空载体合堆";}
+        if(raw.contains("工作台加工已经尝试，结果待核对")||raw.contains("工作台上次加工结果未知")){return "工作台加工";}
+        return null;
+    }
+
     private static String reason(String raw,String action){
+        // 写后异常可能附带背包读取失败原因，不能将其误报为尚可重查的写前变化。
+        String attempted=backpackReceiptAction(raw);
+        if(attempted!=null){return attempted+"结果待核实，禁止重发，请核对背包和相关物品。";}
         if(raw.contains("无法退回合成站九宫格全部物品")){return "背包空间不足，九宫格原物已保留，请腾出背包空间。";}
         if(raw.contains("合成站退回结果未知")){return "合成站退回结果未知，禁止重发，请核对九宫格和背包。";}
         if(raw.contains("九宫格")||raw.contains("合成站已更换")){return "合成站或九宫格状态已改变，请检查合成站及操作权限。";}
         if(circuitReceiptBlock(raw)){
             String cause=raw.contains("旧编程电路未清空")?"旧编程电路未清空，电路回执未确认":"编程电路回执未确认";
             return cause+"，禁止重发，请核对机器的虚拟电路槽。";
+        }
+        if(raw.contains(CIRCUIT_BEFORE_WRITE)){
+            String cause=raw.contains("权限")?"，访问权限无法确认":
+                    raw.contains("背包")&&raw.contains("变化")?"，背包物品或槽位发生变化":"";
+            return CIRCUIT_BEFORE_WRITE+cause+"，请核对机器的虚拟电路槽。";
         }
         if(raw.contains("旧编程电路未清空")||raw.contains("留有编程电路，本配方未配置切换")
                 ||raw.contains("留有编程电路，不允许自动清空")||raw.contains("清空期间发现新增或重新设置的编程电路")){
@@ -290,6 +329,8 @@ final class TaskFailureFeedback {
         if(raw.contains("流体动作结果待核对")||raw.contains("本轮流体动作结果待核对")){
             return "流体动作回执未确认，保留原请求，请核对流体容器和机器接口。";
         }
+        if(raw.contains(RETURN_LIMIT)){return RETURN_LIMIT+"，请检查背包和模具槽。";}
+        if(raw.contains(PRE_WRITE_LIMIT)){return PRE_WRITE_LIMIT+"，请检查背包和相关槽位。";}
         if(raw.contains("分片库存回调改变原始物品")||raw.contains("分片库存终读回调改变原栈")
                 ||raw.contains("分片库存物品描述改变原栈")){
             return "读取库存期间，原始物品发生变化。";
@@ -334,10 +375,12 @@ final class TaskFailureFeedback {
         }
         if(raw.contains("导航世界代次变化")){return "导航所在世界已切换，请回到原世界。";}
         if(raw.contains("到达报告不符合服务端真实距离")){return "到站后服务器仍判定距离过远，请核对位置和网络连接。";}
+        if(raw.contains("原生输入槽结果未知")){return "原生输入槽结果未知，禁止重发，请核对机器和背包。";}
         if(catalystReceiptBlock(raw)){
             String cause=raw.contains("物品回执未确认")?"催化剂配方的物品回执未确认":"催化剂操作结果待核对";
             return cause+"，禁止重发，请核对机器和背包。";
         }
+        if(raw.contains(BACKPACK_CHANGED)){return BACKPACK_CHANGED+"，请核对背包物品和空位。";}
         Matcher observed=SLOT_EVIDENCE.matcher(raw);
         if(observed.find()){
             String slot=observed.group(1);
@@ -474,7 +517,8 @@ final class TaskFailureFeedback {
         if(raw.contains("没有可执行的流体收取组合")){return "现有容器无法收取所需流体。";}
         if(raw.contains("禁止")||raw.contains("权限")||raw.contains("访问面")||raw.contains("拒绝")||raw.contains("未授权")){return "无法操作绑定位置，请检查访问权限。";}
         if(raw.contains("上游步骤需要独立配置")){return "缺少材料，请补料或配置上游步骤。";}
-        if(raw.contains("缺料")||raw.contains("缺少材料")||raw.contains("缺少合成材料")){return "缺少材料，请补料后重试。";}
+        if(raw.contains("无法核实缺料候选")){return "无法核实缺料候选，请核对补料任务和材料链接。";}
+        if(materialShortage(raw)){return "缺少材料，请补料后重试。";}
         if(raw.contains("输出槽因未配置物阻塞")){return "输出槽内有未配置的物品，请检查保留的槽内物品。";}
         if(raw.contains("未绑定原生输出槽")){return "未绑定输出槽，请在收货位置指定输出槽。";}
         if(raw.contains("收货步骤尚未配置完整")||raw.contains("没有对应的收取节点")){return "收货步骤不完整，请检查收货位置和目标产物。";}
@@ -506,7 +550,8 @@ final class TaskFailureFeedback {
         return raw.contains("流体动作结果待核对")||raw.contains("本轮流体动作结果待核对");
     }
     private static boolean catalystReceiptBlock(String raw){
-        return raw.contains("催化剂操作结果未确认")||raw.contains("催化剂路线的物品回执未确认");
+        return raw.contains("催化剂操作结果未确认")||raw.contains("催化剂路线的物品回执未确认")
+                ||raw.contains("催化剂搬运结果待核对")||raw.contains("原生输入槽结果未知");
     }
     private static boolean circuitReceiptBlock(String raw){
         return raw.contains("编程电路结果未确认")

@@ -41,9 +41,11 @@ public final class EmptyFluidCarrierMerge {
     public static final class Result {
         public final boolean confirmed;
         public final Map<String,Object> evidence;
-        private Result(Request request,boolean confirmed,List<GenericInventoryPort.Value> actual,String reason){
+        private Result(Request request,boolean confirmed,List<GenericInventoryPort.Value> operationBefore,
+                List<GenericInventoryPort.Value> actual,String reason){
             this.confirmed=confirmed;
             evidence=record("request",request.toData(),"confirmed",confirmed,"before",data(request.before),
+                    "operationBefore",operationBefore==null?null:data(operationBefore),
                     "after",actual==null?null:data(actual),"reason",reason);
         }
     }
@@ -133,12 +135,23 @@ public final class EmptyFluidCarrierMerge {
         requireActive();
         if(request==null||request!=prepared||attempted||pending==null){throw new IllegalStateException("合堆请求不存在、已使用或不属于当前轮次");}
         attempted=true;items.begin();
+        GenericInventoryPort.Frame bag=null;
+        Object[] contents;
         try{
-            // 完整请求先持久确认，再读取当下背包；之后每个写边界仍须再次确认同一请求。
+            // 允许等待落盘期间的无关变化。首个许可回调也必须处于同刻守卫内。
+            bag=items.frame(request.anchor);contents=context.contents(bag.inventory);
             pending.requireDurablePending(request.toData());requireActive();
-            GenericInventoryPort.Frame bag=items.frame(request.anchor);Object[] contents=context.contents(bag.inventory);
-            if(!request.before.equals(bag.values)){throw new IllegalStateException("合堆前完整背包已变化");}
             verify(bag,contents,bag.values,bag.raw);
+        }catch(Exception|LinkageError error){return unknown(request,bag,error);}
+        // 只有这一处能证明未写。回调抛出的同名异常不能作为重新派发的依据。
+        for(int slot=0;slot<36;slot++){
+            GenericInventoryPort.Value old=request.before.get(slot),current=bag.values.get(slot);
+            if(!old.equals(current)&&(slot==request.sourceSlot||slot==request.targetSlot||request.reserved.get(slot)>0
+                    ||old.slotLimit!=current.slotLimit)){
+                throw new GenericInventoryPort.BackpackChangedException(slot,old.item);
+            }
+        }
+        try{
             if(!isEmptyStackable(bag,request.sourceSlot)||!isEmptyStackable(bag,request.targetSlot)){
                 throw new IllegalStateException("当前两槽已不是可堆叠的正规空载体");
             }
@@ -163,15 +176,18 @@ public final class EmptyFluidCarrierMerge {
             if(!items.permitted(source,target,subject)){throw new IllegalStateException("合堆首写后原生权限变化");}
             verify(bag,contents,middle,expectedRaw);stable(subjectGuard,remainderGuard,combinedGuard);
             expectedRaw[request.targetSlot]=combined;items.insert(target,combined);
-            verify(bag,contents,request.after,expectedRaw);stable(subjectGuard,remainderGuard,combinedGuard);
+            middle.set(request.targetSlot,request.after.get(request.targetSlot));
+            verify(bag,contents,middle,expectedRaw);stable(subjectGuard,remainderGuard,combinedGuard);
             items.dirty(source,target);
-            verify(bag,contents,request.after,expectedRaw);stable(subjectGuard,remainderGuard,combinedGuard);
-            return new Result(request,true,request.after,"");
-        }catch(Exception|LinkageError error){
-            unknown=true;List<GenericInventoryPort.Value> actual=null;
-            try{actual=items.frame(request.anchor).values;}catch(Exception|LinkageError unavailable){/* 保留原请求和无法重读的未知结果。 */}
-            String message=error.getMessage();return new Result(request,false,actual,message==null?error.getClass().getSimpleName():message);
-        }
+            verify(bag,contents,middle,expectedRaw);stable(subjectGuard,remainderGuard,combinedGuard);
+            return new Result(request,true,bag.values,middle,"");
+        }catch(Exception|LinkageError error){return unknown(request,bag,error);}
+    }
+    private Result unknown(Request request,GenericInventoryPort.Frame bag,Throwable error){
+        unknown=true;List<GenericInventoryPort.Value> actual=null;
+        try{actual=items.frame(request.anchor).values;}catch(Exception|LinkageError unavailable){/* 保留原请求和无法重读的未知结果。 */}
+        String message=error.getMessage();
+        return new Result(request,false,bag==null?null:bag.values,actual,message==null?error.getClass().getSimpleName():message);
     }
     private boolean isEmptyStackable(GenericInventoryPort.Frame bag,int slot)throws Exception {
         GenericInventoryPort.Value value=bag.values.get(slot);

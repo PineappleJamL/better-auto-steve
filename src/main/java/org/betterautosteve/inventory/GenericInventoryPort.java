@@ -284,6 +284,42 @@ public final class GenericInventoryPort {
         return new FrameRead(endpoint,remoteStock?256:32);
     }
     long frameReadNanoTime(){return access.nanoTime();}
+    /** 仅用于写前分片观察。片间自然变化可触发同刻完整重读，片内回调改物必须拒绝。 */
+    final class BackpackFence {
+        private final Endpoint endpoint;
+        private final Object inventory;
+        private final Object[] array,guards=new Object[36];
+        private Object[] raw;
+        BackpackFence(Endpoint endpoint)throws ReflectiveOperationException {
+            requireContents();check(endpoint);
+            if(endpoint.playerUuid==null||Thread.currentThread()!=owner){throw failure("主背包观察上下文无效");}
+            this.endpoint=endpoint;
+            inventory=resolveAccess(endpoint);
+            Object contents=access.playerArray(inventory);
+            if(!(contents instanceof Object[])||((Object[])contents).length<36){throw failure("主背包原数组无效");}
+            array=(Object[])contents;
+            freezeCurrent();
+        }
+        private void freezeCurrent()throws ReflectiveOperationException {
+            raw=Arrays.copyOf(array,36);
+            for(int slot=0;slot<36;slot++){guards[slot]=access.freeze(raw[slot]);}
+        }
+        private boolean current()throws ReflectiveOperationException {
+            if(Thread.currentThread()!=owner||!passiveScope(inventory,endpoint)||access.playerArray(inventory)!=array){
+                throw failure("主背包权限、上下文或原数组变化");
+            }
+            if(!access.playerSlotsSame(inventory,array,raw)){return false;}
+            for(Object guard:guards){if(!access.stable(guard)){return false;}}
+            return true;
+        }
+        boolean refresh()throws ReflectiveOperationException {
+            if(current()){return false;}
+            freezeCurrent();return true;
+        }
+        void verify()throws ReflectiveOperationException {
+            if(!current()){throw failure("同刻读取回调改变主背包");}
+        }
+    }
     /** 仅流体联合读取的主背包提高工作单元，普通端点不扩大预算。 */
     FrameRead beginFluidBackpackFrameRead(Endpoint endpoint)throws ReflectiveOperationException {
         requireContents();check(endpoint);if(endpoint.playerUuid==null){throw failure("流体快读仅允许主背包");}
@@ -621,11 +657,24 @@ public final class GenericInventoryPort {
         if(anchor.playerUuid==null||anchor.slot!=0){throw failure("分片读取必须锚定本人完整主背包");}
         return new PlayerRead(anchor,2,4,false);
     }
-    /** 电路单次capture原本只含一遍frame；保留该强度，由电路协调器另核前后capture。 */
-    PlayerRead beginPlayerFrameRead(Endpoint anchor)throws ReflectiveOperationException {
+    /** 电路只操作虚拟槽。核实同刻主背包原数组及布局，物品描述由调用方对隔离副本分片完成。 */
+    int verifyPlayerLayout(Endpoint anchor,Object inventory,Object array,Object[] raw)throws ReflectiveOperationException {
         requireContents();check(anchor);
-        if(anchor.playerUuid==null||anchor.slot!=0){throw failure("分片读取必须锚定本人完整主背包");}
-        return new PlayerRead(anchor,1,32,false);
+        if(Thread.currentThread()!=owner||anchor.playerUuid==null||anchor.slot!=0||raw.length!=36
+                ||resolveAccess(anchor)!=inventory||access.playerArray(inventory)!=array||access.size(inventory)!=36){
+            throw failure("虚拟电路主背包身份或布局变化");
+        }
+        int limit=access.limit(inventory);
+        if(limit<1||limit>64||access.virtualSlot(inventory)!=-1||physicalSlots(inventory,-1,36).length!=36){
+            throw failure("虚拟电路主背包容量或槽位无效");
+        }
+        for(int slot=0;slot<36;slot++){
+            if(access.stack(inventory,slot)!=raw[slot]){throw failure("虚拟电路主背包接口与原数组不一致");}
+        }
+        if(!passiveScope(inventory,anchor)||!access.playerSlotsSame(inventory,array,raw)){
+            throw failure("虚拟电路主背包核对期间权限或物品变化");
+        }
+        return limit;
     }
     /** 任务规划复用一遍完整双读；执行前仍由物品或流体事务重新授权。 */
     public PlayerRead beginBackpackSearch(Endpoint anchor)throws ReflectiveOperationException {

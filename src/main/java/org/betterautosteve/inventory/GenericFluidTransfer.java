@@ -139,16 +139,18 @@ public final class GenericFluidTransfer {
         // 现场资格只在本进程保留；历史纯数据只能核对事实，不能重新绑定另一物理端口。
         private final Object observedTile,observedStorage;
         private final Candidate preparedCandidate;
+        private final Set<String> carriers;
         private Request(String taskId,String snapshotId,String actionId,String episode,long generation,long revision,long sequence,int node,
                 GenericFluidPort.Address address,Direction direction,int slot,String fluidIdentity,int amountMb,List<Integer> reserved,State before,Stack after){
             this(taskId,snapshotId,actionId,episode,generation,revision,sequence,node,address,direction,slot,slot,fluidIdentity,amountMb,reserved,before,after,1);
         }
         private Request(String taskId,String snapshotId,String actionId,String episode,long generation,long revision,long sequence,int node,
                 GenericFluidPort.Address address,Direction direction,int slot,int source,String fluidIdentity,int amountMb,List<Integer> reserved,State before,Stack after,int version){
-            this(taskId,snapshotId,actionId,episode,generation,revision,sequence,node,address,direction,slot,source,fluidIdentity,amountMb,reserved,before,after,version,null);
+            this(taskId,snapshotId,actionId,episode,generation,revision,sequence,node,address,direction,slot,source,fluidIdentity,amountMb,reserved,before,after,version,null,Collections.emptySet());
         }
         private Request(String taskId,String snapshotId,String actionId,String episode,long generation,long revision,long sequence,int node,
-                GenericFluidPort.Address address,Direction direction,int slot,int source,String fluidIdentity,int amountMb,List<Integer> reserved,State before,Stack after,int version,Candidate candidate){
+                GenericFluidPort.Address address,Direction direction,int slot,int source,String fluidIdentity,int amountMb,List<Integer> reserved,State before,Stack after,int version,Candidate candidate,Set<String> carriers){
+            this.carriers=carriers;
             observedTile=candidate==null?null:before.tile;observedStorage=before.storage;preparedCandidate=candidate;
             this.taskId=text(taskId);this.snapshotId=text(snapshotId);this.actionId=text(actionId);this.episode=text(episode);this.fluidIdentity=text(fluidIdentity);
             if(generation<1||revision<0||sequence<0||sequence==Long.MAX_VALUE||node<0||node>=512||address==null||direction==null||slot<0||slot>=36||amountMb<1){throw new IllegalArgumentException("流体联合请求身份或数量无效");}
@@ -190,8 +192,16 @@ public final class GenericFluidTransfer {
                     new State(new Object(),bag,tanks,null),readStack(data.get("carrierAfter")),version);
         }
         public Stack unitBefore(){Stack value=backpackBefore.get(sourceSlot);return new Stack(value.item,1,value.stackLimit,value.slotLimit);}
+        /** 仅供在场请求核对前一轮组合。调用方还须保留前一轮已核实的其它容器身份。 */
+        public boolean compatibleBackpack(List<Stack> earlier){
+            return preparedCandidate!=null&&earlier!=null&&earlier.size()==36
+                    &&GenericFluidTransfer.compatibleBackpack(this,earlier)&&sameCarriers(backpackBefore,earlier,carriers);
+        }
         public List<Stack> expectedBackpack(){
-            List<Stack> bag=new ArrayList<Stack>(backpackBefore);
+            return expectedBackpack(backpackBefore);
+        }
+        private List<Stack> expectedBackpack(List<Stack> operationBefore){
+            List<Stack> bag=new ArrayList<Stack>(operationBefore);
             Stack source=bag.get(sourceSlot);
             if(sourceSlot==carrierSlot&&source.count>1&&carrierAfter.count==0){bag.set(sourceSlot,new Stack(source.item,source.count-1,source.stackLimit,source.slotLimit));}
             else{
@@ -209,25 +219,33 @@ public final class GenericFluidTransfer {
     /** 纯前后事实供Store持久；不是现有物品TransferReceipt，不能据此跳过联合WAL版本扩展。 */
     public static final class Result {
         public final Request request;public final boolean confirmed;public final int actualMb;public final Map<String,Object> evidence;
-        public final List<Stack> backpackAfter;public final List<GenericFluidPort.Tank> tanksAfter;
-        private Result(Request request,boolean confirmed,int actualMb,State after,String reason){
+        public final List<Stack> operationBefore,backpackAfter;public final List<GenericFluidPort.Tank> tanksAfter;
+        private Result(Request request,boolean confirmed,int actualMb,State after,String reason,List<Stack> operationBefore){
             this.request=request;this.confirmed=confirmed;this.actualMb=actualMb;backpackAfter=after==null?null:after.backpack;tanksAfter=after==null?null:after.tanks;
+            this.operationBefore=Collections.unmodifiableList(new ArrayList<Stack>(operationBefore));
             Map<String,Object> data=new LinkedHashMap<String,Object>();
             data.put("kind","fluid-carrier-joint-result");data.put("schemaVersion",1);data.put("request",request.toData());data.put("status",confirmed?"CONFIRMED":"UNKNOWN");
+            if(!sameBag(request.backpackBefore,operationBefore)){data.put("schemaVersion",2);data.put("operationBefore",bagData(operationBefore));}
             data.put("actualMb",actualMb);data.put("reason",reason);data.put("backpackAfter",after==null?null:bagData(after.backpack));data.put("tanksAfter",after==null?null:tankData(after.tanks));
             evidence=Collections.unmodifiableMap(data);
         }
         public static Result fromData(Map<String,Object> data){
-            fields(data,"kind","schemaVersion","request","status","actualMb","reason","backpackAfter","tanksAfter");
-            if(integer(data,"schemaVersion")!=1||!"fluid-carrier-joint-result".equals(data.get("kind"))){throw new IllegalArgumentException("未知流体联合结果版本");}
+            int version=integer(data,"schemaVersion");
+            if(version==2){fields(data,"kind","schemaVersion","request","status","actualMb","reason","backpackAfter","tanksAfter","operationBefore");}
+            else{fields(data,"kind","schemaVersion","request","status","actualMb","reason","backpackAfter","tanksAfter");}
+            if((version!=1&&version!=2)||!"fluid-carrier-joint-result".equals(data.get("kind"))){throw new IllegalArgumentException("未知流体联合结果版本");}
             Request request=Request.fromData(map(data.get("request")));String status=string(data,"status"),reason=stringAllowEmpty(data,"reason");int actual=integer(data,"actualMb");
+            List<Stack> operationBefore=version==1?request.backpackBefore:readBag(data.get("operationBefore"));
+            if(version==2&&(sameBag(request.backpackBefore,operationBefore)||!compatibleBackpack(request,operationBefore))){
+                throw new IllegalArgumentException("流体操作基线与已授权载体、返还槽或预留不符");
+            }
             if(!"CONFIRMED".equals(status)&&!"UNKNOWN".equals(status)||actual< -1||reason.length()>512
                     ||(data.get("backpackAfter")==null)!=(data.get("tanksAfter")==null)){throw new IllegalArgumentException("流体联合结果状态或证据无效");}
             State after=data.get("backpackAfter")==null?null:new State(new Object(),readBag(data.get("backpackAfter")),readTanks(data.get("tanksAfter")),null);
             boolean confirmed="CONFIRMED".equals(status);
-            if(confirmed&&(actual!=request.amountMb||after==null||!reason.isEmpty()||!completed(request,after))
+            if(confirmed&&(actual!=request.amountMb||after==null||!reason.isEmpty()||!completed(request,after,operationBefore))
                     ||!confirmed&&reason.isEmpty()){throw new IllegalArgumentException("流体确认缺少完整联合守恒或未知原因");}
-            return new Result(request,confirmed,actual,after,reason);
+            return new Result(request,confirmed,actual,after,reason,operationBefore);
         }
     }
     /** 规划仅建立可观察before及正规注册容器结果；不simulate、不填排、不建立WAL。 */
@@ -240,11 +258,11 @@ public final class GenericFluidTransfer {
         if(before.backpack.get(carrierSlot).count<1||counts.get(carrierSlot)!=0){throw new IllegalArgumentException("容器为空或属于private");}
         if(available(before,direction,fluidIdentity)<amountMb){throw new IllegalArgumentException("完整可观察端口数量或容量不足，不尝试填排");}
         Candidate candidate=access.candidate(before,address,direction,carrierSlot,fluidIdentity,amountMb);
-        requireCandidate(candidate,fluidIdentity,amountMb);State fresh=access.capture(address);
+        requireCandidate(candidate,fluidIdentity,amountMb);Set<String> carriers=access.carriers(before,null);State fresh=access.capture(address);
         if(!same(before,fresh,direction)||!access.stable(before)||!access.candidateStable(candidate)){throw new IllegalStateException("流体容器规划期间联合资源变化");}
         int resultSlot=resultSlot(before.backpack,counts,carrierSlot,candidate.after,direction);
         int version=before.backpack.get(resultSlot).count>0&&resultSlot!=carrierSlot?3:2;
-        return new Request(taskId,snapshotId,actionId,episode,generation,revision,sequence,node,address,direction,resultSlot,carrierSlot,fluidIdentity,amountMb,counts,before,candidate.after,version,candidate);
+        return new Request(taskId,snapshotId,actionId,episode,generation,revision,sequence,node,address,direction,resultSlot,carrierSlot,fluidIdentity,amountMb,counts,before,candidate.after,version,candidate,carriers);
     }
     /** 只读准备持有同一请求身份；准备未完成时绝不建立WAL或真实填排。 */
     public Request pollPrepare(String taskId,String snapshotId,String actionId,String episode,long generation,long revision,long sequence,int node,
@@ -268,16 +286,19 @@ public final class GenericFluidTransfer {
                 }
                 Candidate candidate=access.candidate(first,address,direction,carrierSlot,fluidIdentity,amountMb);
                 requireCandidate(candidate,fluidIdentity,amountMb);
+                current.carriers=access.carriers(first,null);
                 State gate=access.capture(address);
                 if(!same(first,gate,direction)||!access.stable(first)||!access.candidateStable(candidate)){throw new IllegalStateException("初始流体候选派生期间联合资源变化");}
                 current.before=first;current.candidate=candidate;return null;
             }
             State fresh=access.pollCapture(address);if(fresh==null){return null;}
             State previous=current.before;
-            if(!previous.samePort(fresh)||!sameBag(previous.backpack,fresh.backpack)
-                    ||!GenericFluidPort.sameLayout(previous.tanks,fresh.tanks)||!access.stable(previous)){
-                throw new IllegalStateException("流体分片规划期间端口、背包或容量布局变化");
+            if(!previous.samePort(fresh)||!access.sameBagLayout(previous,fresh)
+                    ||!GenericFluidPort.sameLayout(previous.tanks,fresh.tanks)||!access.stable(fresh)){
+                throw new IllegalStateException("流体分片规划期间端口或容量布局变化");
             }
+            if(!compatibleBackpack(previous.backpack,fresh.backpack,reserved,carrierSlot,-1,current.candidate.after)
+                    ||!sameCarriers(previous.backpack,fresh.backpack,current.carriers)||!unchangedCarriers(previous.backpack,fresh)){throw new CandidateChangedException();}
             privateCounts(reserved,fresh.backpack);
             if(available(fresh,direction,fluidIdentity)<amountMb){
                 // 空罐/满罐也会使原生方向检查返回false；此处只取消零动作候选，不授予执行许可。
@@ -306,12 +327,12 @@ public final class GenericFluidTransfer {
             List<Integer> counts=privateCounts(reserved,before.backpack);
             int resultSlot=resultSlot(before.backpack,counts,carrierSlot,candidate.after,direction);
             int version=before.backpack.get(resultSlot).count>0&&resultSlot!=carrierSlot?3:2;
-            Request result=new Request(taskId,snapshotId,actionId,episode,generation,revision,sequence,node,address,direction,resultSlot,carrierSlot,fluidIdentity,amountMb,counts,before,candidate.after,version,candidate);
+            Request result=new Request(taskId,snapshotId,actionId,episode,generation,revision,sequence,node,address,direction,resultSlot,carrierSlot,fluidIdentity,amountMb,counts,before,candidate.after,version,candidate,current.carriers);
             preparation=null;return result;
         }catch(Exception|LinkageError error){preparation=null;access.discardRead();throw error;}
     }
     private static final class Preparation {
-        final List<Object> key;State before;Candidate candidate;
+        final List<Object> key;State before;Candidate candidate;Set<String> carriers;
         Preparation(List<Object> key){this.key=key;}
     }
     /** 仅表示原请求尚未进行任何真实填排；调用方须先持久记作未执行，再观察新候选。 */
@@ -331,15 +352,20 @@ public final class GenericFluidTransfer {
         if(preparation!=null){throw new IllegalStateException("流体分片准备尚未结束");}
         if(request.observedTile==null||request.preparedCandidate==null){throw new IllegalStateException("历史流体请求没有本进程现场执行资格");}
         if(unknown||used.contains(request.actionId)||used.size()>=4096){throw new IllegalStateException("流体动作已使用、结果未知或会话动作预算耗尽，不重发");}
-        // 调用方必须等待自己的pending Future成功；回调在任何容器派生/真实填排之前验证完整请求。
-        pending.requireDurablePending(request.toData());
         int actual=-1;State latest=null;boolean started=false,checkingGuard=false;
+        List<Stack> operationBefore=request.backpackBefore;
         String operation="写前核验";
         try {
             State before=access.capture(request.address);latest=before;
-            if(before.tile!=request.observedTile||before.storage!=request.observedStorage||!sameBag(request.backpackBefore,before.backpack)||!GenericFluidPort.sameLayout(request.tanksBefore,before.tanks)){
+            // 调用方必须等待自己的pending Future成功；回调在任何容器派生/真实填排之前验证完整请求。
+            // 先冻结本刻实物，不能把本次回调造成的变化混入等待落盘期间的自然更新。
+            checkingGuard=true;pending.requireDurablePending(request.toData());checkingGuard=false;
+            if(before.tile!=request.observedTile||before.storage!=request.observedStorage||!GenericFluidPort.sameLayout(request.tanksBefore,before.tanks)
+                    ||!access.stable(before)){
                 throw new IllegalStateException("持久pending与原物理端口、完整背包或罐体容量布局不符");
             }
+            if(!request.compatibleBackpack(before.backpack)||!unchangedCarriers(request.backpackBefore,before)){throw new CandidateChangedException();}
+            operationBefore=before.backpack;
             boolean obsolete=!sameTanks(request.tanksBefore,before.tanks,request.direction);
             // 原液已耗尽或换种时不能重新sample；只用先前隔离候选核当前许可，随后零动作取消。
             Candidate candidate=obsolete?request.preparedCandidate:access.candidate(before,request.address,request.direction,request.sourceSlot,request.fluidIdentity,request.amountMb);
@@ -354,7 +380,12 @@ public final class GenericFluidTransfer {
             if(!same(before,gate,request.direction)||!access.stable(before)){throw new IllegalStateException("最后pending回调后联合资源或容器副本变化");}
             // WAL等待中的自然变化仅使尚未动手的候选过时；实际填排后仍一律未知不重发。
             if(!sameTanks(request.tanksBefore,gate.tanks,request.direction)){throw new CandidateChangedException();}
-            if(guard!=null){checkingGuard=true;guard.verify();checkingGuard=false;}
+            if(guard!=null){
+                checkingGuard=true;guard.verify();checkingGuard=false;
+                if(!same(gate,access.capture(request.address),request.direction)||!access.stable(gate)||!access.candidateStable(candidate)){
+                    throw new IllegalStateException("投料复核回调改变联合资源或容器");
+                }
+            }
             used.add(request.actionId);unknown=true;started=true;
             operation=request.direction==Direction.CARRIER_TO_TANK?"原生注液":"原生抽液";
             if(request.direction==Direction.CARRIER_TO_TANK){actual=access.fill(gate,request.address,candidate);}
@@ -365,7 +396,7 @@ public final class GenericFluidTransfer {
             }
             operation="填排后读回";
             latest=access.capture(request.address);
-            if(!latest.samePort(before)||actual!=request.amountMb||!sameBag(request.backpackBefore,latest.backpack)
+            if(!latest.samePort(before)||actual!=request.amountMb||!sameBag(operationBefore,latest.backpack)
                     ||!requestTankDelta(request,latest.tanks)
                     ||!access.candidateStable(candidate)){
                 throw new IllegalStateException("正规填排实际数量、完整罐体或载体不守恒");
@@ -378,11 +409,11 @@ public final class GenericFluidTransfer {
             latest=carrierGate;
             operation="返还载体及读回";
             access.replaceCarrier(latest,request,candidate);latest=access.capture(request.address);
-            if(!latest.samePort(before)||!completed(request,latest)||!access.candidateStable(candidate)){throw new IllegalStateException("容器变形后完整联合资源不守恒");}
+            if(!latest.samePort(before)||!completed(request,latest,operationBefore)||!access.candidateStable(candidate)){throw new IllegalStateException("容器变形后完整联合资源不守恒");}
             operation="库存通知及读回";
             access.dirty(latest);latest=access.capture(request.address);
-            if(!latest.samePort(before)||!completed(request,latest)||!access.candidateStable(candidate)){throw new IllegalStateException("通知后完整联合资源不守恒");}
-            unknown=false;return new Result(request,true,actual,latest,"");
+            if(!latest.samePort(before)||!completed(request,latest,operationBefore)||!access.candidateStable(candidate)){throw new IllegalStateException("通知后完整联合资源不守恒");}
+            unknown=false;return new Result(request,true,actual,latest,"",operationBefore);
         }catch(Exception|LinkageError error){
             if(checkingGuard){throw error;}
             if(!started&&error instanceof CandidateChangedException){throw (CandidateChangedException)error;}
@@ -391,7 +422,7 @@ public final class GenericFluidTransfer {
             Throwable cause=error;
             while(cause instanceof java.lang.reflect.InvocationTargetException&&cause.getCause()!=null){cause=cause.getCause();}
             String reason=operation+" · "+cause.getClass().getSimpleName()+(cause.getMessage()==null?"":"："+cause.getMessage());
-            return new Result(request,false,actual,latest,reason.substring(0,Math.min(reason.length(),512)));
+            return new Result(request,false,actual,latest,reason.substring(0,Math.min(reason.length(),512)),operationBefore);
         }
     }
     private static long available(State state,Direction direction,String identity){
@@ -407,9 +438,35 @@ public final class GenericFluidTransfer {
         }
         return amount;
     }
-    private static boolean completed(Request request,State state){
+    private static boolean compatibleBackpack(Request request,List<Stack> actual){
+        return compatibleBackpack(request.backpackBefore,actual,request.privateReserved,request.sourceSlot,request.carrierSlot,request.carrierAfter);
+    }
+    private boolean unchangedCarriers(List<Stack> before,State current)throws Exception {
+        if(sameBag(before,current.backpack)){return true;}
+        Set<String> changed=access.carriers(current,before);
+        if(!access.stable(current)){throw new IllegalStateException("复核变化的容器期间背包或端口变化");}
+        return changed.isEmpty();
+    }
+    private static boolean sameCarriers(List<Stack> before,List<Stack> current,Set<String> carriers){
+        for(int i=0;i<36;i++){
+            if(!sameStack(before.get(i),current.get(i))&&carriers.contains(before.get(i).item)){return false;}
+        }
+        return true;
+    }
+    // 只刷新与本次载体无关、仍占原位且不受预留保护的物品。同种载体和空位变化必须先重新规划。
+    private static boolean compatibleBackpack(List<Stack> before,List<Stack> actual,List<Integer> reserved,int source,int target,Stack after){
+        String carrier=before.get(source).item;
+        for(int slot=0;slot<36;slot++){
+            Stack prior=before.get(slot),current=actual.get(slot);
+            if(sameStack(prior,current)){continue;}
+            if(slot==source||slot==target||reserved.get(slot)!=0||prior.slotLimit!=current.slotLimit||prior.count==0||current.count==0
+                    ||carrier.equals(prior.item)||carrier.equals(current.item)||prior.item.equals(after.item)||current.item.equals(after.item)){return false;}
+        }
+        return true;
+    }
+    private static boolean completed(Request request,State state,List<Stack> operationBefore){
         if(!requestTankDelta(request,state.tanks)){return false;}
-        if(!sameBag(request.expectedBackpack(),state.backpack)){return false;}
+        if(!sameBag(request.expectedBackpack(operationBefore),state.backpack)){return false;}
         return true;
     }
     private static boolean same(State a,State b,Direction direction){
@@ -508,7 +565,7 @@ public final class GenericFluidTransfer {
         if(request.sourceSlot!=request.carrierSlot){
             writer.write(request.sourceSlot,true);
             if(!access.candidateStable(candidate)){throw new IllegalStateException("拆栈后容器副本变化，不继续写返还槽");}
-            State intermediate=access.capture(request.address);List<Stack> expected=new ArrayList<Stack>(request.expectedBackpack());
+            State intermediate=access.capture(request.address);List<Stack> expected=new ArrayList<Stack>(request.expectedBackpack(state.backpack));
             expected.set(request.carrierSlot,request.backpackBefore.get(request.carrierSlot));
             if(!intermediate.samePort(state)||!sameBag(expected,intermediate.backpack)||!sameTanks(state.tanks,intermediate.tanks,request.direction)||!access.stable(intermediate)){
                 throw new IllegalStateException("拆栈后联合资源变化，不覆盖返还槽");
@@ -547,6 +604,8 @@ public final class GenericFluidTransfer {
         default void discardRead(){ }
         Candidate candidate(State before,GenericFluidPort.Address address,Direction direction,int slot,String fluidIdentity,int amountMb)throws Exception;
         boolean stable(State state)throws Exception;
+        default boolean sameBagLayout(State before,State current)throws Exception{return stable(before);}
+        default Set<String> carriers(State state,List<Stack> previous)throws Exception{return Collections.emptySet();}
         boolean candidateStable(Candidate candidate)throws Exception;
         default boolean sameCandidateScope(Candidate first,Candidate second){return true;}
         boolean permitted(State state,GenericFluidPort.Address address,Direction direction,Candidate candidate)throws Exception;
@@ -920,26 +979,49 @@ public final class GenericFluidTransfer {
             final GenericFluidPort.Address address;final Endpoint endpoint;final Object inventory;final Object[] contents;
             GenericInventoryPort.FrameRead bagRead;GenericInventoryPort.Frame bag,fresh;
             GenericFluidPort.FrameRead tankRead;GenericFluidPort.Frame first,last;int phase;
+            final GenericInventoryPort.BackpackFence fence;
+            boolean refreshBag;
             final Object player;final GenericInventoryPort items;final GenericFluidPort fluids;
             JointRead(Object player,String worldKey,GenericInventoryPort items,GenericFluidPort fluids,GenericFluidPort.Address address)throws Exception {
                 this.player=player;this.items=items;this.fluids=fluids;
                 this.address=address;endpoint=Endpoint.player(worldKey,address.dimension,String.valueOf(field(player,"entityUniqueID","field_96093_i")),NearbyInventoryAdapter.BACKPACK,1,0);
                 inventory=field(player,"inventory","field_71071_by");contents=mainInventory(inventory);bagRead=items.beginFluidBackpackFrameRead(endpoint);
+                fence=items.new BackpackFence(endpoint);
             }
             void discard(){if(bagRead!=null){bagRead.discard();}}
             State poll()throws Exception {
+                refreshBag|=fence.refresh();
+                State result=pollFrames();
+                fence.verify();
+                return result;
+            }
+            private State pollFrames()throws Exception {
                 long deadline=items.frameReadNanoTime()+2000000L;
                 // 仅推进固定五阶段，共用合作截止；原生回调及完整安全终检不可抢占，结束后不再启动下一阶段。
                 for(int stages=0;stages<5&&items.frameReadNanoTime()<deadline;stages++){
                 switch(phase){
-                    case 0:if(bagRead.pollUntil(deadline)==null){return null;}bag=bagRead.completedFrame();tankRead=fluids.beginFrameRead(address);phase++;break;
+                    case 0:
+                        if(!refreshBag){if(bagRead.pollUntil(deadline)==null){return null;}bag=bagRead.completedFrame();}
+                        tankRead=fluids.beginFrameRead(address);phase++;break;
                     case 1:first=tankRead.pollUntil(deadline);if(first==null){return null;}bagRead=items.beginFluidBackpackFrameRead(endpoint);phase++;break;
                     case 2:
-                        if(bagRead.pollUntil(deadline)==null){return null;}fresh=bagRead.completedFrame();
-                        if(!sameCarrierFrame(bag,fresh,true)){throw new IllegalStateException("读取罐体期间完整背包变化");}
+                        if(!refreshBag){
+                            if(bagRead.pollUntil(deadline)==null){return null;}fresh=bagRead.completedFrame();
+                            if(!sameCarrierFrame(bag,fresh,true)){throw new IllegalStateException("读取罐体期间完整背包变化");}
+                        }
                         tankRead=fluids.beginFrameRead(address);phase++;break;
                     case 3:last=tankRead.pollUntil(deadline);if(last==null){return null;}phase++;break;
                     case 4:
+                        if(refreshBag){
+                            // 不续用跨刻过时的主槽。保留两轮罐体观察，再于同刻完整核对背包和物理端口。
+                            State current=captureJoint(player,endpoint.worldKey,items,fluids,address);
+                            if(!first.samePort(last)||current.tile!=last.tile||current.storage!=last.storage
+                                    ||!GenericFluidPort.sameLayout(first.observation.tanks,last.observation.tanks)
+                                    ||!GenericFluidPort.sameLayout(current.tanks,last.observation.tanks)){
+                                throw new IllegalStateException("流体重查期间物理端口或容量变化");
+                            }
+                            return current;
+                        }
                         GenericFluidPort.Frame finalFrame=fluids.frame(address);
                         if(inventory!=bag.inventory||!first.samePort(last)||!GenericFluidPort.sameLayout(first.observation.tanks,last.observation.tanks)
                                 ||!finalFrame.samePort(last)||!GenericFluidPort.sameLayout(finalFrame.observation.tanks,last.observation.tanks)
@@ -1106,6 +1188,23 @@ public final class GenericFluidTransfer {
         }
         private GenericInventoryPort.Frame bag(State state){return (GenericInventoryPort.Frame)((Object[])state.nativeState)[0];}
         @Override public boolean stable(State state)throws Exception {return stableJoint(player,items,fluids,state);}
+        @Override public boolean sameBagLayout(State before,State current){
+            GenericInventoryPort.Frame first=bag(before),last=bag(current);
+            return first.inventory==last.inventory&&first.limit==last.limit&&java.util.Arrays.equals(first.accessible,last.accessible)
+                    &&((Object[])before.nativeState)[2]==((Object[])current.nativeState)[2];
+        }
+        @Override public Set<String> carriers(State state,List<Stack> previous)throws Exception {
+            GenericInventoryPort.Frame frame=bag(state);
+            Set<String> checked=new HashSet<>(),found=new HashSet<>();
+            for(int slot=0;slot<36;slot++){
+                Stack current=state.backpack.get(slot);
+                if(current.count==0||previous!=null&&sameStack(previous.get(slot),current)||!checked.add(current.item)){continue;}
+                Object single=items.copy(frame.raw[slot],1,frame.values.get(slot)),guard=items.freeze(single);
+                if(containerApi.contained(single)!=null||containerApi.empty(single)){found.add(current.item);}
+                if(!items.stable(guard)){throw new IllegalStateException("复核载体能力期间容器副本变化");}
+            }
+            return found;
+        }
         @Override public Candidate candidate(State state,GenericFluidPort.Address address,Direction direction,int slot,String identity,int amount)throws Exception {
             Object cleanup=direction.inputCleanup()?fluids.inputCleanupTarget(state.tile,address,state.tanks,
                     direction==Direction.SEPARATE_INPUT_TANK_TO_CARRIER):null;

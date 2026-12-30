@@ -50,6 +50,7 @@ public final class SerialCatalystSwapTest {
         check(PLATE,5,5,true);
         swapAndReturn(false);
         swapAndReturn(true);
+        for(int failures:new int[]{1,3,10}){changedReturnBag(failures);}
         sharedReturn();
         sharedSwap(false);
         sharedSwap(true);
@@ -93,6 +94,28 @@ public final class SerialCatalystSwapTest {
             throw new AssertionError("等待读档时换入的无关物品不得移动 "+changed.run.status());
         }
         System.out.println("SerialCatalystSwapTest passed");
+    }
+
+    private static void changedReturnBag(int failures)throws Exception{
+        Fixture f=new Fixture(PLATE,1,-1,false,true);
+        advance(f,true);
+        if(f.actions!=2||f.carried(PRODUCT)!=2||f.ledger.read().pending!=null){throw new AssertionError("收货后才模拟归还选槽变化");}
+        f.bagFailures=failures;
+        advance(f,false);
+        Map<String,Object> status=f.run.status();
+        if(f.access.fluidWrites!=1||f.carried(PRODUCT)!=2||f.carried("other")!=1||f.ledger.read().pending!=null){
+            throw new AssertionError("归还重查不得重投、重收或覆盖新物品 "+status);
+        }
+        if(failures<=3){
+            if(!"COMPLETED".equals(status.get("phase"))||f.actions!=3||f.inspect(SLOT).count!=0
+                    ||f.carried(INGOT)!=1||!f.ledger.read().debts.isEmpty()||f.bagFailures!=0){
+                throw new AssertionError("归还前观察失效应按新槽只取一次 "+status);
+            }
+        }else if(!"BLOCKED".equals(status.get("phase"))||!"COLLECTED".equals(status.get("batchFeedState"))
+                ||!"CONFIRMED".equals(status.get("feedState"))||!String.valueOf(status.get("reason")).contains("尚未取回模具")
+                ||f.actions!=2||f.inspect(SLOT).count!=1||f.ledger.read().debts.size()!=1||f.bagFailures!=6){
+            throw new AssertionError("持续无法复核须保留已收货状态和归还义务 "+status);
+        }
     }
 
     private static void pauseOnReturn(boolean fromTask,boolean storage)throws Exception{
@@ -330,7 +353,7 @@ public final class SerialCatalystSwapTest {
         boolean mismatch;
         final StationBindings storage;
         final boolean interrupted;
-        int actions,lookups;
+        int actions,lookups,bagFailures;
         Endpoint returnSlot=SLOT;
         CompletableFuture<Map<String,Endpoint>> delay;
         boolean closing;
@@ -383,6 +406,11 @@ public final class SerialCatalystSwapTest {
             CatalystRunFile checkpoint=new CatalystRunFile(ledger,Runnable::run);
             boundary=(SerialRouteWorldPort.Access)Proxy.newProxyInstance(
                     getClass().getClassLoader(),new Class<?>[]{SerialRouteWorldPort.Access.class},(proxy,method,args)->{
+                        if(bagFailures>0&&("pollBackpack".equals(method.getName())||"freshBackpack".equals(method.getName()))){
+                            bagFailures--;
+                            access.bag.set(35,new Stack("other",1,64,64));
+                            throw new org.betterautosteve.inventory.GenericInventoryPort.BackpackChangedException(35,"other");
+                        }
                         if(method.getName().equals("remoteCatalystSlot")){remoteFaces.add(((Endpoint)args[0]).side);}
                         if(mismatch&&method.getName().equals("pollCatalystCleanupRead")&&((Endpoint)args[0]).side==2){
                             return new org.betterautosteve.task.TaskRuntime.Slot((Endpoint)args[0],"other",1,64,64);

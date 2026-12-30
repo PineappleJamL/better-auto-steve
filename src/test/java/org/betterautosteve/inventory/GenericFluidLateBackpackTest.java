@@ -16,6 +16,14 @@ public final class GenericFluidLateBackpackTest {
         while(sliced==null&&polls++<1000){sliced=reading.poll();}
         check(sliced!=null&&polls>10&&incremental.clock>50000000L,"生产联合读取累计超过50ms仍分片完整完成");
         check(incremental.stable(sliced)&&"filled".equals(sliced.backpack.get(2).item),"分片完成后保留原生完整背包守卫");
+        Fixture ticking=new Fixture();ticking.cost=1000000L;
+        GenericFluidTransfer.JointRead changing=new GenericFluidTransfer.JointRead(ticking.player,"world",ticking.items,ticking.fluids,ticking.address);
+        GenericFluidTransfer.State latest=null;
+        for(int tick=0;tick<1000&&latest==null;tick++){
+            ticking.player.inventory.mainInventory[7]=new Raw("updating-"+tick,1);latest=changing.poll();
+        }
+        check(latest!=null&&ticking.stable(latest)&&latest.backpack.get(7).item.equals(((Raw)ticking.player.inventory.mainInventory[7]).item),
+                "跨刻更新的无关玩家物品以同一刻完整联合观察为准");
         Fixture flowing=new Fixture();
         GenericFluidTransfer.JointRead dynamic=new GenericFluidTransfer.JointRead(flowing.player,"world",flowing.items,flowing.fluids,flowing.address);
         GenericFluidTransfer.State current=null;

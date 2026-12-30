@@ -14,6 +14,7 @@ import java.util.UUID;
 public final class GtVirtualCircuit {
     public static final String ADAPTER="gt-virtual-circuit";
     public static final int MIN_SETTING=0,MAX_SETTING=24;
+    private static final int MAX_READ_RETRIES=2;
     interface Access {
         State capture(Endpoint endpoint)throws Exception;
         default State pollCapture(Endpoint endpoint)throws Exception {return capture(endpoint);}
@@ -51,11 +52,14 @@ public final class GtVirtualCircuit {
                 "endpoint",endpoint.toData(),"before",observed.toData(),"setting",setting);}
     }
     public static final class Result {
-        public final boolean confirmed;
+        public final boolean confirmed,notWritten;
         public final Map<String,Object> evidence;
         private Result(Request request,boolean confirmed,State after,String reason){this(request,confirmed,request.observed,after,reason);}
         private Result(Request request,boolean confirmed,State operationBefore,State after,String reason){
-            this.confirmed=confirmed;evidence=data("request",request.toData(),"confirmed",confirmed,
+            this(request,confirmed,operationBefore,after,reason,false);
+        }
+        private Result(Request request,boolean confirmed,State operationBefore,State after,String reason,boolean notWritten){
+            this.confirmed=confirmed;this.notWritten=notWritten;evidence=data("request",request.toData(),"confirmed",confirmed,"notWritten",notWritten,
                     "before",request.observed.toData(),"operationBefore",operationBefore==null?null:operationBefore.toData(),
                     "after",after==null?null:after.toData(),"reason",reason);
         }
@@ -102,14 +106,20 @@ public final class GtVirtualCircuit {
                 verifyPreparation(active.first,next,active.first.setting);
                 prepared=new Request(endpoint,setting,next);attempted=false;preparation=null;return prepared;
             }
-        }catch(Exception|LinkageError error){preparation=null;access.discardCapture();throw error;}
+        }catch(Exception|LinkageError error){
+            access.discardCapture();
+            if(error instanceof GenericInventoryPort.BackpackChangedException&&active.retries++<MAX_READ_RETRIES){
+                active.first=null;return null;
+            }
+            preparation=null;throw error;
+        }
     }
     private static final class Preparation {
-        final Endpoint endpoint;final int setting;State first;
+        final Endpoint endpoint;final int setting;State first;int retries;
         Preparation(Endpoint endpoint,int setting){this.endpoint=endpoint;this.setting=setting;}
     }
     private static final class Execution {
-        final Request request;int phase;State before,after;NativeAccess.DescriptionRead description;
+        final Request request;int phase,retries;State before,after;NativeAccess.DescriptionRead description;
         Execution(Request request){this.request=request;}
     }
     private void validate(Endpoint endpoint,int setting){
@@ -128,7 +138,7 @@ public final class GtVirtualCircuit {
             if(result==null){unknown=true;execution=null;access.discardCapture();throw new IllegalStateException("虚拟电路同步提交超过有限步骤");}
             return result;
         }
-        attempted=true;State after=null;
+        attempted=true;State after=null;boolean entered=false;
         try{
             pending.requireDurablePending(request.toData());requireActive();
             verify(request.observed,access.capture(request.endpoint),request.before);
@@ -137,15 +147,15 @@ public final class GtVirtualCircuit {
             // 读取期间玩家可能停止任务；原生setter前最后再次核对本轮写前许可。
             pending.requireDurablePending(request.toData());requireActive();
             if(!access.current(request.observed)){throw new IllegalStateException("虚拟电路最后许可核对后资源发生变化");}
-            if(request.changesSetting()){access.set(request.observed,request.setting);}
+            if(request.changesSetting()){entered=true;access.set(request.observed,request.setting);}
             after=access.capture(request.endpoint);verify(request.observed,after,request.setting);
             if(request.changesSetting()){access.changed(after);}
             after=access.capture(request.endpoint);verify(request.observed,after,request.setting);
             return new Result(request,true,after,"");
         }catch(Exception|LinkageError error){
-            unknown=true;
+            unknown=entered;
             try{after=access.capture(request.endpoint);}catch(Exception|LinkageError unavailable){/* 不能读取时仍保留写前事实。 */}
-            String reason=error.getMessage();return new Result(request,false,after,reason==null?error.getClass().getSimpleName():reason);
+            String reason=error.getMessage();return new Result(request,false,request.observed,after,reason==null?error.getClass().getSimpleName():reason,!entered);
         }
     }
     /** 写前许可每片重核；setter阶段一旦推进，后续等待绝不再次执行。 */
@@ -178,24 +188,28 @@ public final class GtVirtualCircuit {
                 execution=null;return new Result(request,true,next,"");
             }
         }catch(Exception|LinkageError error){
-            unknown=true;execution=null;access.discardCapture();
-            String reason=error.getMessage();return new Result(request,false,active.after,reason==null?error.getClass().getSimpleName():reason);
+            unknown=active.phase>=3&&request.changesSetting();execution=null;access.discardCapture();
+            String reason=error.getMessage();return new Result(request,false,request.observed,active.after,reason==null?error.getClass().getSimpleName():reason,!unknown);
         }
     }
     private Result pollNativeExecute(Execution active,GenericFluidTransfer.PendingScope pending,NativeAccess nativeAccess)throws Exception {
-        Request request=active.request;
+        Request request=active.request;boolean checking=false;
         try{
+            NativeAccess.Backpack live=nativeAccess.new Backpack();
             pending.requireDurablePending(request.toData());requireActive();
+            if(!live.unchanged()){throw new IllegalStateException("虚拟电路许可回调改变背包");}
             if(active.phase<2){
-                State next=nativeAccess.pollCapture(request.endpoint);if(next==null){return null;}
+                checking=true;State next=nativeAccess.pollCapture(request.endpoint);
+                if(next==null){return null;}
                 verifyPreparation(request.observed,next,request.before);active.phase++;return null;
             }
             if(active.phase==2){
                 // 实际提交另拍同tick完整快照，WAL中原观察不因机器正常加工而改写。
-                active.before=nativeAccess.snapshotCurrent(request.observed);
+                checking=true;active.before=nativeAccess.snapshotCurrent(request.observed);checking=false;
                 pending.requireDurablePending(request.toData());requireActive();
+                checking=true;
                 if(!nativeAccess.current(active.before)){throw new IllegalStateException("虚拟电路最后许可核对后资源发生变化");}
-                active.phase=3;
+                requireActive();checking=false;active.phase=3;
                 if(request.changesSetting()){nativeAccess.set(active.before,request.setting);}
                 active.after=nativeAccess.readBack(active.before,request.setting);
                 if(request.changesSetting()){nativeAccess.changed(active.after);}
@@ -208,9 +222,14 @@ public final class GtVirtualCircuit {
             active.after=new State(active.after.tile,active.after.meta,active.after.setting,described.invariant,active.after.nativeState);
             execution=null;return new Result(request,true,active.before,active.after,"");
         }catch(Exception|LinkageError error){
-            unknown=true;execution=null;nativeAccess.discardCapture();
+            nativeAccess.discardCapture();
+            // 只重做未写入的读取，许可拒绝、同片篡改和 setter 以后的任何失败都不能重试。
+            if(checking&&active.phase<3&&error instanceof GenericInventoryPort.BackpackChangedException&&active.retries++<MAX_READ_RETRIES){
+                active.before=null;active.phase=0;return null;
+            }
+            unknown=active.phase>=3&&request.changesSetting();execution=null;
             // 副本尚未描述完整时不把旧请求的资源冒充即时动作前后证据。
-            String reason=error.getMessage();return new Result(request,false,null,null,reason==null?error.getClass().getSimpleName():reason);
+            String reason=error.getMessage();return new Result(request,false,null,null,reason==null?error.getClass().getSimpleName():reason,!unknown);
         }
     }
     private void verifyPreparation(State before,State actual,int setting)throws Exception {
@@ -236,6 +255,8 @@ public final class GtVirtualCircuit {
         final String worldKey;
         final GenericInventoryPort items;
         final Class<?> playerType,stackType,metaType,supportType,ghostType,circuitType;
+        private final Method copyMethod,equalMethod;
+        private final Field stackTag;
         final Thread owner=Thread.currentThread();
         private CaptureRead reading;
         private InteractionReach.Pose pose;
@@ -253,6 +274,16 @@ public final class GtVirtualCircuit {
             uuid=field(player,"entityUniqueID","field_96093_i");capabilities=field(player,"capabilities","field_71075_bZ");
             defaults=field(player,"inventoryContainer","field_71069_bz");this.items=items;this.playerType=playerType;this.stackType=stackType;
             this.metaType=metaType;this.supportType=supportType;this.ghostType=ghostType;this.circuitType=circuitType;
+            copyMethod=stackMethod("copy","func_77946_l");
+            equalMethod=stackMethod("areItemStacksEqual","func_77989_b",stackType,stackType);
+            Field tag;
+            try{tag=stackType.getField("stackTagCompound");}
+            catch(NoSuchFieldException absent){tag=stackType.getField("field_77990_d");}
+            stackTag=tag;
+        }
+        private Method stackMethod(String mcp,String srg,Class<?>... parameters)throws NoSuchMethodException {
+            try{return stackType.getMethod(mcp,parameters);}
+            catch(NoSuchMethodException absent){return stackType.getMethod(srg,parameters);}
         }
         private void verifyGhost(Object ghost,int config)throws Exception {
             if(ghost==null){
@@ -269,7 +300,7 @@ public final class GtVirtualCircuit {
         }
         @Override public State capture(Endpoint endpoint)throws Exception {
             if(Thread.currentThread()!=owner){throw new IllegalStateException("GT电路读取线程不符");}
-            items.begin();Object tile=resolve(endpoint),meta=call(tile,"getMetaTileEntity");
+            items.begin();Backpack bag=new Backpack();Object tile=resolve(endpoint),meta=call(tile,"getMetaTileEntity");
             if(!metaType.isInstance(meta)||!supportType.isInstance(meta)||!Boolean.TRUE.equals(call(meta,"allowSelectCircuit"))
                     ||call(meta,"getBaseMetaTileEntity")!=tile){throw new IllegalStateException("该功能方块未开放GT虚拟编程电路");}
             Object handler=call(meta,"getInventoryHandler");int slots=integer(call(handler,"getSlots")),ghost=integer(call(meta,"getCircuitSlot"));
@@ -297,18 +328,43 @@ public final class GtVirtualCircuit {
                 items.checkBudget();
             }
             Endpoint anchor=Endpoint.player(worldKey,endpoint.dimension,uuid.toString(),NearbyInventoryAdapter.BACKPACK,1,0);
-            GenericInventoryPort.Frame bag=items.frame(anchor);Object[] bagArray=mainInventory();
+            GenericInventoryPort.Frame frame=items.frame(anchor);bag.limit=frame.limit;
             List<Map<String,Object>> backpack=new ArrayList<>();
-            for(GenericInventoryPort.Value value:bag.values){backpack.add(data("item",value.item,"count",value.count,"stackLimit",value.stackLimit,"slotLimit",value.slotLimit));}
+            for(GenericInventoryPort.Value value:frame.values){backpack.add(description(value));}
             Map<String,Object> identity=identity(tile,meta,handler,endpoint,ghost,slots);
             if(resolve(endpoint)!=tile||call(tile,"getMetaTileEntity")!=meta||call(meta,"getInventoryHandler")!=handler
                     ||!identity.equals(identity(tile,meta,handler,endpoint,ghost,slots))){throw new IllegalStateException("GT电路读取后目标能力或权限变化");}
             State result=new State(tile,meta,setting,data("target",identity,"machineInventory",Collections.unmodifiableList(real),
-                    "backpack",Collections.unmodifiableList(backpack)),new NativeState(endpoint,handler,ghostHandler,ghost,array,raw,guards,bag,bagArray));
+                    "backpack",Collections.unmodifiableList(backpack)),new NativeState(endpoint,handler,ghostHandler,ghost,array,raw,guards,bag));
             if(!stable(result)||!items.stable(guards[ghost])){throw new IllegalStateException("GT电路观察回调改变原库存或玩家");}
             return result;
         }
-        @Override public void discardCapture(){if(reading!=null&&reading.bagRead!=null){reading.bagRead.discard();}reading=null;}
+        private static Map<String,Object> description(GenericInventoryPort.Value value){
+            return data("item",value.item,"count",value.count,"stackLimit",value.stackLimit,"slotLimit",value.slotLimit);
+        }
+        // 原引用和冻结守卫只约束当前服务端调用。跨片描述只访问本次从 36 个主槽复制的独立栈。
+        private final class Backpack {
+            final Object[] array=mainInventory(),raw=java.util.Arrays.copyOf(array,36),guards=new Object[36];
+            Object[] copies;int limit;
+            Backpack()throws Exception {
+                for(int i=0;i<36;i++){guards[i]=items.freeze(raw[i]);}
+            }
+            int layout(Endpoint endpoint)throws Exception {
+                Endpoint anchor=Endpoint.player(worldKey,endpoint.dimension,uuid.toString(),NearbyInventoryAdapter.BACKPACK,1,0);
+                return items.verifyPlayerLayout(anchor,inventory,array,raw);
+            }
+            void snapshot(Endpoint endpoint)throws Exception {
+                limit=layout(endpoint);copies=new Object[36];
+                for(int i=0;i<36;i++){copies[i]=copyStack(raw[i],guards[i]);}
+                if(!unchanged()){throw new IllegalStateException("电路背包快照回调改变原物品");}
+            }
+            boolean unchanged()throws Exception {
+                if(mainInventory()!=array){return false;}
+                for(int i=0;i<36;i++){if(array[i]!=raw[i]||!items.stable(guards[i])){return false;}}
+                return true;
+            }
+        }
+        @Override public void discardCapture(){reading=null;}
         @Override public State pollCapture(Endpoint endpoint)throws Exception {
             if(Thread.currentThread()!=owner){throw new IllegalStateException("GT电路读取线程不符");}
             if(reading==null){reading=new CaptureRead(endpoint);}
@@ -320,10 +376,10 @@ public final class GtVirtualCircuit {
         }
         private final class CaptureRead {
             final Endpoint endpoint;
-            Object tile,meta,handler,ghostHandler;Object[] array,raw,guards,copies,bagArray;
+            Object tile,meta,handler,ghostHandler;Object[] array,raw,guards,copies;
             int phase,slots,ghost,setting,slot,limit,polls;int[] slotLimits;
             final ResolutionRead resolution;
-            GenericInventoryPort.PlayerRead bagRead;GenericInventoryPort.Frame bag;
+            Backpack bag;
             Map<String,Object> targetIdentity;
             final List<Map<String,Object>> real=new ArrayList<>(),backpack=new ArrayList<>();
             Object[] pollRaw,pollGuards;
@@ -331,7 +387,7 @@ public final class GtVirtualCircuit {
             State poll()throws Exception {
                 // 达到本片工作量或时间即让出；总步数覆盖4096槽，慢回调完成后不因累计耗时拒绝。
                 if(++polls>4*4096+512){throw new IllegalStateException("GT电路分帧观察超过有限步骤");}
-                items.begin();long started=System.nanoTime();int work=0;
+                items.begin();long started=System.nanoTime();int work=0;Backpack live=new Backpack();
                 if(phase>=9){guardPoll();}else{pollRaw=null;pollGuards=null;}
                 try{
                 while(work<32){
@@ -365,7 +421,7 @@ public final class GtVirtualCircuit {
                             for(int index=0;index<slots;index++){
                                 raw[index]=call(handler,new Class<?>[]{int.class},new Object[]{index},"getStackInSlot");
                                 if(raw[index]!=array[index]){throw new IllegalStateException("GT库存处理器与原生库存不一致");}
-                                guards[index]=items.freeze(raw[index]);copies[index]=copyStack(raw[index]);
+                                guards[index]=items.freeze(raw[index]);copies[index]=copyStack(raw[index],guards[index]);
                                 if(index!=ghost){slotLimits[index]=integer(call(handler,new Class<?>[]{int.class},new Object[]{index},"getSlotLimit"));
                                     if(slotLimits[index]<1){throw new IllegalStateException("GT实体槽容量无效");}}
                             }
@@ -389,14 +445,11 @@ public final class GtVirtualCircuit {
                             real.add(data("item",value.item,"count",value.count,"stackLimit",value.stackLimit,"slotLimit",value.slotLimit));phase++;break;
                         case 12:phase=++slot==slots?13:9;break;
                         case 13:
-                            guardPoll();
-                            Endpoint anchor=Endpoint.player(worldKey,endpoint.dimension,uuid.toString(),NearbyInventoryAdapter.BACKPACK,1,0);
-                            bagRead=items.beginPlayerFrameRead(anchor);phase++;break;
+                            bag=live;bag.snapshot(endpoint);phase++;break;
                         case 14:
-                            if(bagRead.poll()==null){return null;}
-                            bag=bagRead.completedFrame();bagArray=mainInventory();phase++;break;
+                            backpack.add(description(items.describe(bag.copies[backpack.size()],bag.limit)));
+                            if(backpack.size()==36){phase++;}break;
                         case 15:
-                            for(GenericInventoryPort.Value entry:bag.values){backpack.add(data("item",entry.item,"count",entry.count,"stackLimit",entry.stackLimit,"slotLimit",entry.slotLimit));}
                             phase++;break;
                         case 16:
                             if(resolve(endpoint)!=tile||call(tile,"getMetaTileEntity")!=meta||call(meta,"getInventoryHandler")!=handler
@@ -404,7 +457,7 @@ public final class GtVirtualCircuit {
                             phase++;break;
                         case 17:
                             State result=new State(tile,meta,setting,data("target",targetIdentity,"machineInventory",Collections.unmodifiableList(real),
-                                    "backpack",Collections.unmodifiableList(backpack)),new NativeState(endpoint,handler,ghostHandler,ghost,array,raw,guards,bag,bagArray));
+                                    "backpack",Collections.unmodifiableList(backpack)),new NativeState(endpoint,handler,ghostHandler,ghost,array,raw,guards,bag));
                             // stable故意忽略ghost供写后对照；发布观察必须同时证明ghost原引用与完整内容。
                             if(!scopeCurrent(result)){throw new IllegalStateException("GT电路观察回调改变原配置或玩家");}
                             return result;
@@ -414,6 +467,7 @@ public final class GtVirtualCircuit {
                 }
                 return null;
                 }finally{
+                    if(!live.unchanged()){throw new IllegalStateException("GT电路分片读取回调改变背包");}
                     if(pollRaw!=null){for(int index=0;index<pollRaw.length;index++){
                         if(pollRaw[index]!=array[index]||!items.stable(pollGuards[index])){throw new IllegalStateException("GT电路分片读取回调改变原库存");}
                     }}
@@ -428,21 +482,20 @@ public final class GtVirtualCircuit {
         @Override public boolean stable(State state)throws Exception {return stable(state,true);}
         private boolean stable(State state,boolean machineContents)throws Exception {
             NativeState nativeState=(NativeState)state.nativeState;
+            Backpack live=machineContents?nativeState.bag:new Backpack();
             if(resolve(nativeState.endpoint)!=state.tile||call(state.tile,"getMetaTileEntity")!=state.meta
                     ||!Boolean.TRUE.equals(call(state.meta,"allowSelectCircuit"))||call(state.meta,"getInventoryHandler")!=nativeState.handler
                     ||integer(call(state.meta,"getCircuitSlot"))!=nativeState.ghost
                     ||!state.invariant.get("target").equals(identity(state.tile,state.meta,nativeState.handler,nativeState.endpoint,nativeState.ghost,nativeState.raw.length))
-                    ||call(state.meta,"getRealInventory")!=nativeState.array||mainInventory()!=nativeState.bagArray
-                    ||field(player,"inventory","field_71071_by")!=nativeState.bag.inventory){return false;}
+                    ||call(state.meta,"getRealInventory")!=nativeState.array||live.array!=nativeState.bag.array
+                    ||live.layout(nativeState.endpoint)!=nativeState.bag.limit){return false;}
             for(int slot=0;slot<nativeState.raw.length;slot++){
                 if(machineContents&&slot!=nativeState.ghost&&(nativeState.array[slot]!=nativeState.raw[slot]||!items.stable(nativeState.guards[slot]))){return false;}
             }
-            for(Object guard:nativeState.bag.guards){if(!items.stable(guard)){return false;}}
-            if(!items.stableFrames(nativeState.bag,-1,nativeState.bag,-1)){return false;}
-            if(mainInventory()!=nativeState.bagArray||call(state.meta,"getRealInventory")!=nativeState.array){return false;}
+            if(call(state.meta,"getRealInventory")!=nativeState.array){return false;}
             playerScope(nativeState.endpoint);
             // 最后一个机器回调之后只核原生guard与数组，防止同引用内容被回调改写。
-            for(int slot=0;slot<36;slot++){if(nativeState.bagArray[slot]!=nativeState.bag.raw[slot]||!items.stable(nativeState.bag.guards[slot])){return false;}}
+            if(!live.unchanged()){return false;}
             for(int slot=0;slot<nativeState.raw.length;slot++){if(machineContents&&slot!=nativeState.ghost&&(nativeState.array[slot]!=nativeState.raw[slot]||!items.stable(nativeState.guards[slot]))){return false;}}
             return true;
         }
@@ -461,15 +514,20 @@ public final class GtVirtualCircuit {
         private boolean sameScope(State before,State actual)throws Exception {
             NativeState first=(NativeState)before.nativeState,next=(NativeState)actual.nativeState;
             return before.invariant.get("target").equals(actual.invariant.get("target"))
-                    &&before.invariant.get("backpack").equals(actual.invariant.get("backpack"))
-                    &&first.handler==next.handler&&first.array==next.array&&first.bagArray==next.bagArray
+                    &&first.handler==next.handler&&first.array==next.array&&first.bag.array==next.bag.array&&first.bag.limit==next.bag.limit
                     &&scopeCurrent(before)&&scopeCurrent(actual);
         }
-        private Object copyStack(Object raw)throws Exception {
+        private Object copyStack(Object raw,Object guard)throws Exception {
             if(raw==null){return null;}
-            Object guard=items.freeze(raw),copy=call(raw,"copy","func_77946_l");
-            if(copy==null||copy==raw||!stackType.isInstance(copy)||!items.stable(guard)){
+            if(raw.getClass()!=stackType){throw new IllegalStateException("GT库存快照不是原生栈");}
+            Object copy=copyMethod.invoke(raw),tag=stackTag.get(raw);
+            if(copy==null||copy==raw||copy.getClass()!=stackType||tag!=null&&tag==stackTag.get(copy)){
                 throw new IllegalStateException("GT实体库存快照不是隔离原生副本");
+            }
+            // 先核副本标签树，再用原生等值比较物品、数量、元数据和 NBT。零数量 ghost 仍需完整复制。
+            Object copied=items.freeze(copy);
+            if(!Boolean.TRUE.equals(equalMethod.invoke(null,raw,copy))||!items.stable(guard)||!items.stable(copied)){
+                throw new IllegalStateException("GT库存快照副本与原栈内容不符");
             }
             return copy;
         }
@@ -484,18 +542,21 @@ public final class GtVirtualCircuit {
             if(contents instanceof Object[]){knownMeta=meta;knownArray=(Object[])contents;}return contents;
         }
         private State snapshotCurrent(State observed)throws Exception {
+            Backpack bag=new Backpack();
             if(!scopeCurrent(observed)){throw new IllegalStateException("虚拟电路写前目标、背包或配置变化");}
             NativeState source=(NativeState)observed.nativeState;int size=source.raw.length;
             Object[] raw=new Object[size],guards=new Object[size],copies=new Object[size];int[] limits=new int[size];
             for(int slot=0;slot<size;slot++){
                 raw[slot]=call(source.handler,new Class<?>[]{int.class},new Object[]{slot},"getStackInSlot");
                 if(raw[slot]!=source.array[slot]){throw new IllegalStateException("GT库存处理器与原生库存不一致");}
-                guards[slot]=items.freeze(raw[slot]);copies[slot]=copyStack(raw[slot]);
+                guards[slot]=items.freeze(raw[slot]);copies[slot]=copyStack(raw[slot],guards[slot]);
                 if(slot!=source.ghost){limits[slot]=integer(call(source.handler,new Class<?>[]{int.class},new Object[]{slot},"getSlotLimit"));
                     if(limits[slot]<1){throw new IllegalStateException("GT实体槽容量无效");}}
             }
+            bag.snapshot(source.endpoint);
+            if(bag.array!=source.bag.array||bag.limit!=source.bag.limit){throw new IllegalStateException("虚拟电路写前背包布局变化");}
             NativeState snapshot=new NativeState(source.endpoint,source.handler,source.ghostHandler,source.ghost,
-                    source.array,raw,guards,source.bag,source.bagArray);snapshot.copies=copies;snapshot.limits=limits;
+                    source.array,raw,guards,bag);snapshot.copies=copies;snapshot.limits=limits;
             State result=new State(observed.tile,observed.meta,observed.setting,observed.invariant,snapshot);
             if(raw[source.ghost]!=source.raw[source.ghost]||!items.stable(source.guards[source.ghost])||!current(result)){
                 throw new IllegalStateException("虚拟电路即时写前快照变化");
@@ -512,19 +573,18 @@ public final class GtVirtualCircuit {
             verifyGhost(ghost,setting);
             Object[] raw=source.raw.clone(),guards=source.guards.clone();raw[source.ghost]=ghost;guards[source.ghost]=items.freeze(ghost);
             NativeState snapshot=new NativeState(source.endpoint,source.handler,source.ghostHandler,source.ghost,
-                    source.array,raw,guards,source.bag,source.bagArray);
+                    source.array,raw,guards,source.bag);
             State result=new State(before.tile,before.meta,expected,before.invariant,snapshot);
             if(!stable(before)||!current(result)){throw new IllegalStateException("虚拟电路setter或通知改变完整实体库存、背包或权限");}
             return result;
         }
         private final class DescriptionRead {
-            final State state,committed;final NativeState snapshot;final List<Map<String,Object>> values=new ArrayList<>();int slot;
+            final State state,committed;final NativeState snapshot;final List<Map<String,Object>> values=new ArrayList<>(),backpack=new ArrayList<>();int slot;
             DescriptionRead(State state,State committed){this.state=state;this.committed=committed;snapshot=(NativeState)state.nativeState;}
             State poll()throws Exception {
                 int work=0;long started=System.nanoTime();items.begin();
-                Object[] live=snapshot.array.clone(),liveGuards=new Object[live.length],bag=mainInventory().clone(),bagGuards=new Object[bag.length];
+                Object[] live=snapshot.array.clone(),liveGuards=new Object[live.length];Backpack bag=new Backpack();
                 for(int index=0;index<live.length;index++){liveGuards[index]=items.freeze(live[index]);}
-                for(int index=0;index<bag.length;index++){bagGuards[index]=items.freeze(bag[index]);}
                 try{
                 if(!scopeCurrent(committed)){throw new IllegalStateException("电路证据描述前上下文或配置变化");}
                 while(slot<snapshot.copies.length&&work++<32){
@@ -536,16 +596,18 @@ public final class GtVirtualCircuit {
                     slot++;if(System.nanoTime()-started>=2000000L){return null;}
                 }
                 if(slot<snapshot.copies.length){return null;}
+                while(backpack.size()<36&&work++<32){
+                    backpack.add(description(items.describe(snapshot.bag.copies[backpack.size()],snapshot.bag.limit)));
+                    if(System.nanoTime()-started>=2000000L){return null;}
+                }
+                if(backpack.size()<36){return null;}
                 return new State(state.tile,state.meta,state.setting,data("target",state.invariant.get("target"),
-                        "machineInventory",Collections.unmodifiableList(values),"backpack",state.invariant.get("backpack")),snapshot);
+                        "machineInventory",Collections.unmodifiableList(values),"backpack",Collections.unmodifiableList(backpack)),snapshot);
                 }finally{
                     // 跨片重拍允许正常加工；同片物品描述回调仍不得修改原机、背包或权限。
-                    boolean valid=scopeCurrent(committed);Object[] currentBag=mainInventory();
+                    boolean valid=scopeCurrent(committed)&&bag.unchanged();
                     for(int index=0;index<live.length;index++){
                         if(live[index]!=snapshot.array[index]||!items.stable(liveGuards[index])){valid=false;}
-                    }
-                    for(int index=0;index<bag.length;index++){
-                        if(bag[index]!=currentBag[index]||!items.stable(bagGuards[index])){valid=false;}
                     }
                     playerScope(snapshot.endpoint);
                     if(!valid){throw new IllegalStateException("电路证据描述回调改变原库存、背包或配置");}
@@ -636,12 +698,12 @@ public final class GtVirtualCircuit {
     }
     private static final class NativeState {
         final Endpoint endpoint;final Object handler,ghostHandler;final int ghost;
-        final Object[] array,raw,guards,bagArray;final GenericInventoryPort.Frame bag;
+        final Object[] array,raw,guards;final NativeAccess.Backpack bag;
         Object[] copies;
         int[] limits;
-        NativeState(Endpoint endpoint,Object handler,Object ghostHandler,int ghost,Object[] array,Object[] raw,Object[] guards,GenericInventoryPort.Frame bag,Object[] bagArray){
+        NativeState(Endpoint endpoint,Object handler,Object ghostHandler,int ghost,Object[] array,Object[] raw,Object[] guards,NativeAccess.Backpack bag){
             this.endpoint=endpoint;this.handler=handler;this.ghostHandler=ghostHandler;this.ghost=ghost;
-            this.array=array;this.raw=raw;this.guards=guards;this.bag=bag;this.bagArray=bagArray;
+            this.array=array;this.raw=raw;this.guards=guards;this.bag=bag;
         }
     }
     private static int integer(Object value){if(!(value instanceof Integer)){throw new IllegalStateException("原生整数类型无效");}return (Integer)value;}

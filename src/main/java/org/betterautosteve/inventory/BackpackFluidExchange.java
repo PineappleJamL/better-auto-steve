@@ -45,10 +45,11 @@ public final class BackpackFluidExchange {
     public static final class Result {
         public final boolean confirmed;
         public final Map<String,Object> evidence;
-        private Result(Request request,boolean confirmed,List<Stack> actual,String reason){
-            this.confirmed=confirmed;
+        public final List<Stack> operationBefore,backpackAfter;
+        private Result(Request request,boolean confirmed,List<Stack> before,List<Stack> actual,String reason){
+            this.confirmed=confirmed;operationBefore=before;backpackAfter=actual;
             evidence=record("request",request.toData(),"confirmed",confirmed,"before",data(request.before),
-                    "after",actual==null?null:data(actual),"reason",reason);
+                    "operationBefore",before==null?null:data(before),"after",actual==null?null:data(actual),"reason",reason);
         }
     }
     private static final class Plan {
@@ -168,12 +169,24 @@ public final class BackpackFluidExchange {
             throw new IllegalArgumentException("换装需要本人完整背包、保留量和精确缺口");
         }
         items.begin();Frame bag=items.frame(anchor);
-        if(!same(bag.values,expected)){throw new IllegalStateException("换装前完整背包已变化");}
+        List<Stack> actual=stacks(bag.values);
         for(int i=0;i<36;i++){
             Integer count=reserved.get(i);
             if(count==null||count<0||count>64){throw new IllegalArgumentException("换装保留数量无效");}
+            Stack old=expected.get(i),current=actual.get(i);
+            if(current.sameValue(old)){continue;}
+            // 新出现的接收件可能尚未分配保留量，不能按旧计划直接使用。
+            if(i==slot||count>0||old.slotLimit!=current.slotLimit||current.count>0&&carrier(bag,i)){
+                throw new GenericInventoryPort.BackpackChangedException(i,old.item);
+            }
         }
         return bag;
+    }
+
+    private boolean carrier(Frame bag,int slot)throws Exception {
+        Object unit=items.copy(bag.raw[slot],1,bag.values.get(slot)),guard=items.freeze(unit);
+        boolean carrier=api.contained(unit)!=null||api.empty(unit);
+        stable(guard);return carrier;
     }
 
     private Plan scan(Frame bag,List<Integer> reserved,String identity,int source,int tail,int onlyTarget)throws Exception {
@@ -290,13 +303,30 @@ public final class BackpackFluidExchange {
         requireActive();
         if(request==null||request!=prepared||pending==null){throw new IllegalStateException("换装请求无效、已使用或不属于当前轮次");}
         prepared=null;items.begin();
+        Frame bag;Object[] array;List<Stack> before=null;
         try{
+            bag=items.frame(request.anchor);array=context.contents(bag.inventory);before=stacks(bag.values);
             pending.requireDurablePending(request.toData());requireActive();
-            Frame bag=items.frame(request.anchor);Object[] array=context.contents(bag.inventory);
-            if(!same(bag.values,request.before)){throw new IllegalStateException("换装前完整背包已变化");}
+            verify(bag,array,bag.values,bag.raw);
+        }catch(Exception|LinkageError failure){return unknown(request,before,failure);}
+        // 已落盘的源件、接收件、返还物位置与保留量不能替换。其他槽只沿用当刻实物。
+        List<Stack> expected=new ArrayList<>(before);
+        int[] affected={request.sourceSlot,request.targetSlot,request.shellSlot,request.filledSlot};
+        for(int slot:affected){expected.set(slot,request.after.get(slot));}
+        for(int slot=0;slot<36;slot++){
+            Stack old=request.before.get(slot),current=before.get(slot);
+            if(old.sameValue(current)){continue;}
+            boolean earlierEmpty=old.count>0&&current.count==0
+                    &&(slot<request.shellSlot&&request.before.get(request.shellSlot).count==0
+                    ||slot<request.filledSlot&&request.before.get(request.filledSlot).count==0);
+            if(request.reserved.get(slot)>0||old.slotLimit!=current.slotLimit||earlierEmpty||related(request,affected,slot,current)){
+                throw new GenericInventoryPort.BackpackChangedException(slot,old.item);
+            }
+        }
+        try{
             Plan plan=scan(bag,request.reserved,request.identity,request.sourceSlot,request.tailMb,request.targetSlot);
             if(plan==null||plan.amount!=request.amountMb||plan.initial!=request.targetInitialMb||plan.shell!=request.shellSlot
-                    ||plan.filled!=request.filledSlot||!same(plan.values,request.after)){
+                    ||plan.filled!=request.filledSlot||!same(plan.values,expected)){
                 throw new IllegalStateException("换装前重新试排的空壳、余液或落位变化");
             }
             List<Value> middle=new ArrayList<>(bag.values);Object[] raw=bag.raw.clone();
@@ -310,12 +340,23 @@ public final class BackpackFluidExchange {
             }
             items.dirty(at(bag,plan.source),at(bag,plan.target));
             verify(bag,array,plan.values,plan.raw);requireActive();
-            return new Result(request,true,request.after,"");
-        }catch(Exception|LinkageError failure){
-            unknown=true;List<Stack> actual=null;
-            try{actual=stacks(items.frame(request.anchor).values);}catch(Exception|LinkageError unavailable){/* 无法重读仍保留未知。 */}
-            return new Result(request,false,actual,failure.getMessage()==null?failure.getClass().getSimpleName():failure.getMessage());
+            return new Result(request,true,before,stacks(plan.values),"");
+        }catch(Exception|LinkageError failure){return unknown(request,before,failure);}
+    }
+    private static boolean related(Request request,int[] affected,int slot,Stack current){
+        Stack previous=request.before.get(slot);
+        for(int bound:affected){
+            if(slot==bound){return true;}
+            String input=request.before.get(bound).item,output=request.after.get(bound).item;
+            if(input!=null&&(input.equals(previous.item)||input.equals(current.item))
+                    ||output!=null&&(output.equals(previous.item)||output.equals(current.item))){return true;}
         }
+        return false;
+    }
+    private Result unknown(Request request,List<Stack> before,Throwable failure){
+        unknown=true;List<Stack> actual=null;
+        try{actual=stacks(items.frame(request.anchor).values);}catch(Exception|LinkageError unavailable){/* 无法重读仍保留未知。 */}
+        return new Result(request,false,before,actual,failure.getMessage()==null?failure.getClass().getSimpleName():failure.getMessage());
     }
     private void verify(Frame original,Object[] array,List<Value> expected,Object[] raw)throws Exception {
         Frame fresh=items.frame(original.endpoint);

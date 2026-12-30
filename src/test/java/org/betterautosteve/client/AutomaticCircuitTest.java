@@ -169,6 +169,33 @@ public final class AutomaticCircuitTest {
         AutomaticCircuitTest linked=new AutomaticCircuitTest(KEY,1,false,true);
         linked.port.inheritSupplyStock(parent.port);
         linked.complete(1);
+        AutomaticCircuitTest deniedClear=new AutomaticCircuitTest(KEY,1,false,true);
+        deniedClear.port.inheritSupplyStock(parent.port);
+        for(int i=0;i<100&&!deniedClear.port.hasPending();i++){deniedClear.advance(1);}
+        deniedClear.check(deniedClear.port.hasPending(),"本批自动清零写前记录已就绪");
+        deniedClear.fixture.reject=true;deniedClear.advance(100);
+        Map<String,Object> state=deniedClear.run.status();
+        deniedClear.check("BLOCKED".equals(state.get("phase"))&&"CONFIRMED".equals(state.get("feedState"))
+                &&"NONE".equals(state.get("batchFeedState"))&&deniedClear.fixture.setCalls==0&&deniedClear.access.actions.isEmpty()
+                &&String.valueOf(state.get("reason")).contains("旧编程电路未清空：编程电路写入前复核失败，未写入")
+                &&!SerialRuntimeJournal.needsReview(deniedClear.access.file,"world"),"同轮其他分支已投，本补料批未投且确认未清电路");
+        AutomaticCircuitTest second=new AutomaticCircuitTest(KEY,2,false);
+        for(int i=0;i<200&&!(second.port.hasPending()&&second.current==22);i++){second.advance(1);}
+        second.fixture.reject=true;second.advance(120);
+        second.check("BLOCKED".equals(second.run.status().get("phase"))&&second.fixture.setCalls==1
+                &&"(22,66,26)".equals(second.run.status().get("failureTarget")),"第二仓复核失败应定位实际清理站点");
+        AutomaticCircuitTest delayed=new AutomaticCircuitTest(KEY,0,false,true);
+        delayed.port.inheritSupplyStock(parent.port);
+        delayed.access.delayConfirmation=true;delayed.advance(100);
+        Map<String,String> awaiting=delayed.port.failureDetails();
+        delayed.check("UNKNOWN".equals(awaiting.get("batchFeedState"))&&"UNKNOWN".equals(awaiting.get("feedState"))
+                &&"true".equals(awaiting.get("feedConfirmed"))&&"NONE".equals(parent.port.failureDetails().get("batchFeedState")),
+                "本批回执在途与其他分支的已投事实独立保留");
+        delayed.access.delayedConfirmation.complete(null);
+        for(int tick=0;tick<10&&!"CONFIRMED".equals(delayed.port.failureDetails().get("batchFeedState"));tick++){delayed.advance(1);}
+        delayed.check("CONFIRMED".equals(delayed.port.failureDetails().get("batchFeedState")),"投料回执确认后再标已投");
+        delayed.complete(0);
+        delayed.check("NONE".equals(delayed.port.failureDetails().get("batchFeedState")),"已完成批次不遗留本批已投标记");
         for(boolean shared:new boolean[]{true,false}){
             AutomaticCircuitTest side=new AutomaticCircuitTest(KEY,1,false,true);
             if(shared){side.owner=parent.owner;}
@@ -191,6 +218,6 @@ public final class AutomaticCircuitTest {
         repeat.left.add(bus(21));repeat.advance(250);
         repeat.check(!repeat.run.running()&&repeat.fixture.setCalls==1&&repeat.access.actions.isEmpty(),
                 "已清仓再出现电路时停止，不能反复清空");
-        System.out.println("AutomaticCircuitTest passed: 19 scenarios");
+        System.out.println("AutomaticCircuitTest passed: 22 scenarios");
     }
 }

@@ -113,6 +113,7 @@ public final class SerialRouteWorldPortTest {
         preferPartialCarrier();
         fluidOutputProbeBudget();
         automaticItemSides();
+        automaticSidesWithUnrelatedChanges();
         goalReadBudgetRecovery();
         refreshBackpackBeforeJournal();
         refreshBackpackCapacity();
@@ -677,13 +678,22 @@ public final class SerialRouteWorldPortTest {
         access.bag.set(0,new Stack("raw",1,64,1));
         for(int slot=1;slot<36;slot++){access.bag.set(slot,new Stack("private-"+slot,64,64,64));}
         SerialRouteWorldPort port=new SerialRouteWorldPort(access,()->access.sequence,route,plan,"episode",saved);
-        port.useStorage(new ChainStorage(Collections.singletonList(saved)));
+        port.useStorage(new ChainStorage(Collections.singletonList(saved),true));
         port.manageSpace(new BackpackLedger());
         SerialRouteRun run=new SerialRouteRun(route,port);
         for(int tick=0;tick<100&&run.running()&&!access.actions.contains("FEED");tick++){access.sequence++;run.tick();}
         check(access.actions.contains("FEED"),"先完成输入，随后出现意外产物");
         access.values.put(output.physicalSlotId(),new Stack(unexpected,3,64,64));
-        for(int tick=0;tick<400&&run.running()&&access.read(output).count>0;tick++){access.sequence++;run.tick();}
+        access.checkBackpackCurrent=true;access.sliceFullBag=true;
+        for(int tick=0;tick<400&&run.running()&&access.read(output).count>0;tick++){
+            if(access.carrierSlice==1){
+                // 此节点此前曾有一笔明确未执行的候选，仍须同时丢弃背包及其流体分片。
+                java.lang.reflect.Field changes=SerialRouteWorldPort.class.getDeclaredField("preWriteChanges");
+                changes.setAccessible(true);changes.setInt(port,1);
+            }
+            access.bag.set(35,new Stack("private-timer-"+tick,64,64,64));
+            access.sequence++;run.tick();
+        }
         long stored=0;
         for(int slot=1;slot<=2;slot++){
             Stack value=access.values.get(store.inventorySlot(3,slot,store.side).physicalSlotId());
@@ -1458,6 +1468,18 @@ public final class SerialRouteWorldPortTest {
     }
 
     private static void fluidCatalystBatch()throws Exception {
+        FluidCatalystFixture changing=new FluidCatalystFixture(false);
+        changing.access.changingSearch=true;
+        changing.advanceUntilFilled();
+        check(changing.access.freshReads>0&&changing.preparations==1,"有模具检查点时仍应同刻重读真实背包且只装一次模具");
+        FluidCatalystFixture sliced=new FluidCatalystFixture(false);
+        sliced.access.checkBackpackCurrent=true;
+        sliced.access.knownCarrierContents.put("filled",new GenericFluidTransfer.Contents("12:molten.glass:null",288,true));
+        for(int tick=0;tick<200&&sliced.run.running()&&sliced.access.fluidWrites==0;tick++){
+            sliced.access.bag.set(35,stack("timer-"+tick,1));
+            sliced.tick();
+        }
+        check(sliced.access.fluidWrites==1&&sliced.preparations==1,"持续无关变化不能重置分帧容量检查 "+sliced.run.status());
         FluidCatalystFixture creditMissing=new FluidCatalystFixture(false);
         creditMissing.access.fluidAmount=288;
         for(int i=0;i<200&&creditMissing.run.running()&&creditMissing.preparations==0;i++){creditMissing.tick();}
@@ -1707,6 +1729,16 @@ public final class SerialRouteWorldPortTest {
                     "COMPLETED".equals(active.status().get("phase"))&&station.actions.equals(Arrays.asList("RETURN_GRID","CRAFT","CRAFT")),
                     "清格不计加工次数，未明退回不重发 "+active.status()+station.actions);
         }
+        for(int changes:new int[]{1,100}){
+            FakeAccess grid=new FakeAccess();grid.gridOccupied=true;grid.gridChanges=changes;
+            grid.bag.set(0,stack(material,4));
+            SerialRouteWorldPort world=new SerialRouteWorldPort(grid,()->grid.sequence,route,plan,"episode",saved,null,Collections.singletonList(choice));
+            SerialRouteRun retry=new SerialRouteRun(route,world);
+            for(int tick=0;tick<160&&retry.running();tick++){grid.sequence++;retry.tick();}
+            check(changes==1?"COMPLETED".equals(retry.status().get("phase"))&&grid.actions.equals(Arrays.asList("RETURN_GRID","CRAFT","CRAFT")):
+                    "BLOCKED".equals(retry.status().get("phase"))&&grid.actions.isEmpty()&&grid.gridChanges==96
+                    &&!SerialRuntimeJournal.needsReview(grid.file,"world"),"合成站退料写前变化有界复核，未执行不能当作退回 "+retry.status());
+        }
         FakeAccess changed=new FakeAccess();
         changed.bag.set(0,stack(material,4));
         changed.changeBagBeforeCraft=true;
@@ -1758,7 +1790,7 @@ public final class SerialRouteWorldPortTest {
         Endpoint table=Endpoint.block("world",0,5,4,0,"minecraft-workbench",1,0,-1);
         SerialRoute.Node craft=SerialRoute.Node.craft("craft",0,1,table);
         SerialRoute route=new SerialRoute("world",PLAYER,0,Collections.singletonList(craft));
-        for(String scenario:Arrays.asList("match","all-mismatch","native-error","unknown")){
+        for(String scenario:Arrays.asList("match","ticking","all-mismatch","native-error","unknown")){
             FakeAccess access=new FakeAccess();
             access.bag.set(0,stack(first,1));
             access.bag.set(1,stack(second,1));
@@ -1770,7 +1802,11 @@ public final class SerialRouteWorldPortTest {
             SerialRouteWorldPort port=new SerialRouteWorldPort(access,()->access.sequence,route,plan,
                     "episode",null,null,Collections.singletonList(choice));
             SerialRouteRun run=new SerialRouteRun(route,port);
-            for(int tick=0;tick<100;tick++){access.sequence++;run.tick();}
+            access.checkBackpackCurrent="ticking".equals(scenario);
+            for(int tick=0;tick<100;tick++){
+                if(access.checkBackpackCurrent){access.bag.set(35,stack("timer-"+tick,1));}
+                access.sequence++;run.tick();
+            }
             if("native-error".equals(scenario)){
                 check(access.variantPreviews.equals(Collections.singletonList(rejected))
                                 &&"BLOCKED".equals(run.status().get("phase"))
@@ -1794,7 +1830,7 @@ public final class SerialRouteWorldPortTest {
             boolean unknown="unknown".equals(scenario);
             check((unknown?"BLOCKED":"COMPLETED").equals(run.status().get("phase"))
                             &&unknown==SerialRuntimeJournal.needsReview(access.file,"world"),
-                    "实做后结果未知时保留原请求，禁止再次试摆或派发");
+                    "实做后结果未知时保留原请求，禁止再次试摆或派发 "+scenario+" "+run.status());
         }
         StationBindings saved=StationBindings.empty(plan,"world","episode",PLAYER,0)
                 .putStorageContainer(IN,1,Collections.singletonList(0)).putStorageContainer(OUT,1,Collections.singletonList(0));
@@ -2675,6 +2711,12 @@ public final class SerialRouteWorldPortTest {
         }
     }
     private static void refreshBackpackGoal()throws Exception {
+        Fixture ticking=new Fixture(false);
+        ticking.access.changingSearch=true;ticking.access.bag.set(6,stack("product",2));
+        ticking.tick(20);
+        check("COMPLETED".equals(ticking.run.status().get("phase"))&&ticking.access.freshReads==1
+                &&ticking.access.durable==null,"普通路线无法跨刻观察时须同刻重核成品，不得一直等待");
+
         Fixture fixture=new Fixture(false);
         FakeAccess access=fixture.access;
         access.checkBackpackCurrent=true;
@@ -2684,13 +2726,14 @@ public final class SerialRouteWorldPortTest {
         fixture.run.tick();
         check(access.goalPolls==1,"同一个服务端序号不重复失效的目标读取");
         fixture.tick(2);
-        check("COMPLETED".equals(fixture.run.status().get("phase"))&&access.goalPolls==2&&access.actions.isEmpty()&&access.durable==null,
+        check("COMPLETED".equals(fixture.run.status().get("phase"))&&access.goalPolls==1&&access.freshReads==1&&access.actions.isEmpty()&&access.durable==null,
                 "自动重查后按新拾取的成品判断目标已满足，零写前记录");
     }
     private static void refreshBackpackFluidPrepare()throws Exception {
         FakeAccess access=new FakeAccess();
         access.realFluid=true;access.checkBackpackCurrent=true;access.fluidTotals=Collections.emptyMap();
         access.bag.set(2,stack("filled",1));
+        access.bag.set(16,stack("clock-0",1));
         GenericFluidPort.Address address=new GenericFluidPort.Address("world",0,2,4,0,1);
         SerialRoute.Node input=new SerialRoute.Node("fluid-backpack-refresh",SerialRoute.Kind.FLUID_INPUT,"5:water:null",1000,null,address);
         ExecutionPlan.Node recipe=new ExecutionPlan.Node(0,"recipe","product",1,1,Collections.emptyMap(),Collections.emptyMap(),Collections.emptyList(),true);
@@ -2700,10 +2743,23 @@ public final class SerialRouteWorldPortTest {
         for(int tick=0;tick<50&&access.fluidCapturePolls==0;tick++){access.sequence++;port.step(input,1000);}
         check(access.fluidCapturePolls>0&&access.durable==null,"旧流体候选已进入分帧准备，尚无写前记录");
         access.bag.set(5,access.bag.get(2));access.bag.set(2,stack(null,0));access.carrierAmounts.put(5,1000);
-        for(int tick=0;tick<100&&access.fluidGate==null;tick++){access.sequence++;port.step(input,1000);}
+        for(int tick=0;tick<100&&access.fluidGate==null;tick++){
+            access.sequence++;access.bag.set(16,stack("clock-"+tick,1));port.step(input,1000);
+        }
         Map<?,?> action=access.durable==null?Collections.emptyMap():(Map<?,?>)access.durable.get("action");
         check(access.fluidDiscarded&&Integer.valueOf(5).equals(action.get("sourceSlot"))
                 &&access.fluidJournalWrites==1&&access.fluidWrites==0,"丢弃过时流体准备，只为新容器槽建立写前记录");
+    }
+    private static void automaticSidesWithUnrelatedChanges()throws Exception {
+        Fixture f=new Fixture(false);
+        f.access.handle(4);f.access.checkBackpackCurrent=true;f.access.allowedSide=5;
+        for(int tick=0;tick<150&&f.run.running();tick++){
+            f.access.bag.set(35,stack("clock-"+tick,1));
+            f.tick(1);
+        }
+        check("COMPLETED".equals(f.run.status().get("phase"))&&f.access.actions.equals(Arrays.asList("FEED","COLLECT"))
+                &&f.access.executedSides.equals(Arrays.asList(5,5)),
+                "无关槽持续变化时须完成多面许可核验，不能从第一面反复开始 "+f.run.status());
     }
     private static void automaticItemSides()throws Exception {
         Fixture fixture=new Fixture(false);fixture.access.handle(4);
@@ -3551,12 +3607,19 @@ public final class SerialRouteWorldPortTest {
         final java.util.Set<String> permissionIds=new java.util.HashSet<>(),executionIds=new java.util.HashSet<>();
         final java.util.Set<String> journalActionIds=new java.util.HashSet<>();
         final List<Integer> executedBagSlots=new ArrayList<>();
-        boolean checkBackpackCurrent;
+        boolean checkBackpackCurrent,sliceFullBag;
+        int carrierSlice;
+        @Override public Map<String,Long> freshGoalFluid(Endpoint anchor,List<Stack> before,
+                Map<String,GenericFluidTransfer.Contents> contents)throws Exception {
+            if(sliceFullBag){return Collections.emptyMap();}
+            return SerialRouteWorldPort.Access.super.freshGoalFluid(anchor,before,contents);
+        }
         List<Stack> backpackSnapshot;
         Runnable goalSnapshotChange;
         boolean changingSearch;
         int freshReads;
         @Override public List<Stack> freshBackpack(List<Endpoint> slots)throws ReflectiveOperationException{
+            if(sliceFullBag&&carrierSlice>0){throw new AssertionError("重新读物品前须清掉原流体分片");}
             freshReads++;return backpack(slots);
         }
         int slotPolls,tankPolls,goalFluidPolls,largeTakeRejections;
@@ -3564,6 +3627,7 @@ public final class SerialRouteWorldPortTest {
         boolean slicedIronPickup;
         @Override public TaskRuntime.Slot pollRead(Endpoint endpoint)throws Exception {slotPolls++;if(slotBusy-->0){return null;}return read(endpoint);}
         @Override public List<Stack> pollBackpack(List<Endpoint> slots)throws Exception {
+            if(sliceFullBag&&backpackSnapshot!=null){requireBackpackCurrent();return backpackSnapshot;}
             if(bagAlwaysSliced&&(++bagSlicePolls&1)==1){return null;}
             if(bagBusy-->0){return null;}return backpack(slots);
         }
@@ -3735,6 +3799,9 @@ public final class SerialRouteWorldPortTest {
         @Override public Map<String,Long> pollGoalFluid(Endpoint anchor,List<Stack> before,
                 Map<String,GenericFluidTransfer.Contents> contents)throws Exception {
             goalFluidPolls++;
+            if(sliceFullBag&&before.stream().noneMatch(stack->stack.count==0)){
+                return ++carrierSlice<5?null:Collections.emptyMap();
+            }
             if(knownCarrierContents.isEmpty()){return SerialRouteWorldPort.Access.super.pollGoalFluid(anchor,before);}
             Map<String,Long> totals=new LinkedHashMap<>();
             for(Stack stack:before){
@@ -3769,6 +3836,7 @@ public final class SerialRouteWorldPortTest {
             }
             return returns;
         }
+        int gridChanges;
         boolean gridOccupied,failGridReturn;
         @Override public SerialRouteWorldPort.Mutation prepareGridReturn(Endpoint table,List<Stack> before){
             if(!gridOccupied){return null;}
@@ -3777,6 +3845,7 @@ public final class SerialRouteWorldPortTest {
                 public Map<String,Object> request(){return Collections.singletonMap("kind","RETURN_CRAFTING_GRID");}
                 public Map<String,Object> execute()throws Exception{
                     check(request().equals(durable.get("action"))&&SerialRuntimeJournal.needsReview(file,"world"),"退回前写前记录已落盘");
+                    if(gridChanges>0){gridChanges--;throw new GenericInventoryPort.BackpackChangedException();}
                     bag.set(4,stack("old",3));actions.add("RETURN_GRID");gridOccupied=false;
                     if(failGridReturn){throw new IllegalStateException("退回结果未知");}
                     return Collections.singletonMap("request",request());
@@ -3811,6 +3880,8 @@ public final class SerialRouteWorldPortTest {
                 changeBagBeforeCraft=false;bag.set(4,stack("picked-up",1));
                 throw new GenericInventoryPort.BackpackChangedException();
             }
+            List<Stack> operationBefore=new ArrayList<>(bag);
+            check(intent.compatibleBackpack(operationBefore),"工作台写前实际背包必须仍与选料及返还相容");
             List<Stack> returns=craftReturns(intent,true);
             for(int slot:intent.grid){
                 if(slot>=0){
@@ -3826,7 +3897,7 @@ public final class SerialRouteWorldPortTest {
             actions.add("CRAFT");
             if(failCraftAfterMutation){throw new IllegalStateException("合成已尝试，结果待核对");}
             return new WorkbenchTransaction.Receipt(intent,intent.episode,tick,bag,Collections.nCopies(9,stack(null,0)),
-                    output,"net.minecraft.inventory.SlotCrafting");
+                    output,"net.minecraft.inventory.SlotCrafting",operationBefore);
         }
         private List<String> craftIngredients(WorkbenchTransaction.Intent intent){
             List<String> ingredients=new ArrayList<>();
@@ -3931,7 +4002,7 @@ public final class SerialRouteWorldPortTest {
         @Override public void requireBackpackCurrent()throws ReflectiveOperationException {
             if(backpackSnapshot!=null&&!backpackSnapshot.equals(bag)){throw new GenericInventoryPort.BackpackChangedException();}
         }
-        @Override public void discardGoalRead(){goalDiscarded=true;backpackSnapshot=null;}
+        @Override public void discardGoalRead(){goalDiscarded=true;backpackSnapshot=null;carrierSlice=0;}
         @Override public void discardReads(){discardGoalRead();fluidDiscarded=true;if(realFluidAdapter!=null){realFluidAdapter.discardRead();}}
         @Override public boolean allowed(TransferIntent request,TaskConfiguration scope,List<Stack> before,List<Integer> reserved){            if("A".equals(request.item)&&notAppliedFeedReplacement!=null){
                 try{
@@ -4119,6 +4190,19 @@ public final class SerialRouteWorldPortTest {
                     if("permitted".equals(name)&&beforeDurableFluidPermission!=null&&catalystLedger.read().pending!=null){
                         beforeDurableFluidPermission.run();beforeDurableFluidPermission=null;
                     }
+                    if("carriers".equals(name)){
+                        // 与原生访问端一致，提供旧快照时只检查发生变化的槽。
+                        List<?> previous=(List<?>)args[1];
+                        java.util.Set<String> found=new java.util.HashSet<>();
+                        for(int i=0;i<36;i++){
+                            Stack now=bag.get(i);
+                            if((previous==null||!now.sameValue((Stack)previous.get(i)))&&knownCarrierContents.containsKey(now.item)){
+                                found.add(now.item);
+                            }
+                        }
+                        return found;
+                    }
+                    if("sameBagLayout".equals(name)){return true;}
                     if("stable".equals(name)||"candidateStable".equals(name)||"sameCandidateScope".equals(name)||"permitted".equals(name)){return true;}
                     if("fill".equals(name)){
                         Map<?,?> request=durableFluidAction();int amount=((Number)request.get("amountMb")).intValue();

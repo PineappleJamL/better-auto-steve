@@ -155,16 +155,28 @@ final class TaskMonitorView {
         }
     }
 
+    static String status(Map<?,?> route,boolean ended,boolean stopping,boolean shortage){
+        if(!ended){return stopping?"正在停止…":"执行中";}
+        Object phase=route.get("phase");
+        if("COMPLETED".equals(phase)){return "任务已完成";}
+        if("PAUSED".equals(phase)){return "本轮已停止";}
+        // 材料格保留各分支的缺口，标题只说明本次实际停因。
+        if("BLOCKED".equals(phase)){
+            String reason=String.valueOf(route.get("reason"));
+            if(TaskFailureFeedback.internalFailure(reason)){return "模组异常";}
+            return TaskFailureFeedback.materialShortage(reason)?"缺少材料":"任务受阻";
+        }
+        return shortage?"缺少材料":"本轮已停止";
+    }
+
     void draw(Map<?,?> route,boolean stopping,int mx,int my,Object source,Supplier<Object> root,int detailScroll)
             throws ReflectiveOperationException{
         Layout f=frame;
         int x=f.x,y=f.y,w=f.width;
         boolean done=ended&&"COMPLETED".equals(route.get("phase"));
-        boolean blocked=ended&&(shortage||"BLOCKED".equals(route.get("phase")));
+        boolean blocked=ended&&("BLOCKED".equals(route.get("phase"))||shortage&&!"PAUSED".equals(route.get("phase")));
         int color=done?GREEN:blocked?RED:ended||stopping?GOLD:BLUE;
-        String status=done?"任务已完成":ended&&shortage?"缺少材料":blocked
-                ?(TaskFailureFeedback.internalFailure(String.valueOf(route.get("reason")))?"模组异常":"任务受阻")
-                :ended?"本轮已停止":stopping?"正在停止…":"执行中";
+        String status=status(route,ended,stopping,shortage);
         icons.disableDepth.invoke(null);
         fill(0,0,f.screenWidth,f.screenHeight,MonitorStyle.SCRIM);
         fill(x+2,y+3,w,f.height,0x70000000);
