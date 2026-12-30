@@ -2,6 +2,7 @@ package org.betterautosteve.inventory;
 
 import org.betterautosteve.task.TaskConfiguration.Endpoint;
 import java.lang.reflect.Method;
+import java.util.function.IntPredicate;
 import static org.betterautosteve.inventory.GenericFluidPort.call;
 import static org.betterautosteve.inventory.GenericFluidPort.field;
 
@@ -75,17 +76,55 @@ public final class InteractionReach {
                         target.y,target.z+(target.doubleChestAxis==2?1:0));
     }
     public static boolean canReach(Object player,int x,int y,int z){
-        return check(null,player,x,y,z);
+        return check(null,player,x,y,z,null);
     }
     public static boolean canReachClient(Object minecraft,Object player,int x,int y,int z){
-        return minecraft!=null&&check(minecraft,player,x,y,z);
+        return minecraft!=null&&check(minecraft,player,x,y,z,null);
+    }
+    /** 只用于本次原生交互。命中面与物品或流体端口的授权面分开。 */
+    public static final class Hit {
+        public final int side;
+        public final double x,y,z;
+        private final double eyeX,eyeY,eyeZ;
+        private Hit(int side,double x,double y,double z,double eyeX,double eyeY,double eyeZ){
+            this.side=side;this.x=x;this.y=y;this.z=z;this.eyeX=eyeX;this.eyeY=eyeY;this.eyeZ=eyeZ;
+        }
+        public boolean sameClientPosition(Object player)throws ReflectiveOperationException {
+            return eyeX==(Double)field(player,"posX","field_70165_t")&&eyeY==(Double)field(player,"posY","field_70163_u")
+                    &&eyeZ==(Double)field(player,"posZ","field_70161_v");
+        }
+        public boolean sameHit(Hit other){
+            return other!=null&&side==other.side&&x==other.x&&y==other.y&&z==other.z
+                    &&eyeX==other.eyeX&&eyeY==other.eyeY&&eyeZ==other.eyeZ;
+        }
+    }
+    private static final class Selection {
+        final int required;
+        Hit hit;
+        final IntPredicate allowed;
+        Selection(int required,IntPredicate allowed){this.required=required;this.allowed=allowed;}
+    }
+    public static Hit clientHit(Object game,Object player,int x,int y,int z,int requiredSide){
+        return clientHit(game,player,x,y,z,requiredSide,null);
+    }
+    public static Hit clientHit(Object game,Object player,int x,int y,int z,int requiredSide,IntPredicate allowed){
+        if(game==null||requiredSide< -1||requiredSide>5){return null;}
+        Selection selection=new Selection(requiredSide,allowed);
+        return check(game,player,x,y,z,selection)?selection.hit:null;
+    }
+    public static Hit serverHit(Object player,int x,int y,int z){
+        return serverHit(player,x,y,z,null);
+    }
+    public static Hit serverHit(Object player,int x,int y,int z,IntPredicate allowed){
+        Selection selection=new Selection(-1,allowed);
+        return check(null,player,x,y,z,selection)?selection.hit:null;
     }
     /** 仅供导航预估候选站位，实际操作必须从当前玩家重新认证。 */
     public static boolean canReachFrom(Object world,double px,double eye,double pz,double limit,int x,int y,int z){
-        try{return Double.isFinite(limit)&&limit>0&&visible(world,null,px,eye,pz,limit,x,y,z);}
+        try{return Double.isFinite(limit)&&limit>0&&visible(world,null,px,eye,pz,limit,x,y,z,null);}
         catch(ReflectiveOperationException|RuntimeException|LinkageError invalid){return false;}
     }
-    private static boolean check(Object game,Object player,int x,int y,int z){
+    private static boolean check(Object game,Object player,int x,int y,int z,Selection selection){
         try{
             Object world=field(player,"worldObj","field_70170_p");
             boolean client=game!=null;
@@ -98,7 +137,7 @@ public final class InteractionReach {
                     pz=(Double)field(player,"posZ","field_70161_v");
             // 1.7.10 客户端 EntityLivingBase 射线始于 getPosition(1)，服务端玩家坐标为脚底。
             double eye=py+(client?0:((Number)call(player,NONE,NO_ARGS,"getEyeHeight","func_70047_e")).doubleValue());
-            if(!visible(world,player,px,eye,pz,limit,x,y,z)){return false;}
+            if(!visible(world,player,px,eye,pz,limit,x,y,z,selection)){return false;}
             // 原生射线及区块检查可能回调模组。角色移位或切换世界后不能发布旧结论。
             if(limit!=reach(controller,client)||!client&&eye!=py+((Number)call(player,NONE,NO_ARGS,"getEyeHeight","func_70047_e")).doubleValue()){return false;}
             return (client?field(game,"playerController","field_71442_b")==controller&&field(game,"theWorld","field_71441_e")==world
@@ -111,7 +150,7 @@ public final class InteractionReach {
     private static double nearest(double eye,int block){return Math.max(block,Math.min(eye,block+1.0));}
     private static double distanceSq(double x,double y,double z){return x*x+y*y+z*z;}
 
-    private static boolean visible(Object world,Object player,double px,double py,double pz,double limit,int x,int y,int z)
+    private static boolean visible(Object world,Object player,double px,double py,double pz,double limit,int x,int y,int z,Selection selection)
             throws ReflectiveOperationException {
         if(y<0||y>255||!Double.isFinite(px+py+pz)||Math.abs(px)>30000000||Math.abs(pz)>30000000){return false;}
         double ax=nearest(px,x),ay=nearest(py,y),az=nearest(pz,z);
@@ -126,22 +165,27 @@ public final class InteractionReach {
                 if(!Boolean.TRUE.equals(ray.loaded.invoke(world,cx==x>>4?x:cx<<4,y,cz==z>>4?z:cz<<4))){return false;}
             }
         }
+        // 开窗优先沿玩家准星复核。普通距离检查仍从中心开始，不额外读取视线。
+        if(selection!=null&&lookHit(ray,world,player,px,py,pz,limit,x,y,z,selection)){return true;}
         // 常见整方块只查一次。边界按实际近面命中判断，部分遮挡时再有限探测边角。
-        if(ray.hit(world,px,py,pz,limit,x,y,z,x+.5,y+.5,z+.5)){return true;}
-        if(ray.hit(world,px,py,pz,limit,x,y,z,inset(ax,x),inset(ay,y),inset(az,z))){return true;}
+        if(ray.hit(world,px,py,pz,limit,x,y,z,selection,x+.5,y+.5,z+.5)){return true;}
+        if(ray.hit(world,px,py,pz,limit,x,y,z,selection,inset(ax,x),inset(ay,y),inset(az,z))){return true;}
         for(int n=0;n<8;n++){
-            if(ray.hit(world,px,py,pz,limit,x,y,z,x+((n&1)==0?.0625:.9375),
+            if(ray.hit(world,px,py,pz,limit,x,y,z,selection,x+((n&1)==0?.0625:.9375),
                     y+((n&2)==0?.0625:.9375),z+((n&4)==0?.0625:.9375))){return true;}
         }
-        if(player==null){return false;}
-        // 仅有狭缝时再沿玩家当前视线复核。射线止于目标格内，不能越出上面确认过的区块。
+        return selection==null&&player!=null&&lookHit(ray,world,player,px,py,pz,limit,x,y,z,null);
+    }
+    private static boolean lookHit(Ray ray,Object world,Object player,double px,double py,double pz,double limit,
+            int x,int y,int z,Selection selection)throws ReflectiveOperationException {
+        // 射线止于目标格内，不能越出上面确认过的区块。
         Object look=call(player,new Class<?>[]{float.class},new Object[]{1F},"getLook","func_70676_i");
         double dx=(Double)field(look,"xCoord","field_72450_a"),dy=(Double)field(look,"yCoord","field_72448_b"),
                 dz=(Double)field(look,"zCoord","field_72449_c");
         double t=Math.min(exit(px,dx,x),Math.min(exit(py,dy,y),exit(pz,dz,z)))-1e-6;
         double tx=px+t*dx,ty=py+t*dy,tz=pz+t*dz;
         return t>0&&tx>=x&&tx<x+1&&ty>=y&&ty<y+1&&tz>=z&&tz<z+1
-                &&ray.hit(world,px,py,pz,limit,x,y,z,tx,ty,tz);
+                &&ray.hit(world,px,py,pz,limit,x,y,z,selection,tx,ty,tz);
     }
     private static double exit(double origin,double direction,int block){
         return direction==0?Double.POSITIVE_INFINITY:((direction>0?block+1:block)-origin)/direction;
@@ -157,8 +201,9 @@ public final class InteractionReach {
             catch(NoSuchMethodException absent){exists=trace.getDeclaringClass().getMethod("func_72899_e",int.class,int.class,int.class);}
             loaded=exists;
         }
-        boolean hit(Object world,double px,double py,double pz,double limit,int x,int y,int z,double tx,double ty,double tz)
+        boolean hit(Object world,double px,double py,double pz,double limit,int x,int y,int z,Selection selection,double tx,double ty,double tz)
                 throws ReflectiveOperationException {
+            // 1.7.10 的 rayTraceBlocks 会原地推进起点。每次探测都从同一个真实眼位新建向量。
             Object hit=trace.invoke(world,vector.invoke(null,px,py,pz),vector.invoke(null,tx,ty,tz));
             if(hit==null||!"BLOCK".equals(String.valueOf(field(hit,"typeOfHit","field_72313_a")))
                     ||(Integer)field(hit,"blockX","field_72311_b")!=x||(Integer)field(hit,"blockY","field_72312_c")!=y
@@ -166,8 +211,15 @@ public final class InteractionReach {
             Object point=field(hit,"hitVec","field_72307_f");
             double hx=(Double)field(point,"xCoord","field_72450_a"),hy=(Double)field(point,"yCoord","field_72448_b"),
                     hz=(Double)field(point,"zCoord","field_72449_c");
-            return hx>=x-1e-6&&hx<=x+1+1e-6&&hy>=y-1e-6&&hy<=y+1+1e-6&&hz>=z-1e-6&&hz<=z+1+1e-6
-                    &&distanceSq(px-hx,py-hy,pz-hz)<=limit*limit+1e-10;
+            if(!(hx>=x-1e-6&&hx<=x+1+1e-6&&hy>=y-1e-6&&hy<=y+1+1e-6&&hz>=z-1e-6&&hz<=z+1+1e-6
+                    &&distanceSq(px-hx,py-hy,pz-hz)<=limit*limit+1e-10)){return false;}
+            if(selection!=null){
+                int side=(Integer)field(hit,"sideHit","field_72310_e");
+                if(side<0||side>5||selection.required>=0&&side!=selection.required){return false;}
+                if(selection.allowed!=null&&!selection.allowed.test(side)){return false;}
+                selection.hit=new Hit(side,hx,hy,hz,px,py,pz);
+            }
+            return true;
         }
     }
 }

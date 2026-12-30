@@ -12,7 +12,7 @@ public final class InteractionReachTest {
         public double getBlockReachDistance(){return range;}
     }
     public static final class Vec {
-        public final double xCoord,yCoord,zCoord;
+        public double xCoord,yCoord,zCoord;
         Vec(double x,double y,double z){xCoord=x;yCoord=y;zCoord=z;}
         public static Vec createVectorHelper(double x,double y,double z){return new Vec(x,y,z);}
     }
@@ -21,11 +21,12 @@ public final class InteractionReachTest {
         public final int blockX,blockY,blockZ;
         public final Vec hitVec;
         public Type typeOfHit=Type.BLOCK;
+        public int sideHit=4;
         public Hit(int x,int y,int z,Vec vector){blockX=x;blockY=y;blockZ=z;hitVec=vector;}
     }
     public static final class World {
         public boolean isRemote;
-        boolean loaded=true,blocked,miss,slit;
+        boolean loaded=true,blocked,miss,slit,mutate,alternateFace;
         Runnable onTrace;
         int rays;
         public boolean blockExists(int x,int y,int z){return loaded;}
@@ -38,6 +39,8 @@ public final class InteractionReachTest {
             Vec point=new Vec(5,eye.yCoord+t*(end.yCoord-eye.yCoord),eye.zCoord+t*(end.zCoord-eye.zCoord));
             if(point.yCoord<65||point.yCoord>66||point.zCoord<0||point.zCoord>1){return null;}
             Hit hit=new Hit(blocked||slit&&Math.abs(point.yCoord-65.2875)>.01?3:5,65,0,point);
+            if(alternateFace&&Math.abs(point.yCoord-65.2875)>.01){hit.sideHit=2;}
+            if(mutate){eye.xCoord=5;eye.yCoord=point.yCoord;eye.zCoord=point.zCoord;}
             if(miss){hit.typeOfHit=Type.MISS;}
             return hit;
         }
@@ -104,6 +107,33 @@ public final class InteractionReachTest {
         check(!InteractionReach.canReach(new Object(),5,65,0),"接口缺失不授权");
         Game game=new Game();game.playerController.range=4.5;game.theWorld.isRemote=true;game.thePlayer.posY=65.625;
         check(InteractionReach.canReachClient(game,game.thePlayer,5,65,0),"客户端使用实际射线原点，不重复加眼高");
+        game.playerController.range=5;game.theWorld.mutate=true;game.theWorld.slit=true;
+        check(InteractionReach.canReachClient(game,game.thePlayer,5,65,0),"真实准星仍可通过狭缝");
+        InteractionReach.Hit hit=InteractionReach.clientHit(game,game.thePlayer,5,65,0,-1);
+        check(hit!=null&&hit.side==4&&hit.x==5&&Math.abs(hit.y-65.2875)<.0001,"起点被原生射线修改后仍从眼位选取真实命中点");
+        check(InteractionReach.clientHit(game,game.thePlayer,5,65,0,1)==null,"已授权运行端口仍受显式侧面限制");
+        check(InteractionReach.clientHit(game,game.thePlayer,5,65,0,4)!=null,"原授权面从同一准星命中");
+        game.theWorld.blocked=true;
+        check(InteractionReach.clientHit(game,game.thePlayer,5,65,0,-1)==null,"遮挡不可开窗");
+        game.theWorld.blocked=false;game.theWorld.loaded=false;
+        int count=game.theWorld.rays;
+        check(InteractionReach.clientHit(game,game.thePlayer,5,65,0,-1)==null&&game.theWorld.rays==count,"未加载不发射线");
+        game.theWorld.loaded=true;game.theWorld.slit=false;
+        game.theWorld.alternateFace=true;
+        check(InteractionReach.clientHit(game,game.thePlayer,5,65,0,-1).side==4,"优先准星所指面而非中心射线");
+        check(InteractionReach.clientHit(game,game.thePlayer,5,65,0,-1,side->side==2).side==2,"封面拒绝时继续找可开窗面");
+        check(InteractionReach.clientHit(game,game.thePlayer,5,65,0,4,side->side==2)==null,"不能借封面过滤扩大运行端口");
+        check(InteractionReach.clientHit(game,game.thePlayer,5,65,0,-1,side->false)==null,"所有面拒绝不派发");
+        game.theWorld.alternateFace=false;
+        game.theWorld.onTrace=()->game.thePlayer.posX+=.25;
+        check(InteractionReach.clientHit(game,game.thePlayer,5,65,0,-1)==null,"射线回调移位不发右键");
+        game.theWorld.onTrace=null;
+        Player server=new Player();server.theItemInWorldManager.range=5.5;server.worldObj.mutate=true;server.worldObj.slit=true;
+        InteractionReach.Hit authorized=InteractionReach.serverHit(server,5,65,0);
+        check(authorized!=null&&authorized.side==4&&authorized.sameHit(InteractionReach.serverHit(server,5,65,0)),"单人同一命中面和位置");
+        check(InteractionReach.serverHit(server,5,65,0,side->false)==null,"单人封面拒绝不派发");
+        server.posZ+=.125;
+        check(!authorized.sameHit(InteractionReach.serverHit(server,5,65,0)),"Forge 回调移位不能复用旧交互许可");
         game.playerController.range=3;
         check(!InteractionReach.canReachClient(game,game.thePlayer,5,65,0),"客户端动态控制器范围");
         check(!InteractionReach.canReachClient(game,new Player(),5,65,0),"拒绝非当前角色");

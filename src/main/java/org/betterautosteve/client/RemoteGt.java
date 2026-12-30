@@ -23,6 +23,18 @@ final class RemoteGt {
         }
         return false;
     }
+    /** GT 5.09.54.275 右键会检查实际命中面的封面。只读许可，绝不试调用封面的右键动作。 */
+    static java.util.function.IntPredicate clickableFaces(Object tile)throws ReflectiveOperationException {
+        if(!instance(tile,"gregtech.api.metatileentity.BaseMetaTileEntity")){return null;}
+        Class<?> direction=Class.forName("net.minecraftforge.common.util.ForgeDirection");
+        Object[] sides=direction.getEnumConstants();
+        java.lang.reflect.Method cover=tile.getClass().getMethod("getCoverAtSide",direction);
+        java.lang.reflect.Method clickable=cover.getReturnType().getMethod("isGUIClickable");
+        return side->{
+            try{return Boolean.TRUE.equals(clickable.invoke(cover.invoke(tile,sides[side])));}
+            catch(ReflectiveOperationException failure){throw new IllegalStateException("无法核对机器封面开窗许可",failure);}
+        };
+    }
     private static Object get(Object obj,String method)throws ReflectiveOperationException {
         return obj.getClass().getMethod(method).invoke(obj);
     }

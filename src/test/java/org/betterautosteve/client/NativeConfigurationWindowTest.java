@@ -29,10 +29,16 @@ public final class NativeConfigurationWindowTest {
         return new NativeConfigurationWindow(access,access.world,request,9);
     }
     private static void catalystConfiguration()throws Exception {
+        Fake displaced=new Fake(ConfigurationRead.Kind.INVENTORY);
+        displaced.hitChanged=true;
+        NativeConfigurationWindow interrupted=catalystConfiguration(displaced);
+        reject(interrupted::open);
+        check(displaced.opens==0&&displaced.hitChecks==1,"交互回调改变命中点时不打开催化剂窗口");
         Fake access=new Fake(ConfigurationRead.Kind.INVENTORY);
         NativeConfigurationWindow window=catalystConfiguration(access);
         window.open();
         NativeConfigurationWindow.Ticket initial=window.ticket();
+        check(access.hitChecks==1&&initial.request.side==1,"单人配置开窗前复核当前命中且保留原端口");
         check(access.catalystOpens==1&&access.ordinaryOpens==0,"催化剂配置使用专用开窗入口");
         check(initial.catalystInputs.equals(java.util.Arrays.asList(5,7))&&initial.confirmedCatalystSlot==null
                 &&initial.accessibleSides.isEmpty(),"只发布原生输入区可见实体槽，不请求侧面库存");
@@ -380,7 +386,13 @@ public final class NativeConfigurationWindowTest {
         }
         public boolean catalystConfigurationContainer(Object container){return container==opened&&catalystMui1;}
         public boolean catalystConfigurationSlot(Object slot){return slot!=slots.get(6);}
-        public void checkActivation(ConfigurationRead.Request value){if(swapMetaOnActivation){meta=new Object();}}
+        boolean hitChanged;
+        int hitChecks;
+        public void verifyActivation(ConfigurationRead.Request value){
+            hitChecks++;
+            if(hitChanged){throw new IllegalStateException("模拟 Forge 回调后命中改变");}
+        }
+        public void checkActivation(ConfigurationRead.Request value,boolean automation){if(swapMetaOnActivation){meta=new Object();}}
         public void open(ConfigurationRead.Request value,Object selected){ordinaryOpens++;openWindow();}
         public void openCatalystMui1(ConfigurationRead.Request value,Object selected){catalystOpens++;openWindow();}
         private void openWindow(){opens++;if(!openNoWindow){current=opened;}if(swapMetaOnOpen){meta=new Object();}if(throwAfterOpen){throw new IllegalStateException("原生派发后失败");}}

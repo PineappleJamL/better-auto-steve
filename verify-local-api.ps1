@@ -121,6 +121,8 @@ if ($NativeModsDirectory) {
         @{ jar = $gtNativeJar; type = 'gregtech.api.metatileentity.implementations.MTEBasicTank'; members = @('FluidStackTank getFluidTank();') },
         @{ jar = $gtNativeJar; type = 'gregtech.api.metatileentity.implementations.MTEBasicMachine'; members = @('int getInputSlot();', 'int getOutputSlot();', 'FluidStackTank getFluidOutputTank();') },
         @{ jar = (Join-Path $nativeMods 'modularui-1.3.4.jar'); type = 'com.gtnewhorizons.modularui.common.fluid.FluidStackTank'; members = @('net.minecraftforge.fluids.FluidStack getFluid();', 'net.minecraftforge.fluids.FluidStack drain(int, boolean);', 'int getRealCapacity();') },
+        @{ jar = $gtNativeJar; type = 'gregtech.api.metatileentity.CoverableTileEntity'; members = @('public final gregtech.common.covers.Cover getCoverAtSide(net.minecraftforge.common.util.ForgeDirection);') },
+        @{ jar = $gtNativeJar; type = 'gregtech.common.covers.Cover'; members = @('public final boolean isGUIClickable();') },
         @{ jar = $gtNativeJar; type = 'gregtech.api.gui.modularui.GTUIInfos'; members = @('public static void openGTTileEntityUI(gregtech.api.interfaces.tileentity.IHasWorldObjectAndCoords, net.minecraft.entity.player.EntityPlayer);') },
         @{ jar = (Join-Path $nativeMods 'modularui-1.3.4.jar'); type = 'com.gtnewhorizons.modularui.common.internal.wrapper.ModularUIContainer'; members = @('net.minecraft.item.ItemStack func_75144_a(int, int, int, net.minecraft.entity.player.EntityPlayer);') },
         @{ jar = (Join-Path $nativeMods 'modularui-1.3.4.jar'); type = 'com.gtnewhorizons.modularui.common.internal.wrapper.BaseSlot'; members = @('BaseSlot(com.gtnewhorizons.modularui.api.forge.IItemHandlerModifiable, int, boolean);') },

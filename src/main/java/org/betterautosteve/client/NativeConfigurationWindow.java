@@ -120,7 +120,8 @@ final class NativeConfigurationWindow {
         void read(ConfigurationRead.Request request)throws Exception;
         default GenericInventoryPort.Layout inventoryLayout(){return null;}
         default Map<Integer,List<Integer>> configurationSides(ConfigurationRead.Request request,int count)throws Exception{return Collections.emptyMap();}
-        default void checkActivation(ConfigurationRead.Request request)throws Exception { }
+        default void checkActivation(ConfigurationRead.Request request,boolean automation)throws Exception { }
+        default void verifyActivation(ConfigurationRead.Request request)throws Exception { }
         default Object catalystMachine(Object tile,Endpoint station)throws Exception {return null;}
         default NativeCatalystSlot.InputLayout catalystLayout(Object tile)throws Exception {return null;}
         default boolean catalystConfigurationContainer(Object container){return false;}
@@ -245,9 +246,10 @@ final class NativeConfigurationWindow {
             if(access.validate(request)!=tile){throw failure("开窗新读期间物理对象已改变");}preflight();
             if(!automation&&!request.catalystConfiguration&&access.manualOpen(request,tile)){publish(State.WAITING,"");return;}
             if(request.nativeSlotWindow){
-                access.checkActivation(request);
+                access.checkActivation(request,automation);
                 if(access.validate(request)!=tile){throw failure("交互回调期间机器已改变");}
                 validateCatalystMachine();
+                if(!automation){access.verifyActivation(request);}
                 preflight();
             }
             nativeOpenAttempted=true;
@@ -700,16 +702,49 @@ final class NativeConfigurationWindow {
         private static Endpoint inventoryAnchor(ConfigurationRead.Request request){
             return Endpoint.block(request.worldKey,request.dimension,request.x,request.y,request.z,GenericInventoryPort.ADAPTER,1,0,request.side);
         }
-        @Override public void checkActivation(ConfigurationRead.Request request)throws Exception {
+        private InteractionReach.Hit activation;
+        private Object activationTile,activationBlock;
+        private int activationX,activationZ;
+        @Override public void checkActivation(ConfigurationRead.Request request,boolean automation)throws Exception {
+            activationX=request.x;activationZ=request.z;
+            int side=Math.max(0,request.side);
+            if(!automation){
+                // 授权端口仍由请求和原生槽位决定。双箱只允许改用同一已核验箱体的另一半。
+                if(!Boolean.TRUE.equals(coords(expectedWorld,request.x,request.y,request.z,"blockExists","func_72899_e"))){
+                    throw failure("所选方块已卸载");
+                }
+                activationTile=coords(expectedWorld,request.x,request.y,request.z,"getTileEntity","func_147438_o");
+                activationBlock=coords(expectedWorld,request.x,request.y,request.z,"getBlock","func_147439_a");
+                activation=InteractionReach.serverHit(player,activationX,request.y,activationZ,RemoteGt.clickableFaces(activationTile));
+                if(activation==null&&request.expectedDoubleChest!=null&&openedPair!=null){
+                    Endpoint first=openedPair.half(false);
+                    Endpoint other=first.x==request.x&&first.z==request.z?openedPair.half(true):first;
+                    activationX=other.x;activationZ=other.z;
+                    activation=InteractionReach.serverHit(player,activationX,request.y,activationZ);
+                }
+                if(activation==null){throw failure("当前位置看不到目标或超出原生交互距离");}
+                side=activation.side;
+            }
             // 与原生右键相同，只在实际打开前发一次 Forge 交互事件；领地等监听器可以拒绝。
             Class<?> action=Class.forName("net.minecraftforge.event.entity.player.PlayerInteractEvent$Action");
             Object event=Class.forName("net.minecraftforge.event.ForgeEventFactory").getMethod("onPlayerInteract",playerType,action,
                     int.class,int.class,int.class,int.class,Class.forName("net.minecraft.world.World"))
-                    .invoke(null,player,action.getField("RIGHT_CLICK_BLOCK").get(null),request.x,request.y,request.z,Math.max(0,request.side),expectedWorld);
+                    .invoke(null,player,action.getField("RIGHT_CLICK_BLOCK").get(null),activationX,request.y,activationZ,side,expectedWorld);
             Object decision=event.getClass().getField("useBlock").get(event);
             if(Boolean.TRUE.equals(event.getClass().getMethod("isCanceled").invoke(event))
                     ||!(decision instanceof Enum<?>)||"DENY".equals(((Enum<?>)decision).name())){
                 throw failure("服务器拒绝玩家与所选方块交互");
+            }
+        }
+        @Override public void verifyActivation(ConfigurationRead.Request request)throws Exception {
+            if(activation==null||!activation.sameHit(InteractionReach.serverHit(player,activationX,request.y,activationZ,
+                    RemoteGt.clickableFaces(activationTile)))||world()!=expectedWorld
+                    ||!Boolean.TRUE.equals(coords(expectedWorld,request.x,request.y,request.z,"blockExists","func_72899_e"))
+                    ||activationBlock!=coords(expectedWorld,request.x,request.y,request.z,"getBlock","func_147439_a")
+                    ||activationTile!=coords(expectedWorld,request.x,request.y,request.z,"getTileEntity","func_147438_o")
+                    ||openedPair!=null&&!openedPair.samePair(VanillaDoubleChest.find(expectedWorld,activationTile,
+                            Endpoint.inventory(request.worldKey,request.dimension,request.x,request.y,request.z,27,0,-1)))){
+                throw failure("交互检查期间玩家位置或目标命中点已改变");
             }
         }
         @Override public void open(ConfigurationRead.Request request,Object tile)throws Exception {
@@ -737,14 +772,14 @@ final class NativeConfigurationWindow {
             openGt(tile);
         }
         private void openInventoryBlock(ConfigurationRead.Request request)throws Exception {
-            Object block=coords(expectedWorld,request.x,request.y,request.z,"getBlock","func_147439_a");
+            Object block=activationBlock;
             Class<?> worldType=Class.forName("net.minecraft.world.World");
             Class<?>[] args={worldType,int.class,int.class,int.class,playerType,int.class,float.class,float.class,float.class};
             Method activate=method(block.getClass(),args,"onBlockActivated","func_149727_a");
             // 只有已核过的开窗实现才可自动调用。其它方块的激活可能翻转机器或使用手持工具。
             if(!knownWindowActivation(activate.getDeclaringClass().getName())){throw failure("这个方块没有已核实的原生开窗接口");}
             if(!Boolean.TRUE.equals(activate.invoke(block,expectedWorld,request.x,request.y,request.z,player,
-                    Math.max(0,request.side),0.5f,0.5f,0.5f))){throw failure("方块拒绝打开原生窗口");}
+                    activation.side,(float)(activation.x-request.x),(float)(activation.y-request.y),(float)(activation.z-request.z)))){throw failure("方块拒绝打开原生窗口");}
         }
         private void openGt(Object tile)throws ReflectiveOperationException {
             Method entry=Class.forName("gregtech.api.gui.modularui.GTUIInfos").getDeclaredMethod("openGTTileEntityUI",

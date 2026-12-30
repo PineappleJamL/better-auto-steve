@@ -116,7 +116,12 @@ final class RemoteWindow {
         return open(request.x(),request.y(),request.z(),request.item!=null?request.item.side:request.fluid.side);
     }
 
-    Frame open(int x,int y,int z,int requested)throws Exception {
+    // 配置阶段的开窗方向由当前可触及面决定。执行阶段仍严格使用任务已授权的端口。
+    Frame openConfiguration(ConfigurationRead.Request request)throws Exception {
+        return open(request.x,request.y,request.z,-1);
+    }
+
+    private Frame open(int x,int y,int z,int requested)throws Exception {
         if(!active()){
             this.x=x;this.y=y;this.z=z;requestedSide=requested;
             try{request();}catch(Exception|LinkageError e){abandon();throw e;}
@@ -154,7 +159,6 @@ final class RemoteWindow {
         if(!InteractionReach.canReachClient(mc,player,x,y,z)){throw new IllegalStateException("玩家尚未到达目标的可触及位置");}
         block=at("getBlock","func_147439_a");tile=at("getTileEntity","func_147438_o");
         verifyChestBinding();
-        Object hit=hitVector();
         Object handler=read(mc,"getNetHandler","func_147114_u");
         Object manager=read(handler,"getNetworkManager","func_147298_b");
         sync=new RemoteWindowSync();
@@ -173,35 +177,24 @@ final class RemoteWindow {
         }
         try{
             if(empty!=selected){current.setInt(bag,empty);}
-            verifyTarget();
             if(read(player,"getHeldItem","func_70694_bm")!=null){throw new IllegalStateException("打开前手持物品发生变化");}
-            use.invoke(controller,player,world,null,x,y,z,side,hit);
+            InteractionReach.Hit hit=InteractionReach.clientHit(mc,player,x,y,z,requestedSide,RemoteGt.clickableFaces(tile));
+            if(hit==null){throw new IllegalStateException("当前位置看不到目标的授权面或超出原生交互距离");}
+            verifyIdentity();
+            requireEmptyCursor();
+            if(controller()!=controller||currentScreen()!=originalScreen
+                    ||currentContainer()!=field(player,"inventoryContainer","field_71069_bz")
+                    ||field(player,"inventory","field_71071_by")!=bag||current.getInt(bag)!=empty
+                    ||read(player,"getHeldItem","func_70694_bm")!=null||!hit.sameClientPosition(player)){
+                throw new IllegalStateException("开窗前玩家控制器、窗口或手持物品已变化");
+            }
+            side=hit.side;
+            Object vector=method(Class.forName("net.minecraft.util.Vec3"),new Class<?>[]{double.class,double.class,double.class},
+                    "createVectorHelper","func_72443_a").invoke(null,hit.x,hit.y,hit.z);
+            use.invoke(controller,player,world,null,x,y,z,side,vector);
         }finally{
             if(empty!=selected&&current.getInt(bag)==empty){current.setInt(bag,selected);}
         }
-    }
-
-    private Object hitVector()throws ReflectiveOperationException {
-        Class<?> vec=Class.forName("net.minecraft.util.Vec3");
-        Method point=method(vec,new Class<?>[]{double.class,double.class,double.class},"createVectorHelper","func_72443_a");
-        Method trace=method(world.getClass(),new Class<?>[]{vec,vec},"rayTraceBlocks","func_72933_a");
-        double px=(Double)field(player,"posX","field_70165_t"),py=(Double)field(player,"posY","field_70163_u"),
-                pz=(Double)field(player,"posZ","field_70161_v"),limit=InteractionReach.clientRange(mc);
-        Object origin=point.invoke(null,px,py,pz);
-        for(int n=-1;n<8;n++){
-            double a=n<0?.5:(n&1)==0?.0625:.9375,b=n<0?.5:(n&2)==0?.0625:.9375,c=n<0?.5:(n&4)==0?.0625:.9375;
-            Object hit=trace.invoke(world,origin,point.invoke(null,x+a,y+b,z+c));
-            if(hit==null||!"BLOCK".equals(String.valueOf(field(hit,"typeOfHit","field_72313_a")))
-                    ||(Integer)field(hit,"blockX","field_72311_b")!=x||(Integer)field(hit,"blockY","field_72312_c")!=y
-                    ||(Integer)field(hit,"blockZ","field_72309_d")!=z){continue;}
-            side=(Integer)field(hit,"sideHit","field_72310_e");
-            if(side<0||side>5||requestedSide!=-1&&side!=requestedSide){continue;}
-            Object p=field(hit,"hitVec","field_72307_f");
-            double dx=px-(Double)field(p,"xCoord","field_72450_a"),dy=py-(Double)field(p,"yCoord","field_72448_b"),
-                    dz=pz-(Double)field(p,"zCoord","field_72449_c");
-            if(dx*dx+dy*dy+dz*dz<=limit*limit+1e-10){return p;}
-        }
-        throw new IllegalStateException("当前位置看不到目标的授权面或超出原生交互距离");
     }
 
     Frame frame()throws Exception {
@@ -359,8 +352,13 @@ final class RemoteWindow {
         }
     }
     private void verifyTarget()throws ReflectiveOperationException {
+        if(!InteractionReach.canReachClient(mc,player,x,y,z)){throw new IllegalStateException("玩家、世界、目标方块或可触及范围发生变化");}
+        verifyIdentity();
+    }
+    private void verifyIdentity()throws ReflectiveOperationException {
         if(player!=field(mc,"thePlayer","field_71439_g")||world!=field(mc,"theWorld","field_71441_e")
-                ||!InteractionReach.canReachClient(mc,player,x,y,z)||block!=at("getBlock","func_147439_a")
+                ||!Boolean.TRUE.equals(at("blockExists","func_72899_e"))
+                ||block!=at("getBlock","func_147439_a")
                 ||tile!=at("getTileEntity","func_147438_o")){
             throw new IllegalStateException("玩家、世界、目标方块或可触及范围发生变化");
         }

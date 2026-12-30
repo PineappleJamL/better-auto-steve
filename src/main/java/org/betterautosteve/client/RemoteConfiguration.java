@@ -175,7 +175,7 @@ final class RemoteConfiguration {
             }
             if(reading!=request||cancel){throw new IllegalStateException("已取消本次联机配置读取");}
             if(result==null){
-                Frame frame=window.open(request.x,request.y,request.z,request.side);
+                Frame frame=window.openConfiguration(request);
                 if(frame==null){return null;}
                 result=read(request,frame);
             }
@@ -259,7 +259,7 @@ final class RemoteConfiguration {
                 window.abandon();opened=null;
             }else{
                 Request request=ticket.request;
-                Frame frame=opened==null?window.open(request.x,request.y,request.z,request.side):window.frame();
+                Frame frame=opened==null?window.openConfiguration(request):window.frame();
                 if(frame!=null){ticket=capture(frame);}
             }
         }catch(Exception|LinkageError failure){
