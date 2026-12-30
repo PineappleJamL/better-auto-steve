@@ -30,12 +30,15 @@ try{
     [IO.File]::WriteAllText($target,'previous')
     [IO.File]::WriteAllText($package,'current')
     $old=(Get-FileHash $target).Hash
+    [IO.File]::WriteAllText($target,'reach-fix')
+    $reach=(Get-FileHash $target).Hash
     $new=(Get-FileHash $package).Hash
     [IO.File]::WriteAllText("$client\package.sha256",$new)
     foreach($role in 'client','server'){
         $file="prepare-test-$role.ps1"
         $script=[IO.File]::ReadAllText((Join-Path $PSScriptRoot $file))
         $script=$script.Replace('CF15AD8FDBDA86CF50DD300C728007EDDD7B3985E6CE1F99DB1122C32EF28D80',$old)
+        $script=$script.Replace('D59CDEB8730F8E70F2FD56D78DBA6EC44597E632C31AC0E0D24F90BEE4427401',$reach)
         $script=$script.Replace('ReviewClient-r18',"ReviewClient-$id").Replace('ReviewServer-r18',"ReviewServer-$id")
         $script=$script.Replace('-contains 25585','-contains -1').Replace('Count -ne 1008','Count -ne 1').Replace('Count -ne 246','Count -ne 1')
         [IO.File]::WriteAllText((Join-Path $tools $file),$script)
@@ -55,6 +58,9 @@ try{
     @{instance=$server;java=$runner;releaseHash='DF20C7BB5423F1B5170047498D4278AD8342AEF7632B0BACF7352E100296CAE0'
         files=@{'server.properties'=(Get-FileHash "$server\server.properties").Hash}}|ConvertTo-Json -Depth 4|Set-Content "$server\runtime.json"
     Test-Action Install 'upgradeRequired=True' $true
+    Assert-Case (!(Test-Path "$root\package-backups") -and (Get-FileHash $target).Hash -eq $reach) 'reach client precheck'
+    [IO.File]::WriteAllText($target,'previous')
+    Test-Action Install 'upgradeRequired=True' $true
     Test-Action Start 'upgradeRequired=True' $true
     Test-Action Start 'Install-Client' $false $true
     Assert-Case (!(Test-Path "$root\package-backups")) 'no backups during client precheck'
@@ -65,6 +71,9 @@ try{
     Test-Action Start 'Client verified'
     Assert-Case (Test-Path $marker) 'upgraded client starts'
     [IO.File]::Delete($marker)
+    [IO.File]::WriteAllText($target,'reach-fix')
+    Test-Action Install 'Installed in r18 client'
+    Assert-Case ((Get-FileHash $target).Hash -eq $new) 'reach client upgrade'
     [IO.File]::WriteAllText($target,'unknown')
     Test-Action Install 'Existing mod' $false $true
     Assert-Case ([IO.File]::ReadAllText($target) -eq 'unknown') 'client bad hash preserved'
@@ -87,11 +96,20 @@ try{
             [IO.File]::Delete($marker)
         }
     }
+    [IO.File]::WriteAllText($active,'reach-fix')
+    Test-Action Dual 'upgradeRequired=True' $true
+    Assert-Case ((Get-FileHash $active).Hash -eq $reach -and !(Test-Path $marker)) 'reach server precheck'
+    Test-Action Dual 'Starting'
+    Assert-Case ((Get-FileHash $active).Hash -eq $new -and (Test-Path $marker)) 'reach server upgrade'
+    [IO.File]::Delete($active)
+    [IO.File]::Delete($marker)
     [IO.File]::WriteAllText($parked,'unknown')
     Test-Action Dual 'Unrecognized server copy' $false $true
     Assert-Case ([IO.File]::ReadAllText($parked) -eq 'unknown') 'unknown server copy preserved'
     $backups=@(Get-ChildItem $root -File -Recurse -Filter '*.bak' | Where-Object {(Get-FileHash $_.FullName).Hash -eq $old})
     Assert-Case ($backups.Count -eq 5 -and !($backups | Where-Object FullName -match '\\mods\\')) 'all previous versions backed up outside mods'
+    $copies=@(Get-ChildItem "$root\package-backups" -File -Filter "*.$($reach.Substring(0,12)).*.bak")
+    Assert-Case ($copies.Count -eq 2 -and !($copies | Where-Object {(Get-FileHash $_.FullName).Hash -ne $reach})) 'reach backups match original hash and name'
     Write-Output 'r18 fixture passed'
 }finally{
     if((Test-Path -LiteralPath $base) -and (Resolve-Path -LiteralPath $base).Path -ceq (Join-Path ([IO.Path]::GetTempPath()) "bas-r18-$id") -and

@@ -33,7 +33,7 @@ function Assert-ServerPath([string]$path,[bool]$folder) {
     }
 }
 
-function Update-LegacyServer([string]$path) {
+function Update-LegacyServer([string]$path,[string]$legacyHash) {
     if (!(Test-Path -LiteralPath $backupRoot)) { $null=[IO.Directory]::CreateDirectory($backupRoot) }
     Assert-ServerPath $backupRoot $true
     $backup=Join-Path $backupRoot "server-$jarName.$($legacyHash.Substring(0,12)).$([guid]::NewGuid().ToString('N')).bak"
@@ -145,7 +145,10 @@ if($Action -eq 'Prepare'){return}
 
 $package=Join-Path $root "package\$jarName"
 $binding=Join-Path $root 'client\package.sha256'
-$legacyHash='CF15AD8FDBDA86CF50DD300C728007EDDD7B3985E6CE1F99DB1122C32EF28D80'
+$legacyHashes=@(
+    'CF15AD8FDBDA86CF50DD300C728007EDDD7B3985E6CE1F99DB1122C32EF28D80'
+    'D59CDEB8730F8E70F2FD56D78DBA6EC44597E632C31AC0E0D24F90BEE4427401'
+)
 $backupRoot=Join-Path $root 'package-backups'
 $active=Join-Path $mods $jarName
 $inactive=Join-Path $source "$jarName.disabled"
@@ -174,7 +177,7 @@ try{
         $existing=if($installed){$active}else{$inactive}
         Assert-ServerPath $existing $false
         $fileHash=(Get-FileHash -LiteralPath $existing).Hash
-        if($fileHash -cne $hash -and $fileHash -cne $legacyHash){throw "Unrecognized server copy: $existing"}
+        if($fileHash -cne $hash -and $fileHash -cnotin $legacyHashes){throw "Unrecognized server copy: $existing"}
         $upgradeRequired=$fileHash -cne $hash
     }
     if($CheckOnly){Write-Output "$Action verified | installed=$installed | parked=$parked | upgradeRequired=$upgradeRequired | SHA256=$hash | no launch";return}
@@ -182,7 +185,7 @@ try{
         throw "Read https://aka.ms/MinecraftEULA and edit $eula yourself if you agree. Then retry."
     }
     # 两种模式只切换本轮核验过的助手包，保留同一测试世界和配置。
-    if($upgradeRequired){Update-LegacyServer $existing}
+    if($upgradeRequired){Update-LegacyServer $existing $fileHash}
     if($Action -eq 'Dual' -and !$installed){
         if($parked){[IO.File]::Move($inactive,$active)}else{[IO.File]::Copy($package,$active)}
     }elseif($Action -eq 'Legacy' -and $installed){

@@ -17,7 +17,10 @@ $binding=Join-Path $client 'package.sha256'
 $launch=Join-Path $client 'client.args'
 $distribution='GT_New_Horizons_2.9.1_Java_17-26.zip'
 $releaseHash='998875D413ED5D9B16FED9992844B61DCB82E819A15EA56E4EB868F68EA98327'
-$legacyHash='CF15AD8FDBDA86CF50DD300C728007EDDD7B3985E6CE1F99DB1122C32EF28D80'
+$legacyHashes=@(
+    'CF15AD8FDBDA86CF50DD300C728007EDDD7B3985E6CE1F99DB1122C32EF28D80'
+    'D59CDEB8730F8E70F2FD56D78DBA6EC44597E632C31AC0E0D24F90BEE4427401'
+)
 $backupRoot=Join-Path $root 'package-backups'
 
 function Assert-LocalPath([string]$path,[bool]$folder) {
@@ -27,7 +30,7 @@ function Assert-LocalPath([string]$path,[bool]$folder) {
     }
 }
 
-function Update-LegacyClient([string]$path) {
+function Update-LegacyClient([string]$path,[string]$legacyHash) {
     if (!(Test-Path -LiteralPath $backupRoot)) { $null=[IO.Directory]::CreateDirectory($backupRoot) }
     Assert-LocalPath $backupRoot $true
     $backup=Join-Path $backupRoot "client-$jarName.$($legacyHash.Substring(0,12)).$([guid]::NewGuid().ToString('N')).bak"
@@ -233,12 +236,12 @@ try{
     if($installed){
         Assert-LocalPath $target $false
         $installedHash=(Get-FileHash -LiteralPath $target).Hash
-        if($legacyHash -ne $hash -and $installedHash -eq $legacyHash){$upgrade=$true}
-        elseif($installedHash -ne $hash){throw 'Existing mod differs from this package and is not the known legacy r18 release. No changes made.'}
+        if($installedHash -cne $hash -and $installedHash -cin $legacyHashes){$upgrade=$true}
+        elseif($installedHash -cne $hash){throw 'Existing mod differs from this package and is not a known legacy r18 release. No changes made.'}
     }
     if($CheckOnly){Write-Output "$Action verified | installed=$installed | upgradeRequired=$upgrade | SHA256=$hash | no launch";return}
     if($Action -eq 'Install'){
-        if($upgrade){Update-LegacyClient $target}
+        if($upgrade){Update-LegacyClient $target $installedHash}
         if(!$installed){
             [IO.File]::Copy($package,$target)
             if((Get-FileHash -LiteralPath $target).Hash -cne $hash){throw 'Client installation checksum mismatch.'}
