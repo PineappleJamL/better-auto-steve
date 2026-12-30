@@ -270,22 +270,21 @@ final class RemoteWindow {
                 owner=null;
             }
         }
-        if(chest){
-            if(expectedChest!=null&&owner!=expectedChest.inventory){throw new IllegalStateException("窗口双箱所有者与原版连接不一致");}
-            if(expectedChest==null&&owner!=null&&"net.minecraft.inventory.InventoryLargeChest".equals(owner.getClass().getName())){
-                throw new IllegalStateException("窗口已连接双箱，但当前授权不是双箱");
-            }
-        }
         int size=owner==null?0:(Integer)read(owner,"getSizeInventory","func_70302_i_");
         if(size<0||size>4096||table&&size!=9||chest&&size!=27&&size!=54){
             throw new IllegalStateException("原生窗口库存布局不支持");
         }
+        if(chest){verifyChestOwner(owner,size,slots.size());}
         for(int n=0;n<slots.size();n++){
             Object slot=slots.get(n);
             if((Integer)field(slot,"slotNumber","field_75222_d")!=n){throw new IllegalStateException("窗口槽位序号错误");}
             Object inventory=field(slot,"inventory","field_75224_c");
             int index=(Integer)read(slot,"getSlotIndex");
             boolean personal=inventory==bag;
+            if(chest&&(!"net.minecraft.inventory.Slot".equals(slot.getClass().getName())
+                    ||inventory!=(n<size?owner:bag)||index!=(n<size?n:(n-size+9)%36))){
+                throw new IllegalStateException("原版箱子或背包的物理槽顺序不一致");
+            }
             if(!personal&&owner==null&&index>=0&&index<36){
                 personal=(Boolean)method(slot.getClass(),new Class<?>[]{Class.forName("net.minecraft.inventory.IInventory"),int.class},
                         "isSlotInInventory","func_75217_a").invoke(slot,bag,index);
@@ -302,8 +301,26 @@ final class RemoteWindow {
         return size;
     }
 
+    private void verifyChestOwner(Object owner,int size,int slots)throws ReflectiveOperationException {
+        if(slots!=size+36||owner==bag||expectedItem!=null&&(expectedItem.inventorySlots!=size
+                ||(expectedChest!=null)!=(size==54))){
+            throw new IllegalStateException("箱子连接或同步槽数已变化");
+        }
+        // 原版联机只同步显示库存。物理两半由 verifyChestBinding 在每次读取前后核实，显示库存不能授权点击。
+        if("net.minecraft.inventory.InventoryBasic".equals(owner.getClass().getName())){return;}
+        if(size==27&&owner==tile){return;}
+        // 原版每次查询都可能新建组合包装，必须逐一核对有序的两半实体。
+        if(expectedChest!=null&&owner.getClass()==expectedChest.inventory.getClass()
+                &&field(owner,"upperChest","field_70477_b")==expectedChest.first
+                &&field(owner,"lowerChest","field_70478_c")==expectedChest.second){return;}
+        throw new IllegalStateException("窗口箱子所有者与原版连接不一致");
+    }
+
     void click(int number,int button)throws Exception {
         if(pending||previous==null||number<0||button<0||button>1){throw new IllegalStateException("原生点击参数无效或上次点击尚未确认");}
+        if("net.minecraft.inventory.ContainerChest".equals(container.getClass().getName())){
+            throw new IllegalStateException("原版箱子窗口仅供核验，搬运须由服务端执行");
+        }
         Cell before=previous.slot(number);
         Stack held=previous.cursor;
         Cell now=frame().slot(number);
