@@ -3,7 +3,7 @@ package org.betterautosteve.client;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.util.HashSet;
+import java.util.Set;
 import java.util.Map;
 
 /** 一次用户入口的窗口交接。只调用原生关闭，不读取库存、不启动任务、不重发未知关闭。 */
@@ -29,10 +29,14 @@ public final class ConfigurationContainerHandoff {
         boolean matches(ModularOrigin origin){return origin!=null&&matches(origin.type,origin.windowId)&&networkId==origin.networkId;}
     }
     interface Access {
-        default boolean taskStart(){return false;}
+        default boolean treeEntry(){return false;}
+        default boolean sameWindowGeneration()throws ReflectiveOperationException {return true;}
         default void detachTaskParent(Object tree)throws ReflectiveOperationException { }
         Snapshot snapshot(Object originalScreen)throws ReflectiveOperationException;
         void close(Object expectedPlayer)throws ReflectiveOperationException;
+        default void closeRemote(Object player,ModularOrigin origin)throws ReflectiveOperationException {
+            throw new IllegalStateException("远程原生窗口关闭接口未就绪");
+        }
         void refreshContainer()throws ReflectiveOperationException;
         default void closeLocal(Object expectedPlayer)throws ReflectiveOperationException {
             throw new IllegalStateException("原生客户端关闭入口未认证");
@@ -66,16 +70,21 @@ public final class ConfigurationContainerHandoff {
     private boolean attempted;
     private Ticket current;
     private Snapshot initial;
+    private ModularOrigin initialOrigin;
+    Object placeholder(){
+        if(initial==null||initial.treeContainer==null){throw new IllegalStateException("原树窗口未核实");}
+        return initial.treeContainer;
+    }
     private Snapshot recipeStart;
     private Ticket returnedTree;
     /** 每次用户明确点击创建一个实例。等待ACK期间只能valid，不能再次close。 */
-    public ConfigurationContainerHandoff(Object minecraft)throws ReflectiveOperationException {this(new ReflectiveAccess(minecraft,false));}
-    static ConfigurationContainerHandoff forTask(Object minecraft)throws ReflectiveOperationException {
-        return new ConfigurationContainerHandoff(new ReflectiveAccess(minecraft,true));
+    public ConfigurationContainerHandoff(Object minecraft)throws ReflectiveOperationException {this(new ReflectiveAccess(minecraft,null));}
+    static ConfigurationContainerHandoff forEntry(Object minecraft,TreeWindowTransactions transactions)throws ReflectiveOperationException {
+        return new ConfigurationContainerHandoff(new ReflectiveAccess(minecraft,java.util.Objects.requireNonNull(transactions)));
     }
     void detachTaskParent(Object tree)throws ReflectiveOperationException {
         thread();
-        if(access.taskStart()&&initial!=null&&initial.screen==tree){access.detachTaskParent(tree);}
+        if(access.treeEntry()&&initial!=null&&initial.screen==tree){access.detachTaskParent(tree);}
     }
     ConfigurationContainerHandoff(Access access){if(access==null){throw new IllegalArgumentException("缺少窗口交接接口");}this.access=access;}
 
@@ -136,29 +145,38 @@ public final class ConfigurationContainerHandoff {
     ModularOrigin modularOrigin(Object screen)throws ReflectiveOperationException {
         thread();
         ModularOrigin origin=access.modularOrigin(screen);
-        if(origin!=null||access.taskStart()){
+        if(origin!=null||access.treeEntry()){
             Snapshot now=access.snapshot(screen);preflight(now,screen);
-            if(initial==null){initial=now;}
-            else if(!sameContext(initial,now)||now.open!=initial.open||now.screen!=initial.screen){
+            if(initial==null){initial=now;initialOrigin=origin;}
+            else if(!sameContext(initial,now)||now.open!=initial.open||now.screen!=initial.screen
+                    ||(initialOrigin==null?origin!=null:!initialOrigin.matches(origin))){
                 throw new IllegalStateException("原容器确认期间玩家或界面已变化");
             }
         }
         return origin;
     }
     Ticket close(Object originalScreen,ModularOrigin serverClosedWindow)throws ReflectiveOperationException {
+        return close(originalScreen,serverClosedWindow,false);
+    }
+    Ticket closeEntry(Object screen,Map<String,Object> permit,boolean remote)throws ReflectiveOperationException {
+        if(initial==null||initial.screen!=screen||!access.treeEntry()){throw new IllegalStateException("缺少本树的窗口确认");}
+        return close(screen,closedModularWindow(permit),remote);
+    }
+    private Ticket close(Object originalScreen,ModularOrigin serverClosedWindow,boolean remote)throws ReflectiveOperationException {
         thread();if(attempted){throw new IllegalStateException("本次窗口关闭已尝试；不重复发送，请核对当前界面");}
         if(originalScreen==null){throw new IllegalArgumentException("缺少当前合成树");}
         Snapshot before=access.snapshot(originalScreen);preflight(before,originalScreen);
         Snapshot confirmed=access.snapshot(originalScreen);preflight(confirmed,originalScreen);
         if(!sameContext(before,confirmed)||before.open!=confirmed.open){throw new IllegalStateException("关闭前玩家、世界或窗口已变化；未关闭窗口");}
         ModularOrigin local=modularOrigin(originalScreen);
-        if(serverClosedWindow==null?local!=null:!serverClosedWindow.matches(local)){
+        if(remote?serverClosedWindow!=null:serverClosedWindow==null?local!=null:!serverClosedWindow.matches(local)){
             throw new IllegalStateException("原机器窗口与服务端关闭确认不符；未再次关闭");
         }
         current=new Ticket(this,originalScreen,before);attempted=true;
         try{
             // 启动票据要求服务端已在默认容器。禁止再用 NEI 占位窗口号发关闭包。
-            if(serverClosedWindow!=null||access.taskStart()){access.closeLocal(before.player);}
+            if(remote){access.closeRemote(before.player,local);}
+            else if(serverClosedWindow!=null||access.treeEntry()){access.closeLocal(before.player);}
             else{access.close(before.player);}
             if(!valid(current)){throw new IllegalStateException("原生窗口关闭尚未确认；不重复关闭，未开始任务");}
             return current;
@@ -179,7 +197,7 @@ public final class ConfigurationContainerHandoff {
         thread();if(ticket==null||ticket!=current||ticket.owner!=this||ticket.revoked){return false;}
         try{
             Snapshot now=access.snapshot(ticket.originalScreen);
-            boolean valid=sameContext(ticket.before,now)&&base(now)&&now.screen==null&&now.open==now.defaults&&now.windowId==0;
+            boolean valid=access.sameWindowGeneration()&&sameContext(ticket.before,now)&&base(now)&&now.screen==null&&now.open==now.defaults&&now.windowId==0;
             if(!valid){ticket.revoked=true;}return valid;
         }catch(ReflectiveOperationException|RuntimeException|LinkageError failure){ticket.revoked=true;throw failure;}
     }
@@ -238,14 +256,78 @@ public final class ConfigurationContainerHandoff {
             return container==other.container&&network==other.network&&sync==other.sync&&active==other.active
                     &&inverse==other.inverse&&networkId==other.networkId&&client==other.client;
         }
-        void close(Object player)throws ReflectiveOperationException {
+        void close(Object player)throws ReflectiveOperationException {close(player,false);}
+        void close(Object player,boolean send)throws ReflectiveOperationException {
             if(!same(capture(container,player,client))){throw new IllegalStateException("原 MUI2 同步会话已变化");}
             Class<?> playerType=Class.forName("net.minecraft.entity.player.EntityPlayer");
             network.getClass().getMethod("closeContainer",int.class,boolean.class,playerType,boolean.class)
-                    .invoke(network,networkId,true,player,false);
+                    .invoke(network,networkId,true,player,send);
             if(active.containsKey(networkId)||inverse.containsKey(sync)||!Boolean.TRUE.equals(ReflectiveAccess.call(sync,"isDisposed"))
                     ||client&&(!active.isEmpty()||!inverse.isEmpty())){
                 throw new IllegalStateException("原 MUI2 窗口关闭未确认；不会重试");
+            }
+        }
+    }
+    static void beforeTree(Object minecraft,Object source,TreeWindowTransactions transactions)throws ReflectiveOperationException {
+        Object player=ReflectiveAccess.field(minecraft,"thePlayer","field_71439_g");
+        Object bag=ReflectiveAccess.field(player,"inventory","field_71071_by");
+        if(ReflectiveAccess.field(bag,"itemStack","field_70457_g")!=null){
+            throw new IllegalStateException("请先放回光标上的物品，再打开合成树");
+        }
+        Object open=ReflectiveAccess.field(player,"openContainer","field_71070_bA");
+        if(!ReflectiveAccess.clean(open)||Class.forName("net.minecraft.client.gui.inventory.GuiContainer").isInstance(source)
+                &&!ReflectiveAccess.cleanGui(source)){throw new IllegalStateException("请先结束原窗口拖放，再打开合成树");}
+        checkEditor(source);
+        ReflectiveAccess.checkClicks(transactions,open);
+    }
+    static void rememberTree(Object minecraft,Object tree,TreeWindowTransactions transactions)throws ReflectiveOperationException {
+        Object player=ReflectiveAccess.field(minecraft,"thePlayer","field_71439_g");
+        Object open=ReflectiveAccess.field(player,"openContainer","field_71070_bA");
+        int id=((Number)ReflectiveAccess.field(open,"windowId","field_75152_c")).intValue();
+        transactions.rememberTree(tree,id,ReflectiveAccess.checkClicks(transactions,open));
+    }
+    static void checkEditor(Object source)throws ReflectiveOperationException {
+        if(source==null){return;}
+        String reason="请先完成或取消原窗口编辑，再打开合成树";
+        for(Class<?> type=source.getClass();type!=null&&type!=Object.class;type=type.getSuperclass()){
+            String name=type.getName();
+            if(name.equals("net.minecraft.client.gui.inventory.GuiEditSign")
+                    ||name.equals("net.minecraft.client.gui.GuiCommandBlock")
+                    ||name.equals("net.minecraft.client.gui.GuiScreenBook")
+                    &&Boolean.TRUE.equals(ReflectiveAccess.field(source,"bookIsModified","field_146481_r"))){
+                throw new IllegalStateException(reason);
+            }
+            // 只看界面直接声明的编辑状态和原生输入框，不遍历机器、世界或控件树。
+            for(Field field:type.getDeclaredFields()){
+                if(java.lang.reflect.Modifier.isStatic(field.getModifiers())){continue;}
+                if(field.getType()==boolean.class&&(field.getName().equals("hasUnsavedChanges")||field.getName().equals("modified"))){
+                    field.setAccessible(true);
+                    if(field.getBoolean(source)){throw new IllegalStateException(reason);}
+                }
+                for(Class<?> widget=field.getType();widget!=null;widget=widget.getSuperclass()){
+                    if(!widget.getName().equals("net.minecraft.client.gui.GuiTextField")){continue;}
+                    field.setAccessible(true);Object input=field.get(source);
+                    if(input!=null&&Boolean.TRUE.equals(RemoteWindow.read(input,"isFocused","func_146206_l"))){
+                        throw new IllegalStateException(reason);
+                    }
+                    break;
+                }
+            }
+        }
+        Object cursor,focused;
+        if(MODULAR_SCREEN.equals(source.getClass().getName())){
+            cursor=ReflectiveAccess.call(ReflectiveAccess.call(source,"getContext"),"getCursor");
+            focused=ReflectiveAccess.call(cursor,"getFocused");
+        }else if(MUI2_SCREEN.equals(source.getClass().getName())){
+            cursor=ReflectiveAccess.call(ReflectiveAccess.call(source,"getScreen"),"getContext");
+            Object location=ReflectiveAccess.call(cursor,"getFocusedWidget");
+            focused=location==null?null:ReflectiveAccess.call(location,"getElement");
+        }else{return;}
+        if(Boolean.TRUE.equals(ReflectiveAccess.call(cursor,"hasDraggable"))){throw new IllegalStateException(reason);}
+        for(Class<?> type=focused==null?null:focused.getClass();type!=null;type=type.getSuperclass()){
+            if(type.getName().equals("com.gtnewhorizons.modularui.common.widget.textfield.BaseTextFieldWidget")
+                    ||type.getName().equals("com.cleanroommc.modularui.widgets.textfield.BaseTextFieldWidget")){
+                throw new IllegalStateException(reason);
             }
         }
     }
@@ -253,16 +335,22 @@ public final class ConfigurationContainerHandoff {
         private final Object minecraft;
         private final Class<?> treeType,emptyType,clientPlayerType,worldType,defaultType;
         private Object modularSource,modularContainer,modularContext;
-        private final boolean taskStart;
+        private final boolean treeEntry;
+        private final TreeWindowTransactions transactions;
+        private long generation=-1;
         private final Object[] parents=new Object[8],parentContainers=new Object[8];
         private int parentCount=-1;
         private Mui2Window mui2Window;
-        @Override public boolean taskStart(){return taskStart;}
+        private boolean remoteClose;
+        @Override public boolean treeEntry(){return treeEntry;}
+        @Override public boolean sameWindowGeneration()throws ReflectiveOperationException {
+            return !treeEntry||transactions.unchanged(generation)&&(!remoteClose||transactions==TreeWindowTransactions.current(minecraft));
+        }
         @Override public void detachTaskParent(Object tree)throws ReflectiveOperationException {
             if(parentCount>0&&field(tree,"prevGui")==parents[0]){NeiTreeBridge.detachTaskParent(tree);}
         }
-        ReflectiveAccess(Object minecraft,boolean taskStart)throws ReflectiveOperationException {
-            this.taskStart=taskStart;
+        ReflectiveAccess(Object minecraft,TreeWindowTransactions transactions)throws ReflectiveOperationException {
+            this.transactions=transactions;this.treeEntry=transactions!=null;
             if(minecraft==null){throw new IllegalArgumentException("缺少Minecraft客户端");}this.minecraft=minecraft;
             treeType=Class.forName("codechicken.nei.bookmark.tree.GuiCraftingTree");emptyType=Class.forName("codechicken.nei.util.EmptyContainer");
             clientPlayerType=Class.forName("net.minecraft.client.entity.EntityClientPlayerMP");worldType=Class.forName("net.minecraft.client.multiplayer.WorldClient");
@@ -301,11 +389,35 @@ public final class ConfigurationContainerHandoff {
         @Override public void close(Object expectedPlayer)throws ReflectiveOperationException {
             close(expectedPlayer,"closeScreen","func_71053_j");
         }
+        @Override public void closeRemote(Object expectedPlayer,ModularOrigin origin)throws ReflectiveOperationException {
+            remoteClose=true;
+            if(transactions!=TreeWindowTransactions.current(minecraft)){throw new IllegalStateException("联机连接已变化");}
+            if(mui2Window!=null){
+                transactions.checkModular(origin.windowId,generation);
+                closeLocal(expectedPlayer,true);
+                transactions.closed(origin.windowId);
+                return;
+            }else if(transactions.needsClose(origin==null?0:origin.windowId,generation)){
+                // 原生 closeScreen 会发送当前 NEI 占位号 0。只为仍活跃的原窗口发送一次真实编号。
+                Object handler=RemoteWindow.read(minecraft,"getNetHandler","func_147114_u");
+                Object packet=Class.forName("net.minecraft.network.play.client.C0DPacketCloseWindow")
+                        .getConstructor(int.class).newInstance(origin.windowId);
+                ConfigurationClient.NativeUi.method(handler.getClass(),new Class<?>[]{Class.forName("net.minecraft.network.Packet")},
+                        "addToSendQueue","func_147297_a").invoke(handler,packet);
+            }
+            closeLocal(expectedPlayer,false);
+        }
         @Override public void closeLocal(Object expectedPlayer)throws ReflectiveOperationException {
-            // 服务端已关闭真实机器容器。只结束本地 MUI2 同步会话和 NEI 占位。
+            closeLocal(expectedPlayer,false);
+            if(treeEntry&&parentCount>0&&parentContainers[parentCount-1]!=null){
+                int id=((Number)field(parentContainers[parentCount-1],"windowId","field_75152_c")).intValue();
+                transactions.serverClosed(id);
+            }
+        }
+        private void closeLocal(Object expectedPlayer,boolean send)throws ReflectiveOperationException {
             if(mui2Window!=null){
                 Object tree=field(minecraft,"currentScreen","field_71462_r");
-                mui2Window.close(expectedPlayer);
+                mui2Window.close(expectedPlayer,send);
                 Object visible=field(minecraft,"currentScreen","field_71462_r");
                 if(visible==null){return;}
                 if(visible!=tree){throw new IllegalStateException("关闭时界面已切换；未关闭新界面");}
@@ -321,21 +433,33 @@ public final class ConfigurationContainerHandoff {
         }
         @Override public ModularOrigin modularOrigin(Object screen)throws ReflectiveOperationException {
             if(screen==null||screen.getClass()!=treeType){return null;}
+            if(treeEntry){
+                Object player=field(minecraft,"thePlayer","field_71439_g");
+                long now=checkClicks(transactions,field(player,"inventoryContainer","field_71069_bz"));
+                if(generation>=0&&generation!=now){throw new IllegalStateException("原窗口已被替换");}
+                transactions.verifyTree(screen,now);
+                generation=now;
+            }
             Object source=field(screen,"prevGui");
             int depth=0;
             for(;source!=null&&depth<parents.length;depth++){
                 String type=source.getClass().getName();
                 boolean modular=MODULAR_SCREEN.equals(type)||MUI2_SCREEN.equals(type);
                 boolean detail=recipePage(source)||source.getClass()==treeType;
-                if(taskStart){
+                if(treeEntry){
                     if(!modular&&!Class.forName("net.minecraft.client.gui.inventory.GuiContainer").isInstance(source)){
-                        throw new IllegalStateException("原界面不是可核实的容器，请从背包重新打开合成树");
+                        if(parentCount>=0&&(parentCount!=depth+1||parents[depth]!=source)){
+                            throw new IllegalStateException("原树返回界面已变化");
+                        }
+                        parents[depth]=source;parentCount=depth+1;
+                        return null;
                     }
                     Object container=field(source,"inventorySlots","field_147002_h");
                     if(!Class.forName("net.minecraft.inventory.Container").isInstance(container)
                             ||!clean(container)||!cleanGui(source)){
                         throw new IllegalStateException("请先结束原容器或配方页的拖拽、放回物品，再开始任务");
                     }
+                    checkClicks(transactions,container);
                     if(detail&&(container.getClass()!=emptyType||!Integer.valueOf(0).equals(field(container,"windowId","field_75152_c")))){
                         throw new IllegalStateException("中间配方页不再使用原生空窗口，未关闭容器");
                     }
@@ -350,6 +474,7 @@ public final class ConfigurationContainerHandoff {
                             Object player=field(minecraft,"thePlayer","field_71439_g");
                             int id=((Number)field(container,"windowId","field_75152_c")).intValue();
                             if(container==field(player,"inventoryContainer","field_71069_bz")&&id==0){return null;}
+                            if(id==0){return null;}
                             String containerType=container.getClass().getName();
                             if(MODULAR_CONTAINER.equals(containerType)||MUI2_CONTAINER.equals(containerType)
                                     ||emptyType.isInstance(container)||defaultType.isInstance(container)){
@@ -392,7 +517,7 @@ public final class ConfigurationContainerHandoff {
                 if(!detail){return null;}
                 source=field(source,"prevGui");
             }
-            if(taskStart){
+            if(treeEntry){
                 if(source!=null||parentCount>=0&&parentCount!=depth){throw new IllegalStateException("原树来源超限或已变化");}
                 parentCount=depth;
             }
@@ -400,6 +525,11 @@ public final class ConfigurationContainerHandoff {
         }
         private static Object call(Object target,String name)throws ReflectiveOperationException {
             return method(target.getClass(),name).invoke(target);
+        }
+        private static long checkClicks(TreeWindowTransactions transactions,Object container)throws ReflectiveOperationException {
+            int id=((Number)field(container,"windowId","field_75152_c")).intValue();
+            short action=((Number)field(container,"transactionID","field_75150_e")).shortValue();
+            return transactions.check(id,action);
         }
         private static boolean cleanGui(Object screen)throws ReflectiveOperationException {
             Object selected=field(screen,"dragSplittingSlots","field_147008_s");
@@ -409,7 +539,7 @@ public final class ConfigurationContainerHandoff {
         }
         private static boolean clean(Object container)throws ReflectiveOperationException {
             if(container==null||!Integer.valueOf(0).equals(field(container,"dragEvent","field_94536_g"))){return false;}
-            Object slots=field(container,"dragSlots","field_94537_h");return slots!=null&&slots.getClass()==HashSet.class&&((HashSet<?>)slots).isEmpty();
+            Object slots=field(container,"dragSlots","field_94537_h");return slots instanceof Set<?>&&((Set<?>)slots).isEmpty();
         }
         private static Method method(Class<?> type,String...names)throws NoSuchMethodException {
             for(String name:names){try{return type.getMethod(name);}catch(NoSuchMethodException missing){/* 匹配精确发行的另一映射。 */}}throw new NoSuchMethodException(names[0]);

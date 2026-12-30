@@ -61,6 +61,35 @@ public final class TaskRuntimeHostRemoteLifecycleTest {
         check(host.endConfiguration(token),"配置可退出");
         tick.invoke(host,client);
         check(host.snapshot().get("configurationToken")==null,"配置结束应释放租约");
+        String key=(String)snapshot.get("worldKey");
+        Player player=client.field_71439_g;
+        for(boolean dual:new boolean[]{false,true}){
+            Field protocol=RemoteProtocolClient.class.getDeclaredField("state");protocol.setAccessible(true);
+            protocol.setInt(null,dual?1:2);
+            for(boolean task:new boolean[]{false,true}){
+                Object placeholder=new Object();
+                player.openContainer=placeholder;
+                String entry=host.requestTreeEntry(key,episode,player.id.toString(),0,null,placeholder,task);
+                tick.invoke(host,client);
+                check("CLIENT_CLOSE".equals(host.treeContainerCloseStatus(entry).get("state"))
+                        &&Boolean.FALSE.equals(host.snapshot().get("defaultContainerReady")),"本树占位可交接，不能提前执行");
+                player.openContainer=player.inventoryContainer;
+                if(task){
+                    tick.invoke(host,client);
+                    check("READY".equals(host.treeContainerCloseStatus(entry).get("state")),"后续联机 tick 确认真实默认容器");
+                    host.cancelTreeContainerClose(entry);
+                }else{
+                    String lease=host.beginTreeConfiguration();tick.invoke(host,client);
+                    check(host.configurationReady(lease),"归还占位后联机配置可用");
+                    host.endConfiguration(lease);tick.invoke(host,client);
+                }
+            }
+        }
+        player.openContainer=new Object();
+        String stale=host.requestTreeEntry(key,episode,player.id.toString(),0,null,player.openContainer,false);
+        player.openContainer=new Object();tick.invoke(host,client);
+        check("REJECTED".equals(host.treeContainerCloseStatus(stale).get("state")),"外来占位不可借用关闭请求");
+        player.openContainer=player.inventoryContainer;
         String handoff=host.requestTreeContainerClose((String)snapshot.get("worldKey"),episode,client.field_71439_g.id.toString(),0);
         client.field_71439_g.openContainer=new Object();
         tick.invoke(host,client);
@@ -130,6 +159,7 @@ public final class TaskRuntimeHostRemoteLifecycleTest {
         String field_78845_b="127.0.0.1:25565";
         boolean single;
         public boolean func_71356_B(){return single;}
+        public Object func_147114_u(){return this;}
         public Object func_147104_D(){return this;}
     }
     public static final class Player{

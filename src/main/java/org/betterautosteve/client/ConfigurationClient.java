@@ -381,7 +381,7 @@ public final class ConfigurationClient implements AutoCloseable {
                 if(!mouse&&((Number)Class.forName("org.lwjgl.input.Keyboard").getMethod("getEventKey").invoke(null)).intValue()==1){
                     if(configurationEntry!=null){
                         if(configurationEntry.review!=null){host.dismissBindings(configurationEntry.review);}
-                        host.cancelTreeContainerClose(configurationEntry.request);configurationEntry=null;
+                        releaseConfigurationEntry(configurationEntry);configurationEntry=null;
                     }
                     taskControls.cancelPendingEntry();notice="已取消窗口确认；未开始任务";ui.chat(notice);
                 }
@@ -479,6 +479,29 @@ public final class ConfigurationClient implements AutoCloseable {
                 &&NativeUi.field(hit.getClass(),"blockY","field_72312_c").getInt(hit)==nativeRequest.y
                 &&NativeUi.field(hit.getClass(),"blockZ","field_72309_d").getInt(hit)==nativeRequest.z;
         return manualOpenPressed;
+    }
+    private Object resumingTree;
+    @SubscribeEvent public void connected(cpw.mods.fml.common.network.FMLNetworkEvent.ClientConnectedToServerEvent event){
+        try{TreeWindowTransactions.attach(event.getClass().getField("manager").get(event));}
+        catch(ReflectiveOperationException|RuntimeException|LinkageError error){log.warn("无法监听原生窗口点击回执",error);}
+    }
+    @SubscribeEvent(priority=cpw.mods.fml.common.eventhandler.EventPriority.HIGHEST)
+    public void enteringTree(net.minecraftforge.client.event.GuiOpenEvent event){
+        Object target;
+        try{target=event.getClass().getField("gui").get(event);}
+        catch(ReflectiveOperationException|RuntimeException|LinkageError error){log.warn("无法识别目标界面",error);return;}
+        if(!NeiTreeBridge.isTreeScreen(target)||target==resumingTree){return;}
+        try{
+            if(session.phase()!=ConfigurationSession.Phase.CLOSED||saving!=null||bindingSaving!=null
+                    ||serialSaving!=null||profileIo!=null||configurationEntry!=null||taskControls.pendingEntry(ui.screen())){
+                throw new IllegalStateException("请先完成或取消当前编辑，等待保存或窗口确认");
+            }
+            TreeWindowTransactions transactions=TreeWindowTransactions.current(ui.minecraft);
+            ConfigurationContainerHandoff.beforeTree(ui.minecraft,ui.screen(),transactions);
+            ConfigurationContainerHandoff.rememberTree(ui.minecraft,target,transactions);
+        }catch(ReflectiveOperationException|RuntimeException|LinkageError error){
+            event.setCanceled(true);notice="合成树未打开："+rootMessage(error);ScreenNotice.show(notice);
+        }
     }
     private void begin() throws Exception {
         long performanceStarted=System.nanoTime();
@@ -4692,7 +4715,8 @@ public final class ConfigurationClient implements AutoCloseable {
             Object search=NativeUi.field(source.getClass(),"searchField").get(source);
             String text=String.valueOf(NativeUi.method(search.getClass(),new Class<?>[0],"getText","func_146179_b").invoke(search));
             boolean focused=Boolean.TRUE.equals(NativeUi.method(search.getClass(),new Class<?>[0],"isFocused","func_146206_l").invoke(search));
-            ui.display(source);
+            resumingTree=source;
+            try{ui.display(source);}finally{resumingTree=null;}
             Object restored=NativeUi.field(source.getClass(),"searchField").get(source);
             NativeUi.method(restored.getClass(),new Class<?>[]{String.class},"setText","func_146180_a").invoke(restored,text);
             NativeUi.method(restored.getClass(),new Class<?>[]{boolean.class},"setFocused","func_146195_b").invoke(restored,focused);
@@ -5048,10 +5072,10 @@ public final class ConfigurationClient implements AutoCloseable {
                 throw new IllegalStateException("捕获期间书签组内容已变化；未启动配置");
             }
             requireNativeIdentity(identity,state);
-            ConfigurationContainerHandoff handoff=new ConfigurationContainerHandoff(ui.minecraft);
+            ConfigurationContainerHandoff handoff=ConfigurationContainerHandoff.forEntry(ui.minecraft,TreeWindowTransactions.current(ui.minecraft));
             ConfigurationContainerHandoff.ModularOrigin origin=handoff.modularOrigin(screen);
-            String request=host.requestTreeContainerClose(string(state,"worldKey"),string(state,"episode"),string(state,"playerUuid"),
-                    ((Number)state.get("dimension")).intValue(),origin);
+            String request=host.requestTreeEntry(string(state,"worldKey"),string(state,"episode"),string(state,"playerUuid"),
+                    ((Number)state.get("dimension")).intValue(),origin,handoff.placeholder(),false);
             if(request==null){throw new IllegalStateException("当前控制权忙或窗口尚未关闭；请查看原处提示");}
             configurationEntry=new PendingConfigurationEntry(screen,snapshot,routes,state,request,reviewNodeId,reviewRecipeId,handoff,sourceGroup,sourceScope);
             tree.blockInput(screen);blockedEntryScreen=screen;
@@ -5143,17 +5167,24 @@ public final class ConfigurationClient implements AutoCloseable {
             }
         }
     }
+    private void releaseConfigurationEntry(PendingConfigurationEntry pending){
+        if(host.revokeTreeContainerClose(pending.request)&&pending.confirmedOrigin){
+            try{pending.handoff.detachTaskParent(pending.screen);}
+            catch(ReflectiveOperationException|RuntimeException|LinkageError failure){log.warn("无法清除已关闭的原窗口",failure);}
+        }
+    }
     private void serviceConfigurationEntry()throws ReflectiveOperationException {
         PendingConfigurationEntry pending=configurationEntry;if(pending==null){return;}
         try{
             Map<String,Object> state=host.snapshot();
             if(ui.screen()!=pending.screen||!pending.matches(state)){
-                throw new IllegalStateException("窗口、世界或玩家已变化，或确认超时；未关闭窗口，不重复请求");
+                throw new IllegalStateException("合成树、世界或玩家已变化，原请求已撤销");
             }
             Map<String,Object> result=host.treeContainerCloseStatus(pending.request);
             if("WAITING".equals(result.get("state"))){return;}
             if("CONFIRM_ORIGIN".equals(result.get("state"))){
                 if(!pending.confirmedOrigin){
+                    verifyConfigurationSource(pending);
                     if(!host.confirmModularTreeClose(pending.request,pending.handoff.modularOrigin(pending.screen))){
                         throw new IllegalStateException("原机器窗口已变化；未关闭窗口");
                     }
@@ -5161,9 +5192,9 @@ public final class ConfigurationClient implements AutoCloseable {
                 }
                 return;
             }
-            if(!"READY".equals(result.get("state"))){throw new IllegalStateException(String.valueOf(result.get("reason")));}
+            if(!"READY".equals(result.get("state"))&&!"CLIENT_CLOSE".equals(result.get("state"))){throw new IllegalStateException(String.valueOf(result.getOrDefault("reason","原窗口确认已失效")));}
             configurationEntry=null;
-            importPlanAfterContainerReady(pending,ConfigurationContainerHandoff.closedModularWindow(result));
+            importPlanAfterContainerReady(pending,result);
             pendingBindingReport=pending.review;editingIssue=pending.issue;
             pendingReviewNodeId=pending.reviewNodeId;
             pendingReviewRecipeId=pending.reviewRecipeId;
@@ -5171,7 +5202,7 @@ public final class ConfigurationClient implements AutoCloseable {
             // 导入在服务器确认之后仍可能失败，撤销原请求才能在同一棵树重试。
             configurationEntry=null;
             if(pending.review!=null){host.dismissBindings(pending.review);}
-            host.cancelTreeContainerClose(pending.request);
+            releaseConfigurationEntry(pending);
             notice="配置未开始："+String.valueOf(error.getMessage());taskControls.entryNotice(notice);ui.chat(notice);
         }
     }
@@ -5194,8 +5225,20 @@ public final class ConfigurationClient implements AutoCloseable {
             return "READY".equals(state.get("hostState"));
         }
     }
-    private void importPlanAfterContainerReady(PendingConfigurationEntry entry,ConfigurationContainerHandoff.ModularOrigin closedModularWindow) throws Exception {
-        Object screen=entry.screen;ExecutionPlan expectedPlan=entry.plan;
+    private NeiSupplyCatalog.OpenGroup verifyConfigurationSource(PendingConfigurationEntry entry)throws Exception {
+        Object screen=entry.screen;
+        NeiSupplyCatalog.OpenGroup source=NeiSupplyCatalog.openGroup(screen);
+        if(!sameEntrySource(entry.sourceGroup,entry.sourceScope,NeiSupplyCatalog.nativeTreeGroup(screen),source.scope)){
+            throw new IllegalStateException("书签组或路线范围在确认期间已变化；未启动配置");
+        }
+        RecipeTreeSnapshot currentSnapshot=captureTreeSnapshot(screen,java.util.UUID.randomUUID().toString());
+        if(!entry.snapshot.sameTree(currentSnapshot)||!currentSnapshot.matchesConfigurationTree(entry.plan,entry.routes.workbenches)){
+            throw new IllegalStateException("确认窗口期间合成树节点、数量或配方身份已变化；未关闭原窗口");
+        }
+        return source;
+    }
+    private void importPlanAfterContainerReady(PendingConfigurationEntry entry,Map<String,Object> permit) throws Exception {
+        Object screen=entry.screen;
         if(saving!=null||bindingSaving!=null||session.phase()!=ConfigurationSession.Phase.CLOSED){throw new IllegalStateException("请先退出配置或等待保存");}
         if(!tree.inputFailure().isEmpty()){tree.close();tree=createTreeBridge();}
         Map<String,Object> state=host.snapshot();String world=string(state,"worldKey"),episode=string(state,"episode"),player=string(state,"playerUuid");
@@ -5203,14 +5246,7 @@ public final class ConfigurationClient implements AutoCloseable {
         if(!readiness.isEmpty()){throw new IllegalStateException(readiness);}
         if(world==null||episode==null||player==null||!(state.get("dimension") instanceof Integer)){throw new IllegalStateException("当前世界身份正在重新核对；请原处稍候，未开始配置或任务");}
         Object[] identity=nativeIdentity();
-        NeiSupplyCatalog.OpenGroup source=NeiSupplyCatalog.openGroup(screen);
-        if(!sameEntrySource(entry.sourceGroup,entry.sourceScope,NeiSupplyCatalog.nativeTreeGroup(screen),source.scope)){
-            throw new IllegalStateException("书签组或路线范围在确认期间已变化；未启动配置");
-        }
-        RecipeTreeSnapshot currentSnapshot=captureTreeSnapshot(screen,java.util.UUID.randomUUID().toString());
-        if(!entry.snapshot.sameTree(currentSnapshot)||!currentSnapshot.matchesConfigurationTree(expectedPlan,entry.routes.workbenches)){
-            throw new IllegalStateException("确认窗口期间合成树节点、数量或配方身份已变化；未关闭原窗口");
-        }
+        NeiSupplyCatalog.OpenGroup source=verifyConfigurationSource(entry);
         NeiPlanAdapter.RouteSelections routes=entry.routes;
         ExecutionPlan plan=routes.plan;List<WorkbenchSelection> choices=routes.workbenches;
         List<FurnaceSelection> machines=legacyFurnaceChoices(routes);List<GenericMachineSelection> generic=routes.machines;
@@ -5220,7 +5256,7 @@ public final class ConfigurationClient implements AutoCloseable {
         if(treeRenderer==null){treeRenderer=new TreeConfigurationRenderer(ui);}
         tree.bind(screen,plan);requireNativeIdentity(identity,state);if(ui.screen()!=screen){throw new IllegalStateException("导入时当前树已变化");}
         ConfigurationContainerHandoff handoff=entry.handoff;
-        ConfigurationContainerHandoff.Ticket ticket=handoff.close(screen,closedModularWindow);
+        ConfigurationContainerHandoff.Ticket ticket=handoff.closeEntry(screen,permit,host.remoteSession());
         tree.detachClosedParent(screen);
         bindings=imported;bindingBaseline=imported;autoRestorePending=true;persistenceFailed=false;workbenchChoices=choices;furnaceChoices=machines;machineChoices=generic;nodeIndex=0;roleIndex=0;clearRead();
         treeMachineOutputs=routes.machineOutputs;
@@ -5232,7 +5268,7 @@ public final class ConfigurationClient implements AutoCloseable {
             String failure=session.reason();treeHandoff=null;treeHandoffTicket=null;stopTree();displayReturnedTree(screen);
             throw new IllegalStateException(failure);
         }
-        notice="正在关闭原容器并等待服务端确认；随后显示本树配置，未移动物品";
+        notice="正在核对默认容器和控制权，随后显示本树配置";
     }
     interface ConfigurationRouteCapture { NeiPlanAdapter.RouteSelections capture()throws ReflectiveOperationException; }
     static boolean hasWorkbenchRecipe(ExecutionPlan plan){

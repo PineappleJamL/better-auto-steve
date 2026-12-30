@@ -2575,6 +2575,10 @@ public final class TaskRuntimeHost implements AutoCloseable {
     }
     String requestTreeContainerClose(String worldKey,String runningEpisode,String playerUuid,int dimension,
             ConfigurationContainerHandoff.ModularOrigin modularOrigin,boolean taskStart){
+        return requestTreeEntry(worldKey,runningEpisode,playerUuid,dimension,modularOrigin,null,taskStart);
+    }
+    String requestTreeEntry(String worldKey,String runningEpisode,String playerUuid,int dimension,
+            ConfigurationContainerHandoff.ModularOrigin modularOrigin,Object placeholder,boolean taskStart){
         walkLock.lock();try{
             if(closed||blocked||feedbackUnavailable||configurationLease!=null||nativeWindow!=null||nativeWindowPending!=null||treeClose!=null
                     ||!"READY".equals(published.get("hostState"))||!java.util.Objects.equals(worldKey,published.get("worldKey"))
@@ -2582,6 +2586,9 @@ public final class TaskRuntimeHost implements AutoCloseable {
                     ||!(published.get("dimension") instanceof Number)||dimension!=((Number)published.get("dimension")).intValue()){return null;}
             treeClose=new TreeCloseRequest(worldKey,runningEpisode,playerUuid,dimension);
             treeClose.taskStart=taskStart;
+            // 占位引用仅由远程会话的客户端线程使用，集成服务端不持有客户端对象。
+            if(remoteSession()){treeClose.placeholder=placeholder;}
+            treeClose.strict=placeholder!=null||taskStart||modularOrigin!=null;
             treeClose.modularOrigin=modularOrigin;
             treeCloseStatus=treeCloseData(treeClose,"WAITING","等待服务端确认原窗口和空光标；未关闭窗口");
             configuredStartPending=null;epochArchive=null;walkRequest=null;Command stale=commands.getAndSet(null);
@@ -2631,23 +2638,40 @@ public final class TaskRuntimeHost implements AutoCloseable {
                     ||!request.playerUuid.equals(String.valueOf(call(player,"getUniqueID","func_110124_au")))||request.dimension!=((Number)field(player,"dimension","field_71093_bK")).intValue()){
                 throw new IllegalStateException("原玩家、世界或窗口交接代次已变化；未关闭窗口");}
             if(!request.suspended){pauseSerialRoute();runtime.pause();request.suspended=true;}
+            if(clientMovementOwned){treeCloseStatus=treeCloseData(request,"WAITING","等待自动输入释放；未关闭窗口");return true;}
             if(remoteSession()){
+                if(request.placeholder!=null){
+                    Object open=field(player,"openContainer","field_71070_bA");
+                    if(open==request.placeholder){
+                        if(request.restored){throw new IllegalStateException("默认容器恢复后原窗口又发生变化");}
+                        treeCloseStatus=treeCloseData(request,"CLIENT_CLOSE","请客户端复核并归还本树占位");
+                        return true;
+                    }
+                    if(!defaultContainerReady()){throw new IllegalStateException("当前容器或光标已变化，未授权关闭");}
+                    request.restored=true;
+                }
                 if(!defaultContainerReady()){treeCloseStatus=treeCloseData(request,"WAITING","等待远程原生窗口关闭并同步默认容器");return true;}
                 treeCloseStatus=treeCloseData(request,"READY","远程原生窗口已关闭，等待客户端确认");
                 return true;
             }
-            if(clientMovementOwned){treeCloseStatus=treeCloseData(request,"WAITING","等待自动输入释放；未关闭窗口");return true;}
             Object defaults=field(player,"inventoryContainer","field_71069_bz"),open=field(player,"openContainer","field_71070_bA"),bag=field(player,"inventory","field_71071_by");
             int windowId=open==null?-1:((Number)field(open,"windowId","field_75152_c")).intValue();
             String type=open==null?"":open.getClass().getName();
             if(request.closedModular){
-                if(!defaultContainerReady()||request.taskStart&&!transactionReady(defaults)){
+                if(!defaultContainerReady()||!transactionReady(defaults)){
                     throw new IllegalStateException("原窗口关闭后默认容器已变化或仍有操作待确认");
                 }
                 return true;
             }
             boolean hasOrigin=request.modularOrigin!=null;
-            boolean matches=hasOrigin?request.modularOrigin.matches(type,windowId):request.taskStart?open==defaults:
+            // 普通窗口可能已由原模组收起。只在首次观察即为干净默认容器时接受，禁止改认中途替换的窗口。
+            if(hasOrigin&&request.container==null&&open==defaults&&defaultContainerReady()&&transactionReady(defaults)
+                    &&!ConfigurationContainerHandoff.MUI2_CONTAINER.equals(request.modularOrigin.type)){
+                request.closedModular=true;
+                treeCloseStatus=treeCloseData(request,"READY","原容器已经关闭，仅归还本地占位");
+                return true;
+            }
+            boolean matches=hasOrigin?request.modularOrigin.matches(type,windowId):request.strict?open==defaults:
                     "net.minecraft.inventory.ContainerPlayer".equals(type)||"net.minecraft.inventory.ContainerChest".equals(type)
                     ||"net.minecraft.inventory.ContainerFurnace".equals(type);
             if(!matches){
@@ -2658,7 +2682,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
             if(defaults==null||bag==null||field(bag,"itemStack","field_70457_g")!=null||!cleanContainer(defaults)||!cleanContainer(open)
                     ||open==defaults&&windowId!=0||open!=defaults&&(windowId<1||windowId>100)){
                 throw new IllegalStateException("服务端光标有物品、拖拽未结束或窗口号无效；请放回物品并正常关闭原界面，未关闭窗口");}
-            if(request.taskStart&&(!transactionReady(defaults)||open!=defaults&&!transactionReady(open))){
+            if(!transactionReady(defaults)||open!=defaults&&!transactionReady(open)){
                 throw new IllegalStateException("原容器仍有操作等待确认，请完成后再开始任务");
             }
             if(request.container==null){request.container=open;request.windowId=windowId;request.originalPlayer=player;request.originalWorld=world;}
@@ -2678,7 +2702,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
                             ||!Boolean.FALSE.equals(call(context,"isClientOnly"))){
                         throw new IllegalStateException("原机器窗口的服务端玩家或上下文不匹配");
                     }
-                }else if(!request.taskStart||open==defaults||!Class.forName("net.minecraft.inventory.Container").isInstance(open)){
+                }else if(open==defaults||!Class.forName("net.minecraft.inventory.Container").isInstance(open)){
                     throw new IllegalStateException("窗口来源不属于本次启动");
                 }
                 if(!request.closeApproved){
@@ -2716,8 +2740,8 @@ public final class TaskRuntimeHost implements AutoCloseable {
         Object container,originalPlayer,originalWorld;int windowId;boolean suspended;
         ConfigurationContainerHandoff.ModularOrigin modularOrigin;
         ConfigurationContainerHandoff.Mui2Window mui2;
-        boolean closeApproved,closeAttempted,closedModular,taskStart;
-        boolean expired(){return taskStart&&System.nanoTime()-created>5000000000L;}
+        Object placeholder;boolean restored,strict,closeApproved,closeAttempted,closedModular,taskStart;
+        boolean expired(){return System.nanoTime()-created>5000000000L;}
         TreeCloseRequest(String worldKey,String episode,String playerUuid,int dimension){this.worldKey=worldKey;this.episode=episode;this.playerUuid=playerUuid;this.dimension=dimension;}
     }
     /** 树可能从箱子界面打开；入口须等待正规关闭包到达默认容器，不能只用暂停ACK。 */

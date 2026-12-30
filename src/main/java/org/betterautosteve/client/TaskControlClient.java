@@ -361,12 +361,12 @@ final class TaskControlClient {
             prepareEntry();if(!entryReason.isEmpty()){notice=entryReason;ui.chat(notice);return true;}
             if(serialRoute!=null){
                 StationBindings currentBindings=stationsForScope(saved,savedTreeScope,serialTreeScope,current);
-                ConfigurationContainerHandoff handoff=ConfigurationContainerHandoff.forTask(ui.minecraft);
+                ConfigurationContainerHandoff handoff=ConfigurationContainerHandoff.forEntry(ui.minecraft,TreeWindowTransactions.current(ui.minecraft));
                 String world=(String)state.get("worldKey"),episode=(String)state.get("episode"),player=(String)state.get("playerUuid");
                 int dimension=((Number)state.get("dimension")).intValue();
                 java.util.concurrent.Future<StationBindings> storage=host.readTaskStorage(current,world,episode,player,
                         dimension,serialTreeScope,currentBindings);
-                String request=host.requestTreeContainerClose(world,episode,player,dimension,handoff.modularOrigin(entryScreen),true);
+                String request=host.requestTreeEntry(world,episode,player,dimension,handoff.modularOrigin(entryScreen),handoff.placeholder(),true);
                 if(request==null){storage.cancel(false);throw new IllegalStateException("正在等待原窗口或控制权确认；未开始任务");}
                 startHandoff=new PendingHandoff(handoff,saved,currentBindings,state,entryScreen,current,request,serialRoute,serialTreeScope);
                 startHandoff.storage=storage;
@@ -443,18 +443,18 @@ final class TaskControlClient {
                     }
                     return;
                 }
-                if(!"READY".equals(permit.get("state"))){throw new IllegalStateException(String.valueOf(permit.get("reason")));}
+                if(!"READY".equals(permit.get("state"))&&!"CLIENT_CLOSE".equals(permit.get("state"))){throw new IllegalStateException(String.valueOf(permit.get("reason")));}
                 if(!request.confirmedOrigin){verifyBeforeClose(request);}
-                request.ticket=request.handoff.close(request.screen,ConfigurationContainerHandoff.closedModularWindow(permit));
+                request.ticket=request.handoff.closeEntry(request.screen,permit,host.remoteSession());
                 request.handoff.detachTaskParent(request.screen);
-                request.sequence=state.get("serverObservationSequence") instanceof Number?((Number)state.get("serverObservationSequence")).longValue():-1;
+                request.beforeClose=state;
                 return;
             }
             if(!"READY".equals(permit.get("state"))||!request.handoff.valid(request.ticket)){
                 throw new IllegalStateException("原窗口关闭后客户端身份或界面变化；未开始任务");
             }
-            if(!Boolean.TRUE.equals(state.get("defaultContainerReady"))||!(state.get("serverObservationSequence") instanceof Number)
-                    ||((Number)state.get("serverObservationSequence")).longValue()<=request.sequence){return;}
+            // 联机要求关闭后的新客户端观察。只有集成服务端会产生真实服务端 END 序号。
+            if(!observedDefaultAfterClose(request.beforeClose,state)){return;}
             startHandoff=null;
             String command=host.enqueueSerialStartAfterHandoff(request.plan,request.serial,request.saved,request.episode,
                     request.recipes,request.treeScope,request.closeRequest);
@@ -465,6 +465,14 @@ final class TaskControlClient {
         }catch(ReflectiveOperationException|RuntimeException|LinkageError error){
             releaseHandoff(request);notice="任务未开始："+String.valueOf(error.getMessage());ui.chat(notice);
         }
+    }
+    static boolean observedDefaultAfterClose(Map<String,Object> before,Map<String,Object> now){
+        if(before==null||before==now||!Boolean.TRUE.equals(now.get("defaultContainerReady"))
+                ||!handoffContext(before).equals(handoffContext(now))){return false;}
+        if(Boolean.TRUE.equals(before.get("remote"))){return Boolean.TRUE.equals(now.get("remote"));}
+        Object old=before.get("serverObservationSequence"),current=now.get("serverObservationSequence");
+        return !Boolean.TRUE.equals(now.get("remote"))&&old instanceof Number&&current instanceof Number
+                &&((Number)current).longValue()>((Number)old).longValue();
     }
     private void verifyBeforeClose(PendingHandoff request)throws ReflectiveOperationException {
         // 必须在授权服务端关窗之前完成严格捕获。等待期间输入已被原树屏障拦截。
@@ -498,7 +506,7 @@ final class TaskControlClient {
         StationBindings saved;
         java.util.concurrent.Future<StationBindings> storage;
         final SerialRoute serial;final List<Object> context;final String episode;
-        final Object screen;final ExecutionPlan plan;final String closeRequest,treeScope;long sequence;
+        final Object screen;final ExecutionPlan plan;final String closeRequest,treeScope;Map<String,Object> beforeClose;
         final long created=System.nanoTime();
         boolean confirmedOrigin;
         List<WorkbenchSelection> recipes=Collections.emptyList();
@@ -506,7 +514,6 @@ final class TaskControlClient {
                 Map<String,Object> state,Object screen,ExecutionPlan plan,String closeRequest,SerialRoute serial,String treeScope){
             this.handoff=handoff;this.baseline=baseline;this.saved=saved;this.screen=screen;this.plan=plan;this.closeRequest=closeRequest;
             this.serial=serial;this.treeScope=treeScope;context=handoffContext(state);episode=(String)state.get("episode");
-            sequence=state.get("serverObservationSequence") instanceof Number?((Number)state.get("serverObservationSequence")).longValue():-1;
         }
     }
     private static List<Object> handoffContext(Map<String,Object> state){
