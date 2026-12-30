@@ -79,6 +79,8 @@ public final class TaskRuntimeHost implements AutoCloseable {
     private RemoteConfiguration remoteConfiguration;
     private RemoteRun remoteRun;
     private String remoteServerKey;
+    private int remoteDimension;
+    private Object remoteClient;
     private Thread owner;
     private Object server;
     private Object player;
@@ -699,17 +701,17 @@ public final class TaskRuntimeHost implements AutoCloseable {
         plan.requireDispatchable();
         if(remoteRun!=null&&remoteRun.running()){throw new IllegalStateException("已有联机任务正在运行");}
         if(ready==null||!ready.worldKey.equals(route.worldKey)||!episode.equals(runningEpisode)
-                ||player==null||world==null||((Number)field(player,"dimension","field_71093_bK")).intValue()!=route.dimension){
+                ||!defaultContainerReady()||!route.playerUuid.equals(String.valueOf(call(player,"getUniqueID","func_110124_au")))
+                ||((Number)field(player,"dimension","field_71093_bK")).intValue()!=route.dimension){
             throw new IllegalStateException("远程服务器、玩家、维度或任务代次已变化");
         }
         String problem=route.configurationProblem(plan);if(!problem.isEmpty()){throw new IllegalStateException(problem);}
         requireSerialCraftRecipes(route,plan,recipes);
         ChainPreflight.Job root=new ChainPreflight.Job(scope==null?"remote-main":scope,plan,route,null,saved,null);
-        remoteRun=new RemoteRun(Class.forName("net.minecraft.client.Minecraft").getMethod("getMinecraft").invoke(null),
-                player,world,ready.taskPath.getParent(),files,runningEpisode,root,recipes);
-        remoteRun.tick();
+        remoteRun=new RemoteRun(remoteClient,player,world,ready.taskPath.getParent(),files,runningEpisode,root,recipes);
+        serialInputEpisode=null;
         serialMode=true;serialMainPlan=plan;serialMainRoute=route;serialMainScope=scope;serialStations=saved;
-        setSerialRunId(UUID.randomUUID().toString());
+        setSerialRunId(remoteRun.id);
     }
 
     static void requireSerialCraftRecipes(SerialRoute route, ExecutionPlan plan, List<WorkbenchSelection> recipes) {
@@ -3080,6 +3082,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
         serviceNativeConfigurationWindow();
         serviceSerialRecipeSave();
         if (configurationLease.closing && nativeWindow==null&&nativeWindowPending==null&&configurationLease.token.equals(configurationAcknowledged)
+                && (remoteConfiguration==null||!remoteConfiguration.windowActive())
                 && !clientMovementOwned && walkRequest == null) {
             if(remoteConfiguration!=null){remoteConfiguration.abandon();}
             configurationLease=null;configurationAcknowledged=null;clearConfigurationRead();
@@ -3141,6 +3144,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
         if(event.phase==TickEvent.Phase.END){
             BoundedWalkingNavigator current=navigator;
             if(current!=null){current.releaseElevatorPulse();}
+            if(remoteRun!=null){remoteRun.releasePulse();}
             return;
         }
         if (event.phase != TickEvent.Phase.START) { return; }
@@ -3182,58 +3186,80 @@ public final class TaskRuntimeHost implements AutoCloseable {
 
     /** 远程服没有集成服务端事件。客户端线程建立并维护独立的服务器/账号配置分区。 */
     private void serviceRemoteClient(){
+        if(closed){return;}
         try{
-            Class<?> minecraftType;
-            try{minecraftType=Class.forName("net.minecraft.client.Minecraft");}
-            catch(ClassNotFoundException absent){return;}
-            Object mc=minecraftType.getMethod("getMinecraft").invoke(null);
-            boolean single=Boolean.TRUE.equals(call(mc,"isSingleplayer","func_71356_B"));
-            if(single){
-                if(hasRemoteContext()){stopRemoteContext("已切换到单人世界");publish(null);}
-                return;
+            serviceRemoteClient(staticCall("net.minecraft.client.Minecraft","getMinecraft","func_71410_x"));
+        }catch(ClassNotFoundException absent){/* 离线测试没有原生客户端。 */}
+        catch(Exception|LinkageError error){remoteFailure(error);}
+    }
+    private void serviceRemoteClient(Object mc){
+        if(closed||!walkLock.tryLock()){return;}
+        try{
+            if(Boolean.TRUE.equals(call(mc,"isSingleplayer","func_71356_B"))){
+                leaveRemote("已切换到单人世界");return;
             }
             Object nextPlayer=field(mc,"thePlayer","field_71439_g"),nextWorld=field(mc,"theWorld","field_71441_e");
-            if(nextPlayer==null||nextWorld==null){stopContext("远程服务器连接已断开",server!=null);publish(null);return;}
+            if(nextPlayer==null||nextWorld==null||field(nextPlayer,"worldObj","field_70170_p")!=nextWorld){
+                leaveRemote("远程服务器连接已断开");return;
+            }
             Object data=call(mc,"getCurrentServerData","func_147104_D");
             String address=data==null?null:String.valueOf(field(data,"serverIP","field_78845_b"));
-            String uuid=String.valueOf(call(nextPlayer,"getUniqueID","func_110124_au"));
             if(address==null||address.trim().isEmpty()||"null".equalsIgnoreCase(address)){
-                stopContext("远程服务器地址暂不可用",server!=null);publish(null);return;
+                leaveRemote("远程服务器地址暂不可用");return;
             }
-            String key=RemoteContext.key(address,uuid);
-            if(server!=null||remoteServerKey!=null&&!remoteServerKey.equals(key)
-                    ||player!=null&&player!=nextPlayer||world!=null&&world!=nextWorld){
-                stopContext("远程服务器或账号已变化",server!=null&&!hasRemoteContext());
+            String key=RemoteContext.key(address,String.valueOf(call(nextPlayer,"getUniqueID","func_110124_au")));
+            int dimension=((Number)field(nextPlayer,"dimension","field_71093_bK")).intValue();
+            // 集成端尚未结束时只等待。不能在客户端清掉旧世界在途文件和未确认动作。
+            if(server!=null&&!resetStoppedWorld(null)){return;}
+            if(remoteServerKey!=null&&(!remoteServerKey.equals(key)||remoteClient!=mc||player!=nextPlayer||world!=nextWorld||remoteDimension!=dimension)){
+                stopRemoteContext("远程服务器、玩家或维度已变化");
             }
             if(remoteServerKey==null){
                 Path folder=RemoteContext.directory(instance,key);
-                remoteServerKey=key;server=null;owner=Thread.currentThread();player=nextPlayer;world=nextWorld;
+                WorldFiles loaded=new WorldFiles(instance,key,folder);
+                loaded.bookmarks=SaveBookmarkIndex.load(Files.createDirectories(folder.resolve("stations")));
+                remoteClient=mc;remoteServerKey=key;remoteDimension=dimension;owner=Thread.currentThread();player=nextPlayer;world=nextWorld;
                 episode=UUID.randomUUID().toString();publishedEpisode=episode;
-                ready=new WorldFiles(instance,key,folder);
-                ready.bookmarks=SaveBookmarkIndex.load(folder.resolve("stations"));
-                hostState="READY";hostError="";blocked=false;closed=false;
-                remoteConfiguration=new RemoteConfiguration(mc);
-            }else{player=nextPlayer;world=nextWorld;}
-            if(serviceStopRequest()){
-                publish(player);return;
+                ready=loaded;runtime=createRuntime();remoteConfiguration=new RemoteConfiguration(mc);
+                hostState="READY";hostError="";commandError="";blocked=false;
             }
-            if(remoteRun!=null&&remoteRun.running()){
-                remoteRun.tick();
+            RemoteProtocolClient.connect(mc,episode);
+            if(feedbackUnavailable){
+                if(remoteRun!=null&&remoteRun.running()){remoteRun.stop("状态面板不可用，任务暂停",false);}
+                revokeContextAuthority("状态面板不可用，旧命令已取消");
+                remoteConfiguration.abandon();
+            }else if(!serviceStopRequest()&&!serviceTreeContainerClose()){
+                if(configurationLease!=null&&remoteRun!=null&&remoteRun.running()){pauseSerialRoute();}
+                if(!serviceConfiguration()){
+                    serviceCommand();
+                    if(!serviceStopRequest()){serviceRemoteRun();}
+                }
             }
             publish(player);
-        }catch(Exception|LinkageError error){
-            hostError=message(error);hostState="CONTEXT_RECOVERY";blocked=true;publish(player);
-        }
+        }catch(Exception|LinkageError error){remoteFailure(error);}
+        finally{walkLock.unlock();}
     }
-
+    private void serviceRemoteRun(){
+        if(remoteRun==null||!remoteRun.running()){return;}
+        if(episode.equals(serialInputRevoked.get())||stopRequestedFor(episode)){pauseSerialRoute();return;}
+        if(!episode.equals(serialInputSignal.get())){return;}
+        try{remoteRun.tick();}
+        catch(Exception|LinkageError error){remoteRun.stop(RemoteRun.detail(error),true);}
+    }
+    private void remoteFailure(Throwable error){
+        if(server!=null||closed){return;}
+        stopRemoteContext(message(error));
+        hostError=message(error);hostState="CONTEXT_RECOVERY";blocked=true;publish(null);
+    }
     private boolean hasRemoteContext(){
         return remoteServerKey!=null||remoteRun!=null||remoteConfiguration!=null;
     }
-    private void stopRemoteContext(String reason){
-        stopContext(reason,false);
+    private void leaveRemote(String reason){
+        if(hasRemoteContext()){stopRemoteContext(reason);publish(null);}
     }
-    private void stopContext(String reason,boolean allowIntegrated){
-        if(!hasRemoteContext()&&!(allowIntegrated&&server!=null)){return;}
+    private void stopRemoteContext(String reason){
+        if(!hasRemoteContext()){return;}
+        RemoteProtocolClient.disconnect();
         if(remoteRun!=null&&remoteRun.running()){remoteRun.stop(reason,true);}
         if(remoteConfiguration!=null){remoteConfiguration.abandon();}
         revokeContextAuthority(reason);
@@ -3242,7 +3268,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
             else if(!serialRecipeSave.writing.isDone()){serialRecipeSave.writing.cancel(false);}
             serialRecipeSave=null;
         }
-        remoteRun=null;remoteConfiguration=null;remoteServerKey=null;
+        remoteRun=null;remoteConfiguration=null;remoteServerKey=null;remoteClient=null;
         serialRun=null;serialPort=null;serialMode=false;serialInputEpisode=null;serialFailure="";monitor=null;
         clearSupplyState();clearBindingReview();
         treeCloseStatus=Collections.emptyMap();
@@ -4081,6 +4107,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
     }
     private String enqueue(Command command,boolean pause,boolean serial) {
         walkLock.lock();try{
+            if(!serial&&!pause&&hasRemoteContext()){return null;}
             if(!serial&&!pause&&ready!=null&&retiredContext!=null&&retiredContext.files!=null&&retiredContext.files.save.equals(ready.save)&&retiredContext.files.worldKey.equals(ready.worldKey)){
                 commandError="此世界保留未获完整持久确认的旧任务；配置可用，执行需先核对原动作，不能重发";return null;
             }
@@ -4095,6 +4122,14 @@ public final class TaskRuntimeHost implements AutoCloseable {
             if(pause){epochArchive=null;}
             return command.id;
         }finally{walkLock.unlock();}
+    }
+    private void serviceCommand(){
+        Command command=commands.getAndSet(null);
+        if(command!=null){
+            commandError="";
+            try{if(!episode.equals(command.expectedEpisode)){throw new IllegalStateException("命令世界代次改变");}command.execute();}
+            catch(Exception|LinkageError error){commandError=message(error);}completedCommandId=command.id;
+        }
     }
     @SubscribeEvent public void serverTick(TickEvent.ServerTickEvent event) {
         if(event.phase!=TickEvent.Phase.END||closed){return;}
@@ -4169,12 +4204,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
                 if(configurationLease!=null){serviceSerialRoute();}
                 if(!serviceConfiguration()){
                     if(serviceStopRequest()){publish(player);return;}
-                    Command command=commands.getAndSet(null);
-                    if(command!=null){
-                        commandError="";
-                        try{if(!episode.equals(command.expectedEpisode)){throw new IllegalStateException("命令世界代次改变");}command.execute();}
-                        catch(Exception|LinkageError error){commandError=message(error);}completedCommandId=command.id;
-                    }
+                    serviceCommand();
                     if(serviceStopRequest()){publish(player);return;}
                     pollBindingRefresh();
                     if(serialOwnsTask()){serviceSerialRoute();}
@@ -4426,7 +4456,8 @@ public final class TaskRuntimeHost implements AutoCloseable {
     }
     @Override public void close() { closed = true; walkRequest = null; publishedEpisode = null; commands.set(null);walkLock.lock();try{
         if(remoteConfiguration!=null){remoteConfiguration.abandon();remoteConfiguration=null;}
-        remoteRun=null;remoteServerKey=null;
+        if(hasRemoteContext()){RemoteProtocolClient.disconnect();}
+        remoteRun=null;remoteServerKey=null;remoteClient=null;
         if(serialRecipeSave!=null){
             if(serialRecipeSave.writing==null){serialRecipeSave.result.completeExceptionally(new IllegalStateException("世界已关闭，未保存绑定容量"));}
             serialRecipeSave=null;

@@ -258,6 +258,11 @@ public final class RemoteScheduleTest {
                 0,null,tank(water,1000)));
         stock.update(second,new RemoteOp.Result(Collections.emptyList(),Collections.emptyMap(),Collections.emptyMap(),Collections.emptyMap(),
                 0,null,tank(oil,500)));
+        RemoteOp.Result observed=new RemoteOp.Result(Collections.emptyList(),Collections.emptyMap(),
+                Collections.singletonMap(water,1000L),Collections.emptyMap(),0,null);
+        stock.update(new RemoteOp(Kind.READ,null,left,null,0,null),observed);
+        stock.update(new RemoteOp(Kind.READ,null,right,null,0,null),observed);
+        check(stock.fluids(Collections.emptyMap(),false).get(water)==1000L,"同一物理罐两个面不能重复记账");
         check(stock.inputs.size()==2,"同坐标不同 side 的输入罐不得覆盖");
         check(stock.inputs.get(RemoteScheduleStock.fluidKey(left)).amountMb==1000
                 &&stock.inputs.get(RemoteScheduleStock.fluidKey(right)).amountMb==500,"两个 side 分别保存服务端回执");

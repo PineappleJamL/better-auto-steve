@@ -40,13 +40,18 @@ public final class BetterAutoSteveMod {
     public void preInit(FMLPreInitializationEvent event) {
         log = event.getModLog();
         directory = event.getModConfigurationDirectory().toPath().resolve("gtnhwalking").resolve("snapshots");
-        RemoteProtocol.initialize();
+        try {
+            RemoteProtocol.initialize();
+            if(event.getSide().isServer()){org.betterautosteve.network.RemoteStockServer.initialize();}
+            else{RemoteProtocolClient.initialize();}
+        } catch (RuntimeException | LinkageError error) {
+            log.warn("服务端库存协议不可用，保留单人及原生窗口路径", error);
+        }
     }
 
     @EventHandler
     public void init(FMLInitializationEvent event) {
         if (!event.getSide().isClient()) { return; }
-        RemoteProtocolClient.initialize();
         ModContainer nei = Loader.instance().getIndexedModList().get("NotEnoughItems");
         String unavailableReason = null;
         if (nei == null || !SUPPORTED_NEI.equals(nei.getVersion())) {

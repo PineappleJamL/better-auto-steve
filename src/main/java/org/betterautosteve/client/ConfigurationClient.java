@@ -79,6 +79,8 @@ public final class ConfigurationClient implements AutoCloseable {
     private String lastInputAction="NONE";
     private int observedConfigureKey,observedMarkKey;
     private List<String> hudLines=Collections.emptyList(),menuLines=Collections.emptyList();
+    private List<String> protocolHud=Collections.emptyList();
+    private boolean protocolRenderFailed;
     private enum Page { POSITIONS, NODE, STORAGE, SLOTS, WORKBENCH, FURNACE, FLUID }
     private boolean retryReadCommit,readCommitFailed;
     private ConfigurationRead.Result objectCapabilities;
@@ -501,6 +503,7 @@ public final class ConfigurationClient implements AutoCloseable {
                 }
             }
             Map<String,Object> taskState=host.snapshot();
+            protocolHud=protocolHud(protocolHud,Boolean.TRUE.equals(taskState.get("remote")),RemoteProtocolClient.status());
             refreshBookmarkIdentity(taskState);
             treeSavedGate.observeContext(taskState);
             try{taskRunInput.tick(taskState);}
@@ -5496,12 +5499,24 @@ public final class ConfigurationClient implements AutoCloseable {
             }
         }catch(Exception | LinkageError error){fail(error);}
     }
+    static List<String> protocolHud(List<String> previous,boolean remote,String protocol){
+        String hint=TaskMonitorView.protocolHint(remote,protocol);
+        if(hint.isEmpty()){return Collections.emptyList();}
+        return previous.contains(hint)?previous:Collections.singletonList(hint);
+    }
     @SubscribeEvent public void overlay(RenderGameOverlayEvent.Post event) {
-        if(event.type!=RenderGameOverlayEvent.ElementType.ALL||session.phase()==ConfigurationSession.Phase.CLOSED||menu!=null){return;}
+        if(event.type!=RenderGameOverlayEvent.ElementType.ALL||closed||menu!=null){return;}
+        boolean standby=session.phase()==ConfigurationSession.Phase.CLOSED;
+        if(standby&&protocolHud.isEmpty()){return;}
         try {
             if(!ui.visibleOverlay()){return;}
             int scale=ui.scaleFactor();
             int w=ui.displayWidth.getInt(ui.minecraft),h=ui.displayHeight.getInt(ui.minecraft);
+            if(standby){
+                ui.paint(protocolHud,8,38,w/scale-16);
+                protocolRenderFailed=false;
+                return;
+            }
             if(treeFlow.active()){
                 String hint=pickHint.line(treeFlow,refresh);
                 if(profileOriginalDraft!=null&&"左键选方块 · Esc 返回".equals(hint)){
@@ -5512,7 +5527,12 @@ public final class ConfigurationClient implements AutoCloseable {
             }
             int width=w/scale,height=h/scale;
             ui.paint(hudLines,Math.max(8,width-310),Math.max(8,Math.min(height/2+24,height-hudLines.size()*12-8)),Math.min(300,width-16));
-        }catch(Exception | LinkageError error){fail(error);}
+        }catch(Exception | LinkageError error){
+            if(!standby){fail(error);return;}
+            // 待命提示不持有配置会话，绘制失败不能触发丢弃草稿或关闭窗口。
+            if(!protocolRenderFailed){log.warn("联机能力提示暂时无法显示",error);}
+            protocolRenderFailed=true;
+        }
     }
     private List<String> lines(boolean full)throws Exception {
         if(treeFlow.active()&&!full){return Collections.emptyList();}

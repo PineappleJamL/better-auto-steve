@@ -20,6 +20,11 @@ public final class TaskRunInputLockRemoteTest {
         check(!TaskRunInputLock.remoteInputTarget(true,overlay,null),"关窗后恢复导航界面");
         check(!TaskRunInputLock.remoteInputTarget(true,null,machine),"不拦截未持有运行界面的事件");
         Map<String,Object> route=new LinkedHashMap<>();
+        String direct="双端 · 仅已加载配置端口",fallback="仅客户端 · 原生窗口（握手超时）";
+        check(TaskMonitorView.protocolHint(true,direct).equals(direct),"联机待命和监控显示已加载限制");
+        check(TaskMonitorView.protocolHint(true,fallback).equals(fallback),"回退原因不被通用联机提示替换");
+        check(TaskMonitorView.protocolHint(false,direct).isEmpty(),"切回单人不显示上次联机能力");
+        check(!TaskMonitorView.protocolHint(true,"").contains("双端"),"握手前不冒称已获得服务端能力");
         route.put("phase","NODE");route.put("index",2);route.put("nodeCount",6);
         route.put("reason","前往核对仓库 (25,7,9)");
         check(TaskMonitorView.remoteProgress(route).equals("第 3 / 6 步"),"步骤按玩家编号显示");
@@ -29,12 +34,20 @@ public final class TaskRunInputLockRemoteTest {
         String reason="组装机 (25,7,9) 槽 6 投料回执未知，已暂停整轮";
         route.put("reason",reason);
         List<String> lines=TaskFailureFeedback.remoteLines(route);
+        check(TaskRunInputLock.routeFailure(true,route)==null,"联机未知结果不进入单人失败原因推断");
+        check(TaskRunInputLock.routeFailure(false,route)!=null,"单人受阻保留原有失败详情");
+        check(TaskRunInputLock.routeDetails(true,route).equals(lines),"实际监控沿用联机原因和未知警告");
+        check(TaskMonitorView.status(route,true,false,false).equals("结果待核实，已暂停"),
+                "未知回执优先标明已暂停，不能把未核实的结果判定为缺料");
         check(lines.get(0).equals(reason)&&lines.toString().contains("不自动重发"),"原始动作及未知警告");
         check(!lines.toString().contains("尚未投料")&&!lines.toString().contains("请重新开始"),"禁止推断投料状态");
         List<String> wrapped=TaskFailureFeedback.wrapLines(lines,10,String::length);
         check(String.join("",wrapped).equals(String.join("",lines)),"窄窗口完整展示动作和坐标");
         route.put("unknown",false);route.put("reason","仓库 (4,5,6) 无法核实");
         check(TaskFailureFeedback.remoteLines(route).size()==1,"未查仓库不能误报已投料或缺料");
+        route.put("phase","PAUSED");
+        check(TaskRunInputLock.routeDetails(true,route).equals(java.util.Collections.singletonList(route.get("reason"))),
+                "玩家暂停保留现场原因且不误报未知回执");
         System.out.println("TaskRunInputLockRemoteTest: "+checks+" checks passed");
     }
 }

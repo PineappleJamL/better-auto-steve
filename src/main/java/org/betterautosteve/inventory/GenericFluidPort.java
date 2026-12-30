@@ -266,6 +266,32 @@ public final class GenericFluidPort {
     public Observation captureBindingCapacity(Address address,String fluidIdentity,boolean fill)throws ReflectiveOperationException {
         return captureDirection(address,fluidIdentity,registryName(fluidIdentity),fill,true,Purpose.BINDING).observation;
     }
+    /** 只核指定面的抽取能力。GT 双罐只返回输出罐，其他多罐按实际可抽液种核验。 */
+    List<Tank> configuredOutputTanks(Address address)throws ReflectiveOperationException {
+        Frame before=frame(address);
+        List<Tank> all=before.observation.tanks;
+        if(all.isEmpty()||all.size()>256){throw failure("指定面储液罐数量超出远端核验范围");}
+        int index=access.directedTank(before.tile,false,all);
+        List<Tank> selected=index<0?all:Collections.singletonList(all.get(index));
+        Map<String,String> identities=new LinkedHashMap<>();
+        for(Tank tank:selected){
+            if(tank.amountMb>0){identities.put(tank.identity,tank.registryName);}
+        }
+        Frame after;
+        if(identities.isEmpty()){
+            after=frame(address,false);
+        }else{
+            String first=identities.keySet().iterator().next();
+            after=captureDirection(address,first,identities.remove(first),false,false,Purpose.LIVE,identities);
+            if(!Boolean.TRUE.equals(after.observation.directionAllowed)||after.observation.directedTank!=index){
+                throw failure("指定面的流体抽取许可无法核实");
+            }
+        }
+        if(!before.samePort(after)||!sameOrdered(all,after.observation.tanks)||access.currentTile(address)!=before.tile){
+            throw failure("核验指定面时流体或端口已改变");
+        }
+        return selected;
+    }
     /** 自动用途独立核六面；只返回一个可用面，旧显式侧面绑定不会自动扩权。 */
     public Observation captureAutomatic(Address anchor,String fluidIdentity,boolean fill)throws ReflectiveOperationException {
         return captureAutomatic(anchor,fluidIdentity,fill,false);

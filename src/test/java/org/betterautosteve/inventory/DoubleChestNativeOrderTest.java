@@ -17,6 +17,8 @@ public final class DoubleChestNativeOrderTest {
         public int xCoord,yCoord=64,zCoord;
         public Scene worldObj;
         public boolean tileEntityInvalid, sealed, allowed=true;
+        public int getSizeInventory(){return 27;}
+        public int getInventoryStackLimit(){return 64;}
         public boolean isSealed(){return sealed;}
         public boolean isUseableByPlayer(Player player){return true;}
     }
@@ -92,6 +94,13 @@ public final class DoubleChestNativeOrderTest {
                 Player player=new Player(world);
                 GenericInventoryPort.Access access=access(player);
                 player.posX=100;
+                for(Endpoint old:new Endpoint[]{firstAt,secondAt}){
+                    try{
+                        ServerStockReader.items(new GenericInventoryPort(access,"w",false,true),old,
+                                java.util.Collections.singletonList(1),new java.util.LinkedHashMap<>(),item->null);
+                        throw new AssertionError("单箱变为双箱后不可沿用单箱授权");
+                    }catch(ReflectiveOperationException expected){assert expected.getMessage().contains("原单箱现已组成双箱"):expected;}
+                }
                 Object remote=access.resolveRemote(a.anchor);
                 assert remote.getClass()==a.inventory.getClass()&&access.passiveRemoteScope(remote,a.anchor);
                 for(int denied=0;denied<=1;denied++){
@@ -144,7 +153,7 @@ public final class DoubleChestNativeOrderTest {
         Object access=unsafe.getMethod("allocateInstance",Class.class).invoke(singleton.get(null),type);
         for(Object[] pair:new Object[][]{{"player",player},{"world",player.worldObj},{"uuid",player.entityUniqueID},
                 {"bag",player.inventory},{"capabilities",player.capabilities},{"defaults",player.inventoryContainer},
-                {"expectedContainer",player.openContainer},{"inventoryType",Chest.class},{"stackType",Object.class},{"playerType",Player.class}}){
+                {"expectedContainer",player.openContainer},{"inventoryType",Chest.class},{"sidedType",Runnable.class},{"stackType",Object.class},{"playerType",Player.class}}){
             java.lang.reflect.Field field=type.getDeclaredField((String)pair[0]);field.setAccessible(true);field.set(access,pair[1]);
         }
         return (GenericInventoryPort.Access)access;

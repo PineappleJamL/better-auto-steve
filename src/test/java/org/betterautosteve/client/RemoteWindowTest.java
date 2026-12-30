@@ -31,6 +31,12 @@ public final class RemoteWindowTest {
         expectFailure(window::pollClick);
         window.abandon();
         require(!window.active());
+        Object overlay=new Object();
+        require(RemoteWindow.restoreAfterClose(overlay,null,true,true));
+        require(!RemoteWindow.restoreAfterClose(overlay,new Object(),true,true));
+        require(!RemoteWindow.restoreAfterClose(overlay,null,true,false));
+        require(!RemoteWindow.restoreAfterClose(overlay,null,false,true));
+        require(!RemoteWindow.restoreAfterClose(null,null,true,true));
         nettyIfPresent();
         System.out.println("RemoteWindowTest OK");
     }

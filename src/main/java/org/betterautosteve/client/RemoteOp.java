@@ -19,8 +19,19 @@ final class RemoteOp {
     final String identity;
     final long amount;
     final WorkbenchSelection recipe;
+    final List<Integer> readSlots;
 
     RemoteOp(Kind kind,Endpoint item,GenericFluidPort.Address fluid,String identity,long amount,WorkbenchSelection recipe){
+        this(kind,item,fluid,identity,amount,recipe,kind==Kind.READ&&item!=null?
+                Collections.singletonList(item.slot):Collections.emptyList());
+    }
+    RemoteOp(Map<Integer,Endpoint> group){
+        this(Kind.READ,group.values().iterator().next(),null,null,0,null,
+                Collections.unmodifiableList(new ArrayList<>(group.keySet())));
+    }
+    private RemoteOp(Kind kind,Endpoint item,GenericFluidPort.Address fluid,String identity,long amount,
+            WorkbenchSelection recipe,List<Integer> readSlots){
+        this.readSlots=readSlots;
         if(kind==null||((item==null?0:1)+(fluid==null?0:1)!=(kind==Kind.BAG?0:1))){
             throw new IllegalArgumentException("联机操作缺少唯一目标");
         }

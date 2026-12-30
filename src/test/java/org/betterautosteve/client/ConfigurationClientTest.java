@@ -1,9 +1,16 @@
 package org.betterautosteve.client;
 
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 
 public final class ConfigurationClientTest {
     public static void main(String[] args)throws Exception {
+        List<String> idle=ConfigurationClient.protocolHud(Collections.emptyList(),true,"双端 · 仅已加载配置端口");
+        check(idle.size()==1&&idle.get(0).contains("仅已加载"),"联机待命展示加载限制");
+        check(ConfigurationClient.protocolHud(idle,true,idle.get(0))==idle,"相同提示复用待命缓存");
+        check(ConfigurationClient.protocolHud(idle,true,"仅客户端 · 原生窗口").get(0).contains("仅客户端"),"降级后不保留旧能力");
+        check(ConfigurationClient.protocolHud(idle,false,idle.get(0)).isEmpty(),"切回单人清空联机提示");
         ConfigurationDraft draft=ConfigurationDraft.empty("world","episode","00000000-0000-0000-0000-000000000001",0);
         draft=draft.mark(new ConfigurationDraft.Marker(ConfigurationDraft.Role.UNASSIGNED,-1,0,1,4,2,1));
         draft=draft.mark(new ConfigurationDraft.Marker(ConfigurationDraft.Role.UNASSIGNED,-1,0,3,4,2,1));
@@ -46,7 +53,7 @@ public final class ConfigurationClientTest {
         check(ConfigurationClient.playerSelectionWorld(ConfigurationSession.Phase.PLAYER,TreeConfigurationFlow.Phase.WORLD,null),"树配置选点可用本体左键选择");
         check(!ConfigurationClient.playerSelectionWorld(ConfigurationSession.Phase.PLAYER,TreeConfigurationFlow.Phase.GRAPH,null),"关系图恢复间隙只拦截点击，不误标世界对象");
         check(!ConfigurationClient.playerConfigurationWorld(ConfigurationSession.Phase.CLOSED,TreeConfigurationFlow.Phase.CLOSED,null),"退出配置后归还普通世界输入");
-        System.out.println("ConfigurationClientTest: 62 checks");
+        System.out.println("ConfigurationClientTest passed");
     }
     private static void check(boolean value,String reason){if(!value){throw new AssertionError(reason);}}
     public static final class World {

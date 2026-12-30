@@ -143,6 +143,12 @@ public final class TaskStatusPanelTest {
         next=new LinkedHashMap<>(next);next.put("phase","COMPLETED");next.put("reason","完成");
         source.put("serialRoute",next);panel.tick();access.clear();panel.draw(854,480);
         check(access.colors.get(0)==MonitorStyle.GREEN,"操作路线结束时也使用监控完成色");
+        Map<String,Object> remote=new LinkedHashMap<>();
+        remote.put("phase","BLOCKED");remote.put("reason","仓库区块未加载");remote.put("unknown",true);
+        source.put("remote",true);source.put("serialRoute",remote);
+        panel.tick();access.clear();panel.draw(854,480);
+        check(!join(access).contains("已完成")&&!join(access).contains("null")&&join(access).contains("仓库区块未加载"),
+                "联机没有批次字段，保留服务端核验失败的实际原因");
     }
 
     private static void recoveryWithoutReload(){

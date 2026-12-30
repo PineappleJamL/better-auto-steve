@@ -1,0 +1,43 @@
+package org.betterautosteve.inventory;
+
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import org.betterautosteve.inventory.GenericFluidPort.Address;
+import org.betterautosteve.inventory.GenericFluidPort.Tank;
+import org.betterautosteve.inventory.GenericFluidTransfer.Contents;
+import org.betterautosteve.task.TaskConfiguration.Endpoint;
+import org.betterautosteve.task.WorkbenchTransaction.Stack;
+
+/** 服务端线程只读核验请求中指定的物理槽和侧面，任何一项无证明均不发布。 */
+public final class ServerStockReader {
+    private ServerStockReader(){}
+
+    public static Map<Integer,Stack> items(Object player,Endpoint anchor,List<Integer> slots,Map<String,Contents> contents)throws Exception {
+        return items(new GenericInventoryPort(player,anchor.worldKey,true),anchor,slots,contents,new RemoteGtCarrier()::contents);
+    }
+
+    interface CarrierReader {Contents inspect(Object isolated)throws Exception;}
+
+    static Map<Integer,Stack> items(GenericInventoryPort port,Endpoint anchor,List<Integer> slots,Map<String,Contents> contents,
+            CarrierReader carriers)throws Exception {
+        if(slots==null||slots.isEmpty()||slots.size()>anchor.inventorySlots||anchor.hasDrawerSource()){
+            throw new IllegalArgumentException("远端核验缺少有界物理槽位");
+        }
+        Endpoint first=anchor.inventorySlot(anchor.inventorySlots,slots.get(0),anchor.side);
+        return port.new RemoteOutputRead(first,true).finishConfigured(slots,contents,carriers);
+    }
+
+    public static List<Tank> fluids(Object player,Address address,String inputIdentity)throws ReflectiveOperationException {
+        return fluids(GenericFluidPort.forRemoteConfiguredSourceRead(player,address.worldKey),address,inputIdentity);
+    }
+
+    static List<Tank> fluids(GenericFluidPort port,Address address,String inputIdentity)throws ReflectiveOperationException {
+        if(inputIdentity==null){return port.configuredOutputTanks(address);}
+        GenericFluidPort.Observation observed=port.captureBindingCapacity(address,inputIdentity,true);
+        if(!Boolean.TRUE.equals(observed.directionAllowed)||observed.directedTank<0){
+            throw new ReflectiveOperationException("无法核实已绑定输入罐或注入方向");
+        }
+        return Collections.singletonList(observed.tanks.get(observed.directedTank));
+    }
+}

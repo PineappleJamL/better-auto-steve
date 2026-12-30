@@ -325,6 +325,9 @@ final class RemoteWindow {
         return frame();
     }
 
+    static boolean restoreAfterClose(Object overlay,Object current,boolean owned,boolean allowed){
+        return overlay!=null&&current==null&&owned&&allowed;
+    }
     boolean close()throws Exception {
         if(!active()){return true;}
         sync.requireHealthy();
@@ -334,6 +337,11 @@ final class RemoteWindow {
         read(player,"closeScreen","func_71053_j");
         if(currentContainer()!=field(player,"inventoryContainer","field_71069_bz")||currentScreen()==screen){
             throw new IllegalStateException("未能确认原生界面已关闭");
+        }
+        // 仅在本轮主动关窗并已核实默认容器后归还遮罩。Esc 和第三方窗口优先。
+        if(restoreAfterClose(originalScreen,currentScreen(),TaskRunInputLock.owns(originalScreen),TaskRunInputLock.automaticInputAllowed())){
+            method(mc.getClass(),new Class<?>[]{Class.forName("net.minecraft.client.gui.GuiScreen")},
+                    "displayGuiScreen","func_147108_a").invoke(mc,originalScreen);
         }
         abandon();
         return true;

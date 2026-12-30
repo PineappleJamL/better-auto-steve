@@ -156,6 +156,11 @@ final class TaskMonitorView {
         }
     }
 
+    static String protocolHint(boolean remote,String protocol){
+        if(!remote){return "";}
+        return protocol.isEmpty()?"联机 · 等待协议核验":protocol;
+    }
+
     static String remoteProgress(Map<?,?> route){
         if(!(route.get("index") instanceof Number)||!(route.get("nodeCount") instanceof Number)){return "";}
         int index=((Number)route.get("index")).intValue(),total=((Number)route.get("nodeCount")).intValue();
@@ -169,6 +174,7 @@ final class TaskMonitorView {
         if("PAUSED".equals(phase)){return "本轮已停止";}
         // 材料格保留各分支的缺口，标题只说明本次实际停因。
         if("BLOCKED".equals(phase)){
+            if(Boolean.TRUE.equals(route.get("unknown"))){return "结果待核实，已暂停";}
             String reason=String.valueOf(route.get("reason"));
             if(TaskFailureFeedback.internalFailure(reason)){return "模组异常";}
             return TaskFailureFeedback.materialShortage(reason)?"缺少材料":"任务受阻";
@@ -197,7 +203,7 @@ final class TaskMonitorView {
         int filled=data==null?0:progress(data.completed,data.total,w-16);
         if(filled>0){fill(x+8,y+21,filled,4,0xFF000000|color);}
         String target=ended||data==null||data.target.isEmpty()?"":data.target+machine+"  ·  ";
-        label(remote?"联机 · 以服务器同步结果为准":target+"库存为上次盘点",x+8,y+30,w-16,INK);
+        label(remote?protocolHint(remote,RemoteProtocolClient.status()):target+"库存为上次盘点",x+8,y+30,w-16,INK);
         int hovered=f.index(mx,my,scroll);
         for(int i=0;i<f.rows*f.columns;i++){
             int index=i+scroll*f.columns;

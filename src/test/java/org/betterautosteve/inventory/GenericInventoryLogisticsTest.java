@@ -22,6 +22,7 @@ public final class GenericInventoryLogisticsTest {
     public static void main(String[] args)throws Exception {
         remoteStockIsReadOnlyAndBounded();
         remoteOutputRequiresFreshPermission();
+        serverConfiguredSlots();
         temporaryStorage();
         projectedInventoryStopsBeforeMutation();
         nativeBarrelReceipt();
@@ -147,6 +148,49 @@ public final class GenericInventoryLogisticsTest {
             throw new AssertionError("跨世界端点不得走缺料fallback");}
         catch(InventoryLogisticsAdapter.RemoteStockUnavailableException incorrect){throw new AssertionError("配置上下文失效不能转成远端未知",incorrect);}
         catch(ReflectiveOperationException expected){checks++;}
+    }
+    private static void serverConfiguredSlots()throws Exception {
+        Endpoint pair=Endpoint.doubleChest("world",0,1,4,1,1,0);
+        List<Integer> slots=Arrays.asList(4,30);
+        Fake f=new Fake(54){
+            @Override public Object stack(Object inventory,int slot){
+                if(!slots.contains(slot)){throw new AssertionError("访问未授权槽");}
+                return super.stack(inventory,slot);
+            }
+            @Override public boolean extractAllowed(Object inventory,Endpoint e,Object subject)throws ReflectiveOperationException {
+                check(e.doubleChestAxis==1&&e.slot==30&&e.side==-1,"核验时保留双箱方向与第二半槽");
+                return super.extractAllowed(inventory,e,subject);
+            }
+        };
+        GenericInventoryPort port=new GenericInventoryPort(f,"world",false,true);
+        f.store.raw[30]=new Raw("filled",3);
+        Map<String,GenericFluidTransfer.Contents> contents=new LinkedHashMap<>();
+        Map<Integer,Stack> result=ServerStockReader.items(port,pair,slots,contents,subject->{
+            check(subject!=f.store.raw[30]&&((Raw)subject).count==1,"只在单件副本上检查携液");
+            return new GenericFluidTransfer.Contents("5:water:none",1000,false);
+        });
+        check(result.size()==2&&result.get(4).count==0&&result.get(30).count==3
+                &&contents.get("filled").amountMb==1000&&f.getters==4,"只双读授权槽，保留空槽与单件携液证据");
+        contents.clear();
+        f.remoteAllowed=false;
+        reject(()->ServerStockReader.items(port,pair,slots,contents,subject->null));
+        f.remoteAllowed=true;f.visible=new int[]{4};
+        reject(()->ServerStockReader.items(port,pair,slots,contents,subject->null));
+        f.visible=new int[]{4,30};f.virtual=30;
+        reject(()->ServerStockReader.items(port,pair,slots,contents,subject->null));
+        f.virtual=-1;
+        reject(()->ServerStockReader.items(port,pair,Arrays.asList(4,4),contents,subject->null));
+        f.extract=false;
+        reject(()->ServerStockReader.items(port,pair,slots,contents,subject->{throw new AssertionError("抽取拒绝后不得检查携液");}));
+        f.extract=true;
+        reject(()->ServerStockReader.items(port,pair,slots,contents,subject->{
+            f.remoteAllowed=false;return new GenericFluidTransfer.Contents("5:water:none",1000,false);
+        }));
+        f.remoteAllowed=true;
+        reject(()->ServerStockReader.items(port,pair,slots,contents,subject->{
+            f.store.raw[4]=new Raw("stale",1);return new GenericFluidTransfer.Contents("5:water:none",1000,false);
+        }));
+        check(contents.isEmpty()&&f.decrements==0&&f.sets==0,"重验失败没有泄漏半份证据或写入");
     }
     private static void remoteOutputRequiresFreshPermission()throws Exception {
         Fake f=new Fake(54);f.store.raw[53]=new Raw("ingot",3);

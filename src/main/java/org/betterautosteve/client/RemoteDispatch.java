@@ -24,7 +24,7 @@ final class RemoteDispatch {
     private final IO io;
     private Future<?> pending;
     private RemoteOp.Result confirmed;
-    private boolean confirmedDurable;
+    private boolean intentDurable,confirmedDurable;
     private boolean ended;
 
     RemoteDispatch(RemoteOp op,IO io){this.op=op;this.io=io;}
@@ -33,12 +33,12 @@ final class RemoteDispatch {
     RemoteOp.Result tick()throws Exception {
         if(ended){throw new IllegalStateException("联机动作已终止，禁止重发");}
         try{
-            if(op.write()&&pending==null){pending=io.record("INTENT",0);return null;}
+            if(op.write()&&!intentDurable&&pending==null){pending=io.record("INTENT",0);return null;}
             if(pending!=null){
                 if(!pending.isDone()){return null;}
                 pending.get();
                 if(confirmed!=null){confirmedDurable=true;pending=null;ended=true;return confirmed;}
-                pending=null;
+                intentDurable=true;pending=null;
             }
             RemoteOp.Result result=io.poll();
             if(result==null){return null;}

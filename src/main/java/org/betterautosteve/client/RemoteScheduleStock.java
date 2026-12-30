@@ -54,7 +54,7 @@ final class RemoteScheduleStock {
                 if(n.kind==SerialRoute.Kind.ITEM_OUTPUT){authorize(n.item,true);}
                 if(n.kind==SerialRoute.Kind.FLUID_OUTPUT){output(n.fluid,n.identity);}
                 if(n.kind==SerialRoute.Kind.FLUID_INPUT){
-                    readInputs.putIfAbsent(fluidKey(n.fluid),new RemoteOp(Kind.READ,null,n.fluid,n.identity,1,null));
+                    readInputs.putIfAbsent(fluidKey(n.fluid)+"|"+n.identity,new RemoteOp(Kind.READ,null,n.fluid,n.identity,1,null));
                 }
                 if(n.collection!=null){
                     n.collection.itemSlots.forEach(e->authorize(e,true));
@@ -66,7 +66,7 @@ final class RemoteScheduleStock {
             job.route.catalystBindings.forEach(binding->binding.catalystSlots.values().forEach(e->authorize(e,false)));
         }
         for(Map<Integer,Endpoint> group:views.values()){
-            visits.add(new RemoteOp(Kind.READ,group.values().iterator().next(),null,null,0,null));
+            visits.add(new RemoteOp(group));
         }
         for(Address at:tanks.values()){
             visits.add(new RemoteOp(Kind.READ,null,at,null,0,null));
@@ -101,7 +101,7 @@ final class RemoteScheduleStock {
             (op.fluid==null?failedItems:failedFluids).add(reason);
             return;
         }
-        bag=result.bag;
+        if(op.kind!=Kind.READ||!result.bag.isEmpty()){bag=result.bag;}
         result.contents.forEach((item,liquid)->liquid.record(contents,item));
         if(op.item!=null){
             for(Endpoint e:views.getOrDefault(view(op.item),Collections.emptyMap()).values()){
@@ -117,13 +117,23 @@ final class RemoteScheduleStock {
         }else if(op.fluid!=null){
             String key=fluidKey(op.fluid);
             if(op.kind==Kind.FLUID_FEED||op.kind==Kind.READ&&op.amount==1){
-                if(op.kind==Kind.READ&&result.tank!=null){inputs.put(key,result.tank);}
-                else{inputs.remove(key);}
+                if(op.kind==Kind.READ&&result.tank!=null){
+                    Tank before=inputs.put(key,result.tank);
+                    if(before!=null&&(before.amountMb!=result.tank.amountMb||before.capacityMb!=result.tank.capacityMb
+                            ||!java.util.Objects.equals(before.identity,result.tank.identity))){
+                        throw new IllegalStateException("同面输入罐回执不一致");
+                    }
+                }
+                else{inputs.keySet().removeIf(other->other.startsWith(op.fluid.physicalOwnerId()+":"));}
             }else{
                 Map<String,Long> allowed=new LinkedHashMap<>();
                 result.fluids.forEach((id,count)->{
                     if(count>0&&(!restricted.containsKey(key)||restricted.get(key).contains(id))){allowed.put(id,count);}
                 });
+                if(op.kind!=Kind.READ){
+                    String owner=op.fluid.physicalOwnerId()+":";
+                    liquids.keySet().removeIf(other->other.startsWith(owner));
+                }
                 liquids.put(key,allowed);
             }
         }
@@ -150,7 +160,16 @@ final class RemoteScheduleStock {
             Contents content=contents.get(id);
             if(content!=null){result.merge(content.identity,Math.multiplyExact(count,content.amountMb),Math::addExact);}
         });
-        if(!carriedOnly){liquids.values().forEach(row->row.forEach((id,count)->result.merge(id,count,Math::addExact)));}
+        if(!carriedOnly){
+            // 面只决定访问许可。没有独立罐的证据时，同一方块的同种液体只算一次。
+            Map<String,Map<String,Long>> physical=new LinkedHashMap<>();
+            liquids.forEach((key,row)->{
+                String owner=key.substring(0,key.lastIndexOf(':'));
+                Map<String,Long> amounts=physical.computeIfAbsent(owner,k->new LinkedHashMap<>());
+                row.forEach((id,count)->amounts.merge(id,count,Math::max));
+            });
+            physical.values().forEach(row->row.forEach((id,count)->result.merge(id,count,Math::addExact)));
+        }
         return result;
     }
 

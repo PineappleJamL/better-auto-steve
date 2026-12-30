@@ -215,7 +215,8 @@ public final class TaskStatusPanel {
         String phase=text(route,"phase");
         titleColor=statusColor(phase,hostError);
         List<String> result=new ArrayList<String>();
-        result.add("Better Auto Steve · 操作路线");addProtocol(result);result.add("已完成 "+route.get("rounds")+" 轮");
+        result.add("Better Auto Steve · 操作路线");addProtocol(result);
+        if(route.get("rounds") instanceof Number){result.add("已完成 "+route.get("rounds")+" 轮");}
         if(hostError.isEmpty()){
             for(String detail:SerialRouteStatus.lines(route)){result.add(detail.startsWith("缺料 ")?clean(detail):reason(detail));}
         }else{result.add(reason(hostError));}

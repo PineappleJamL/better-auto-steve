@@ -56,8 +56,11 @@ final class RemoteSchedulePlan {
                     String key=RemoteScheduleStock.fluidKey(node.fluid);
                     Tank current=inputs.get(key);
                     if(current==null||used>current.amountMb){throw new IllegalStateException("输入罐预留超出实际余量");}
-                    if(used==current.amountMb){inputs.remove(key);}
-                    else{inputs.put(key,current.available(current.amountMb-(int)used));}
+                    String owner=node.fluid.physicalOwnerId()+":";
+                    inputs.entrySet().removeIf(entry->entry.getKey().startsWith(owner)
+                            &&current.identity.equals(entry.getValue().identity)&&entry.getValue().amountMb<=used);
+                    inputs.replaceAll((other,tank)->other.startsWith(owner)&&current.identity.equals(tank.identity)
+                            ?tank.available(tank.amountMb-(int)used):tank);
                 }
             }
         }

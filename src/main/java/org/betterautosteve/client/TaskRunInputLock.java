@@ -67,6 +67,15 @@ final class TaskRunInputLock implements ConfigurationGraphInputBridge.Handler {
         return requested&&overlay!=null&&current!=null&&current!=overlay;
     }
 
+    static TaskFailureFeedback routeFailure(boolean remote,Map<?,?> route){
+        // 联机没有单人批次和投料记录，不能推断「尚未投料」或建议直接重试。
+        return !remote&&"BLOCKED".equals(route.get("phase"))?TaskFailureFeedback.from(route):null;
+    }
+
+    static List<String> routeDetails(boolean remote,Map<?,?> route){
+        return remote?TaskFailureFeedback.remoteLines(route):SerialRouteStatus.lines(route);
+    }
+
     void armCatalystWindow(ConfigurationRead.Request request,long generation,Endpoint endpoint,
             Supplier<NativeConfigurationWindow.Ticket> ticket)throws Exception {
         if(catalystWindow!=null||!automaticInputAllowed()||ui.screen()!=screen||!request.matches(host.supplyUiSnapshot())){
@@ -294,6 +303,7 @@ final class TaskRunInputLock implements ConfigurationGraphInputBridge.Handler {
         else{supplyDialog.clear();}
         int panelWidth=TaskMonitorView.panelWidth(width);
         Object route=state.get("serialRoute");
+        boolean remote=Boolean.TRUE.equals(state.get("remote"));
         if(monitor==null||!monitor.current(state)||!Objects.equals(route,lastRoute)||lastBindingNotes!=state.get("bindingNotes")){
             lastBindingNotes=state.get("bindingNotes");
             lastRoute=route;
@@ -301,7 +311,7 @@ final class TaskRunInputLock implements ConfigurationGraphInputBridge.Handler {
             if(!Objects.equals(currentNode,detailNode)){detailScroll=0;detailNode=currentNode;}
             // 名称解析随节点快照更新，不在每一绘制帧重复查询注册表。
             Map<?,?> summary=route instanceof Map<?,?>?(Map<?,?>)route:Collections.emptyMap();
-            failure="BLOCKED".equals(summary.get("phase"))?TaskFailureFeedback.from(summary):null;
+            failure=routeFailure(remote,summary);
             failureItems=new ArrayList<>();
             bookmarkFailedRow=-1;
             if(failure!=null){
@@ -310,7 +320,7 @@ final class TaskRunInputLock implements ConfigurationGraphInputBridge.Handler {
                     failureItems.add(TaskSupplyDialog.resourceDisplay(item.identity,state.get("supplyBookmarkSource"),supplyBookmarkSource));
                 }
             }
-            details=failure==null?SerialRouteStatus.lines(summary):Collections.emptyList();
+            details=failure==null?routeDetails(remote,summary):Collections.emptyList();
             detailWidth=-1;
         }
         int available=Math.max(1,panelWidth-24);
@@ -318,6 +328,8 @@ final class TaskRunInputLock implements ConfigurationGraphInputBridge.Handler {
             if(failure!=null){
                 // 错误步骤、原因、处理建议与物品共用滚动区和命中坐标。
                 fittedDetails=failure.wrap(available,ui::textWidth);
+            }else if(remote){
+                fittedDetails=TaskFailureFeedback.wrapLines(details,available,ui::textWidth);
             }else{
                 fittedDetails=new ArrayList<>();
                 for(String detail:details){fittedDetails.add(detail.startsWith("缺料 ")

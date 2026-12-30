@@ -2,11 +2,11 @@ package org.betterautosteve.client;
 
 import org.betterautosteve.inventory.InteractionReach;
 import org.betterautosteve.inventory.GenericFluidPort;
-import org.betterautosteve.task.TaskConfiguration;
+import org.betterautosteve.inventory.GenericFluidTransfer.Contents;
+import org.betterautosteve.network.RemoteProtocol;
 import org.betterautosteve.task.TaskConfiguration.Endpoint;
 import java.nio.file.Path;
 import java.util.Collections;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -30,7 +30,8 @@ final class RemoteRun {
     private RemoteDispatch dispatch;
     private BoundedWalkingNavigator walk;
     private String phase="NODE",reason="正在核对主任务和补料链接";
-    private boolean unknown;
+    private boolean unknown,nativeProof;
+    private RemoteProtocolClient.Query query;
     private int sequence,confirmed,actionTicks;
 
     RemoteRun(Object client,Object player,Object world,Path folder,ExecutorService files,String episode,
@@ -46,9 +47,11 @@ final class RemoteRun {
     void releasePulse(){if(walk!=null){walk.releaseElevatorPulse();}}
     void stop(String cause,boolean failed){
         if(!running()){return;}
-        unknown=dispatch!=null&&dispatch.uncertain();
+        if(query!=null){RemoteProtocolClient.cancel();query=null;}
+        boolean uncertain=dispatch!=null&&dispatch.uncertain();
+        unknown=unknown||uncertain;
         phase=failed||unknown?"BLOCKED":"PAUSED";
-        reason=(unknown?"结果待核实，已暂停整轮，禁止自动重发 · ":"")+target()+cause+" · 已确认 "+confirmed+" 次操作";
+        reason=(uncertain?"结果待核实，已暂停整轮，禁止自动重发 · ":"")+target()+cause+" · 已确认 "+confirmed+" 次操作";
         chain.cancel();
         releaseWalk();
         window.abandon();
@@ -62,7 +65,7 @@ final class RemoteRun {
             if(!chain.tick()){return;}
             List<ChainPreflight.Job> jobs=chain.jobs();
             schedule=new RemoteSchedule(jobs,chain.links(),chain.choices());
-            configureProtocol(jobs);
+
         }
         if(op==null){
             if(schedule.done()){phase="COMPLETED";reason="任务已完成 · 已确认 "+confirmed+" 次操作";return;}
@@ -72,37 +75,47 @@ final class RemoteRun {
                     ||op.dimension()!=dimension)){throw new IllegalStateException("端口不属于本次服务器或维度");}
         }
         RemoteOp.Result result;
+        boolean direct=op.kind==RemoteOp.Kind.READ&&(query!=null||nativeProof||RemoteProtocolClient.ready());
         try{
+            if(op.kind==RemoteOp.Kind.READ&&RemoteProtocolClient.waiting()){reason=RemoteProtocolClient.status();return;}
+            if(direct&&!nativeProof){
+                reason=target()+"服务端只读核验";
+                if(query==null){query=RemoteProtocolClient.query(op);}
+                RemoteProtocol.Snapshot snapshot=query.poll();
+                if(snapshot==null){return;}
+                query=null;
+                if(snapshot.status!=3){
+                    schedule.accept(serverRead(snapshot,op));op=null;reason=schedule.status();return;
+                }
+                // 只有已加载但本连接尚无现场证据，才按原有流程走近并打开窗口。
+                nativeProof=true;
+            }
             if(dispatch==null){
-                reason="正在靠近 · "+target()+schedule.status();
-                if(op.kind!=RemoteOp.Kind.BAG&&!serverReadAvailable()&&!arrived()){return;}
+                reason=(nativeProof?"首次核实原生窗口 · ":"正在靠近 · ")+target()+schedule.status();
+                if(op.kind!=RemoteOp.Kind.BAG&&!arrived()){return;}
                 dispatch=begin(op,++sequence);actionTicks=0;
             }
             reason=target()+schedule.status();
             if(++actionTicks>2400){throw new IllegalStateException("等待服务器同步或记录写入超时");}
             result=dispatch.tick();
             if(result==null){return;}
-        }catch(Exception failure){
+            if(nativeProof&&(result.unavailable!=null||!result.slots.keySet().containsAll(op.readSlots))){
+                throw new IllegalStateException(result.unavailable==null?"原生窗口未同步授权槽":result.unavailable);
+            }
+        }catch(Exception|LinkageError failure){
+            if(direct){
+                unknown=true;stop("UNKNOWN · "+detail(failure),true);return;
+            }
             if(op.kind!=RemoteOp.Kind.READ||window.active()||dispatch!=null&&dispatch.uncertain()){throw failure;}
             releaseWalk();
             result=new RemoteOp.Result(Collections.emptyList(),Collections.emptyMap(),Collections.emptyMap(),
                     Collections.emptyMap(),0,detail(failure));
         }
         if(op.write()){confirmed++;}
-        schedule.accept(result);op=null;dispatch=null;
+        schedule.accept(result);op=null;dispatch=null;nativeProof=false;
         reason=schedule.status();
     }
     private RemoteDispatch begin(RemoteOp request,int serial)throws Exception {
-        if(request.kind==RemoteOp.Kind.READ){
-            final RemoteProtocolClient.Query query=request.item==null?RemoteProtocolClient.query(request.fluid):RemoteProtocolClient.query(request.item);
-            if(query!=null){
-                return new RemoteDispatch(request,new RemoteDispatch.IO(){
-                    public Future<?> record(String state,long moved){return files.submit(()->null);}
-                    public RemoteOp.Result poll()throws Exception{return serverRead(query,request);}
-                    public boolean dispatched(){return false;}
-                });
-            }
-        }
         RemoteActions actions=new RemoteActions(client,window);
         return new RemoteDispatch(request,new RemoteDispatch.IO(){
             public Future<?> record(String state,long moved){
@@ -113,31 +126,41 @@ final class RemoteRun {
             public boolean dispatched(){return actions.dispatched();}
         });
     }
-    private boolean serverReadAvailable(){
-        return op!=null&&op.kind==RemoteOp.Kind.READ&&RemoteProtocolClient.ready()
-                &&(op.item==null?RemoteProtocolClient.queryable(op.fluid):RemoteProtocolClient.queryable(op.item));
-    }
-    private RemoteOp.Result serverRead(RemoteProtocolClient.Query query,RemoteOp request){
-        RemoteProtocolClient.Snapshot snapshot=query.poll();
-        if(snapshot==null){return null;}
-        if(snapshot.status!=1){return new RemoteOp.Result(Collections.emptyList(),Collections.emptyMap(),Collections.emptyMap(),Collections.emptyMap(),0,snapshot.reason);}
+    static RemoteOp.Result serverRead(RemoteProtocol.Snapshot snapshot,RemoteOp request){
+        if(snapshot.status!=1){throw new IllegalStateException(snapshot.reason);}
         Map<Integer,WorkbenchTransaction.Stack> slots=new LinkedHashMap<>();
-        for(RemoteProtocolClient.Row row:snapshot.slots.values()){
-            slots.put(row.slot,new WorkbenchTransaction.Stack(row.item,row.count,row.stackLimit,row.slotLimit));
+        Map<String,Contents> contents=new LinkedHashMap<>();
+        Map<String,Long> fluids=new LinkedHashMap<>();
+        GenericFluidPort.Tank tank=null;
+        if(request.item!=null){
+            if(!snapshot.fluids.isEmpty()||snapshot.rows.size()!=request.readSlots.size()){
+                throw new IllegalStateException("库存回执的槽位数量不符");
+            }
+            for(RemoteProtocol.Row row:snapshot.rows){
+                WorkbenchTransaction.Stack stack=new WorkbenchTransaction.Stack(row.item,row.count,row.stackLimit,row.slotLimit);
+                if(slots.put(row.slot,stack)!=null){throw new IllegalStateException("库存回执重复槽位");}
+                if(row.contents!=null){
+                    if(row.item==null){throw new IllegalStateException("空槽不能携液");}
+                    row.contents.record(contents,row.item);
+                }
+            }
+            if(!slots.keySet().containsAll(request.readSlots)){throw new IllegalStateException("库存回执与授权槽不符");}
+        }else{
+            if(!snapshot.rows.isEmpty()||request.identity!=null&&snapshot.fluids.size()!=1){
+                throw new IllegalStateException("流体回执未确定输入罐");
+            }
+            for(RemoteProtocol.FluidRow row:snapshot.fluids){
+                GenericFluidPort.Tank value=GenericFluidPort.Tank.fromIdentity(row.identity,row.amount,row.capacity);
+                if(value.amountMb!=row.amount||!java.util.Objects.equals(value.identity,row.identity)){
+                    throw new IllegalStateException("流体回执身份或数量不符");
+                }
+                if(request.identity!=null){
+                    if(row.identity!=null&&!request.identity.equals(row.identity)){throw new IllegalStateException("输入罐流体不符");}
+                    tank=value;
+                }else if(row.identity!=null){fluids.merge(row.identity,(long)row.amount,Math::addExact);}
+            }
         }
-        Map<String,Long> fluids=new LinkedHashMap<>();GenericFluidPort.Tank tank=null;
-        for(RemoteProtocolClient.FluidRow row:snapshot.fluids){if(row.identity!=null){fluids.put(row.identity,(long)row.amount);}if(tank==null){tank=GenericFluidPort.Tank.fromIdentity(row.identity,row.amount,row.capacity);}}
-        return new RemoteOp.Result(Collections.emptyList(),slots,fluids,Collections.emptyMap(),0,null,tank);
-    }
-    private static void configureProtocol(List<ChainPreflight.Job> jobs){
-        List<TaskConfiguration.Endpoint> items=new ArrayList<>();List<GenericFluidPort.Address> fluids=new ArrayList<>();
-        for(ChainPreflight.Job job:jobs){
-            StationBindings station=job.stations;
-            if(station!=null){items.addAll(station.storageContainers);items.addAll(station.workbenches.values());items.addAll(station.furnaces.values());items.addAll(station.genericMachines.values());for(TaskConfiguration.Binding binding:station.bindings){items.add(binding.endpoint);}fluids.addAll(station.fluidStores());for(TaskConfiguration.FluidBinding binding:station.fluidBindings){fluids.add(binding.address);}}
-            for(org.betterautosteve.task.SerialRoute.Node node:job.route.nodes){if(node.item!=null){items.add(node.item);}if(node.fluid!=null){fluids.add(node.fluid);}if(node.collection!=null){items.addAll(node.collection.itemSlots);fluids.addAll(node.collection.fluidPorts);}}
-            if(job.route.receiver!=null){items.add(job.route.receiver);}
-        }
-        RemoteProtocolClient.configure(items,fluids);
+        return new RemoteOp.Result(Collections.emptyList(),slots,fluids,contents,0,null,tank);
     }
     private boolean arrived()throws Exception {
         if(walk==null){

@@ -1,0 +1,70 @@
+package org.betterautosteve.client;
+
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import org.betterautosteve.network.RemoteProtocol;
+import org.betterautosteve.task.TaskConfiguration.Endpoint;
+import org.betterautosteve.inventory.GenericFluidPort.Address;
+
+/** 只构造通信输入，验证实际回执解析和断线隔离，不产生库存或点击。 */
+public final class RemoteReceiptTest {
+    public static final class Client {
+        final Object handler=new Object();
+        public Object func_147114_u(){return handler;}
+    }
+    private static void text(ByteBuf b,String value){
+        byte[] bytes=value.getBytes(StandardCharsets.UTF_8);
+        b.writeInt(bytes.length);b.writeBytes(bytes);
+    }
+    private static RemoteProtocol.Snapshot receipt(int slot,int tanks){
+        ByteBuf b=Unpooled.buffer();
+        try{
+            b.writeLong(9);b.writeLong(1);b.writeByte(1);text(b,"");
+            b.writeInt(slot<0?0:1);
+            if(slot>=0){
+                b.writeInt(slot);b.writeBoolean(true);text(b,"iron");b.writeInt(2);b.writeInt(64);b.writeInt(64);b.writeBoolean(false);
+            }
+            b.writeInt(tanks);
+            for(int i=0;i<tanks;i++){
+                b.writeBoolean(true);text(b,"5:water:null");b.writeInt(300);b.writeInt(1000);
+            }
+            RemoteProtocol.Snapshot result=new RemoteProtocol.Snapshot();result.fromBytes(b);return result;
+        }finally{b.release();}
+    }
+    private static void rejected(RemoteProtocol.Snapshot reply,RemoteOp op){
+        try{RemoteRun.serverRead(reply,op);throw new AssertionError("未知、错槽或错罐回执不能进入库存");}
+        catch(IllegalStateException expected){/* 由 RemoteRun 暂停整轮。 */}
+    }
+    public static void main(String[] args)throws Exception {
+        RemoteOp item=new RemoteOp(RemoteOp.Kind.READ,Endpoint.inventory("world",0,1,2,3,27,6,-1),null,null,0,null);
+        assert RemoteRun.serverRead(receipt(6,0),item).slots.get(6).count==2;
+        rejected(receipt(0,0),item);
+        RemoteProtocol.Snapshot unknown=receipt(6,0);unknown.status=0;rejected(unknown,item);
+        Address at=new Address("world",0,1,2,3,0);
+        RemoteOp output=new RemoteOp(RemoteOp.Kind.READ,null,at,null,0,null);
+        assert RemoteRun.serverRead(receipt(-1,2),output).fluids.get("5:water:null")==600;
+        RemoteOp input=new RemoteOp(RemoteOp.Kind.READ,null,at,"5:water:null",1,null);
+        assert RemoteRun.serverRead(receipt(-1,1),input).tank.amountMb==300;
+        rejected(receipt(-1,2),input);
+        rejected(receipt(-1,1),new RemoteOp(RemoteOp.Kind.READ,null,at,"3:oil:null",1,null));
+        Client mc=new Client();RemoteProtocolClient.connect(mc,"first");
+        assert RemoteProtocolClient.waiting();
+        Field session=RemoteProtocolClient.class.getDeclaredField("session");session.setAccessible(true);
+        Field sent=RemoteProtocolClient.class.getDeclaredField("sent");sent.setAccessible(true);sent.setBoolean(null,true);
+        RemoteProtocol.HelloReply reply=new RemoteProtocol.HelloReply();reply.session=session.getLong(null);
+        Method receive=RemoteProtocolClient.class.getDeclaredMethod("receive",Object.class,cpw.mods.fml.common.network.simpleimpl.IMessage.class);
+        receive.setAccessible(true);receive.invoke(null,new Object(),reply);RemoteProtocolClient.connect(mc,"first");
+        assert RemoteProtocolClient.waiting();
+        receive.invoke(null,mc.handler,reply);RemoteProtocolClient.connect(mc,"first");assert RemoteProtocolClient.ready();
+        RemoteProtocolClient.connect(mc,"second");sent.setBoolean(null,true);
+        receive.invoke(null,mc.handler,reply);RemoteProtocolClient.connect(mc,"second");assert RemoteProtocolClient.waiting();
+        for(int i=0;i<101;i++){RemoteProtocolClient.connect(mc,"second");}
+        reply.session=session.getLong(null);receive.invoke(null,mc.handler,reply);RemoteProtocolClient.connect(mc,"second");
+        assert !RemoteProtocolClient.ready()&&RemoteProtocolClient.status().contains("仅客户端");
+        RemoteProtocolClient.disconnect();assert RemoteProtocolClient.status().isEmpty()&&RemoteProtocolClient.state()==0;
+        System.out.println("RemoteReceiptTest OK");
+    }
+}

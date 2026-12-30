@@ -928,6 +928,57 @@ public final class GenericInventoryPort {
                 throw failure("远端输出权限、布局或物理对象变化");
             }
         }
+        /** 网络核验只读取本批已指定的物理槽。先核整组许可，再在同一端点上整组终读。 */
+        Map<Integer,WorkbenchTransaction.Stack> finishConfigured(List<Integer> slots,Map<String,GenericFluidTransfer.Contents> contents,
+                ServerStockReader.CarrierReader carriers)throws Exception {
+            if(!permission){throw failure("缺少远端物品访问面许可");}
+            begin();
+            boolean[] requested=new boolean[point.inventorySlots];
+            for(int slot:slots){
+                if(slot<0||slot>=requested.length||requested[slot]||!contains(visible,slot)){throw failure("远端槽位重复或不在许可面");}
+                requested[slot]=true;
+            }
+            verifySingleChest();
+            Map<Integer,WorkbenchTransaction.Stack> result=new LinkedHashMap<>();
+            Map<String,GenericFluidTransfer.Contents> observed=new LinkedHashMap<>(contents);
+            Object[] raw=new Object[slots.size()],guards=new Object[slots.size()],last=new Object[slots.size()];
+            for(int i=0;i<slots.size();i++){
+                int slot=slots.get(i);
+                raw[i]=access.stack(inventory,slot);guards[i]=access.freeze(raw[i]);
+                Value value=access.describe(raw[i],limit);
+                if(!stable(guards[i])){throw failure("远端库存描述改变原栈");}
+                result.put(slot,new WorkbenchTransaction.Stack(value.item,value.count,value.stackLimit,value.slotLimit));
+                if(value.count>0){
+                    Endpoint target=point.inventorySlot(point.inventorySlots,slot,point.side);
+                    Object isolated=copy(raw[i],1,value),guard=access.freeze(isolated);
+                    if(!access.extractAllowed(inventory,target,isolated)||!stable(guard)){throw failure("远端槽位抽取许可无法核实");}
+                    GenericFluidTransfer.Contents carrier=carriers.inspect(isolated);
+                    if(!stable(guard)){throw failure("远端携液检查改变隔离副本");}
+                    if(carrier!=null){carrier.record(observed,value.item);}
+                }
+                budget();
+            }
+            verifyLayout();verifySingleChest();
+            for(int i=0;i<slots.size();i++){
+                Object current=access.stack(inventory,slots.get(i));last[i]=access.freeze(current);
+                if(!access.sameFrozenContents(guards[i],last[i])||!DeepStorageSlot.samePosition(raw[i],current)){
+                    throw failure("远端库存终读时物品或数量改变");
+                }
+                budget();
+            }
+            if(!passiveScope(inventory,point)){throw failure("远端库存发布前对象或权限变化");}
+            for(int i=0;i<slots.size();i++){
+                if(!stable(guards[i])||!stable(last[i])){throw failure("远端库存回调改变原始物品");}
+            }
+            contents.putAll(observed);
+            return Collections.unmodifiableMap(result);
+        }
+        private void verifySingleChest()throws ReflectiveOperationException {
+            if(point.doubleChestAxis==0&&"net.minecraft.tileentity.TileEntityChest".equals(inventory.getClass().getName())
+                    &&VanillaDoubleChest.find(field(inventory,"worldObj","field_145850_b"),inventory,point)!=null){
+                throw failure("原单箱现已组成双箱");
+            }
+        }
         TaskRuntime.Slot finish(TaskRuntime.Slot expected)throws ReflectiveOperationException {
             begin();verifyLayout();
             Object raw=access.stack(inventory,point.slot),guard=access.freeze(raw);
