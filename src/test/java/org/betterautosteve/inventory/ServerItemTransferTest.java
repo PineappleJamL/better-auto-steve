@@ -1,6 +1,9 @@
 package org.betterautosteve.inventory;
 
 import java.lang.reflect.Proxy;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 import org.betterautosteve.inventory.GenericInventoryPort.Value;
 import org.betterautosteve.task.TaskConfiguration.Endpoint;
 
@@ -12,6 +15,20 @@ public final class ServerItemTransferTest {
     private static int checks;
     private ServerItemTransferTest(){}
     public static void main(String[] args)throws Exception {
+        List<String> candidates=Arrays.asList("ore","canonical","unrelated");
+        check(ServerItemTransfer.authorized("ore","canonical",candidates).equals(Arrays.asList("ore","canonical")),
+                "只认原物品和 GT 预览实际生成的身份");
+        check(ServerItemTransfer.authorized("ore","ore",candidates).equals(Collections.singletonList("ore")),
+                "客户端增加任意身份不能改变原生投料结果");
+        try{ServerItemTransfer.authorized("ore","outside",candidates);throw new AssertionError("归一化不在同槽候选");}
+        catch(ServerItemTransfer.Blocked expected){checks++;}
+        try{ServerItemTransfer.authorized("ore","canonical",Collections.singletonList("canonical"));throw new AssertionError("缺少原料身份");}
+        catch(ServerItemTransfer.Blocked expected){checks++;}
+        Access preview=new Access();preview.bag[0]=ore(3);
+        try{preview.move(INPUT,1,true,Collections.singletonList("canonical"));throw new AssertionError("未确认原物品");}
+        catch(ServerItemTransfer.Blocked expected){check(preview.takes==0&&preview.writes==0,"不合规候选不可先拆栈");}
+        check(preview.move(INPUT,2,true,candidates)==2&&"ore".equals(preview.machine[4].item),
+                "普通机器多候选没有自行替换原物品的权限");
         Access a=new Access();
         a.machine[53]=ore(25);a.bag[34]=ore(62);a.bag[35]=other();
         check(a.move(LAST,7,false)==2&&a.machine[53].count==23&&a.bag[34].count==64
@@ -53,11 +70,14 @@ public final class ServerItemTransferTest {
         int takes,writes;
         boolean denied,denyInsert,denyExtract,hide,virtual,mutate;
         long move(Endpoint point,long count,boolean input)throws Exception {
+            return move(point,count,input,input?Collections.singletonList("ore"):Collections.emptyList());
+        }
+        long move(Endpoint point,long count,boolean input,List<String> candidates)throws Exception {
             GenericInventoryPort port=new GenericInventoryPort(this,"world");
             InventoryLogisticsAdapter.Access unsupported=(InventoryLogisticsAdapter.Access)Proxy.newProxyInstance(
                     getClass().getClassLoader(),new Class<?>[]{InventoryLogisticsAdapter.Access.class},
                     (proxy,method,args)->{throw new AssertionError("不得退回旧库存分支");});
-            return ServerItemTransfer.move(port,new InventoryLogisticsAdapter(unsupported,"world",port),PLAYER,point,"ore",count,input);
+            return ServerItemTransfer.move(port,new InventoryLogisticsAdapter(unsupported,"world",port),PLAYER,point,"ore",count,input,candidates);
         }
         public Object resolve(Endpoint e)throws ReflectiveOperationException {
             if(denied||e.dimension!=180||e.playerUuid!=null&&!PLAYER.equals(e.playerUuid)){throw new ReflectiveOperationException("已拒绝");}

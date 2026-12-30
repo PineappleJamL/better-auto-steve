@@ -1,6 +1,8 @@
 package org.betterautosteve.inventory;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
 import org.betterautosteve.inventory.GenericInventoryPort.Frame;
@@ -24,7 +26,8 @@ public final class ServerItemTransfer {
         Blocked(String reason){super(reason);}
     }
 
-    public static long move(Object player,Endpoint point,String identity,long amount,boolean intoMachine)throws Exception {
+    public static long move(Object player,Endpoint point,String identity,long amount,boolean intoMachine,
+            List<String> acceptedTargetItems)throws Exception {
         if(!GenericInventoryPort.endpoint(point)||point.inventorySlots<1||point.hasDrawerSource()){
             throw new IllegalArgumentException("联机搬运缺少明确的物理库存槽");
         }
@@ -51,11 +54,19 @@ public final class ServerItemTransfer {
             GenericInventoryPort.requireRemoteGtOwner(tile,player,uuid);
         }
         return move(new GenericInventoryPort(player,point.worldKey),new InventoryLogisticsAdapter(player,point.worldKey),
-                uuid.toString(),point,identity,amount,intoMachine);
+                uuid.toString(),point,identity,amount,intoMachine,acceptedTargetItems);
+    }
+
+    /** 客户端只能缩小可接受范围。额外身份必须由本机 GT 对真实来源的隔离副本给出。 */
+    static List<String> authorized(String identity,String unified,List<String> accepted)throws Blocked {
+        if(accepted==null||accepted.size()>64||!accepted.contains(identity)||unified==null||!accepted.contains(unified)){
+            throw new Blocked("GT 原生归一化身份不在当前同槽等量候选内");
+        }
+        return identity.equals(unified)?Collections.singletonList(identity):Arrays.asList(identity,unified);
     }
 
     static long move(GenericInventoryPort port,InventoryLogisticsAdapter adapter,String player,Endpoint point,
-            String identity,long amount,boolean intoMachine)throws ReflectiveOperationException {
+            String identity,long amount,boolean intoMachine,List<String> acceptedTargetItems)throws ReflectiveOperationException {
         if(identity==null||identity.isEmpty()||amount<1){throw new IllegalArgumentException("缺少物品身份或正数需求");}
         List<Binding> bindings=new ArrayList<>(37);
         for(int i=0;i<36;i++){
@@ -96,11 +107,26 @@ public final class ServerItemTransfer {
                 }
                 Endpoint slot=bindings.get(i).endpoint;
                 if(intoMachine){reserved.set(i,held.count-count);}
+                List<String> targets=Collections.singletonList(identity);
+                if(intoMachine){
+                    String unified=identity;
+                    if(acceptedTargetItems!=null&&acceptedTargetItems.size()>1){
+                        int expected=cell.count+count;
+                        Object copy=port.copy(bag.raw[i],expected,held);
+                        Object normalized=GenericInventoryPort.unifyFeedCopy(machine.inventory,copy,copy.getClass());
+                        Value preview=port.describe(normalized,machine.limit);
+                        if(preview.count!=expected||!port.stableFrames(bag,-1,machine,-1)){
+                            throw new Blocked("投料统一预览时数量或物品已改变");
+                        }
+                        unified=preview.item;
+                    }
+                    targets=authorized(identity,unified,acceptedTargetItems);
+                }
                 String action=UUID.randomUUID().toString();
                 TransferIntent intent=new TransferIntent(action,action,1,action,scope.bindingRevision,action,0,
                         intoMachine?TaskSession.Kind.FEED:TaskSession.Kind.TAKE,identity,count,
                         intoMachine?slot:point,intoMachine?point:slot,source.count,target.count,
-                        source.slotLimit,target.slotLimit,intoMachine?reserved.get(i):0,0);
+                        source.slotLimit,target.slotLimit,intoMachine?reserved.get(i):0,0,targets);
                 TransferReceipt receipt=adapter.transfer(intent,scope,before,reserved,action,1);
                 return receipt.targetAfter-intent.targetBefore;
             }
