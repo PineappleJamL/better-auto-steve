@@ -537,6 +537,9 @@ final class TaskControlClient {
     static String serialStartReason(SerialRoute route,Map<String,Object> state,StationBindings saved,ExecutionPlan tree){
         String readiness=hostReadinessReason(state);if(!readiness.isEmpty()){return readiness;}
         if(state.get("configurationToken")!=null){return "请先结束配置";}
+        if(Boolean.TRUE.equals(state.get("remote"))){
+            String protocol=TaskRuntimeHost.remoteStartProblem();if(!protocol.isEmpty()){return protocol;}
+        }
         String problem=route.configurationProblem(tree);
         if(!problem.isEmpty()){return problem;}
         if(route.recipes==null&&tree!=null&&tree.hasPhysicalCatalysts()){
@@ -624,6 +627,9 @@ final class TaskControlClient {
                 if(state.get(key)==null||!state.get(key).equals(active.get(key))){return "当前活动任务的世界或玩家已变化，请重新打开原树";}
             }
             return pauseReason(state,active,cameraClosed);
+        }
+        if(Boolean.TRUE.equals(state.get("remote"))){
+            String protocol=TaskRuntimeHost.remoteStartProblem();if(!protocol.isEmpty()){return protocol;}
         }
         if(tree==null||tree.configurationOnly){
             return "当前 NEI 树快照仅用于配置，物流路线尚未严格核验；未启动任务";

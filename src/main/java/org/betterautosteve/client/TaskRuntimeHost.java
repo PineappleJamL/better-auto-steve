@@ -230,6 +230,15 @@ public final class TaskRuntimeHost implements AutoCloseable {
         return remoteServerKey!=null&&player!=null&&world!=null&&server==null&&"READY".equals(hostState);
     }
     boolean remoteWindowActive(){return remoteRun!=null&&remoteRun.windowActive();}
+    static String remoteStartProblem(){
+        if(RemoteProtocolClient.ready()){return "";}
+        String status=RemoteProtocolClient.status();
+        return status.isEmpty()?"联机自动任务需要客户端和服务端安装同版本助手":status;
+    }
+    private static void requireRemoteProtocol(){
+        String problem=remoteStartProblem();
+        if(!problem.isEmpty()){throw new IllegalStateException(problem);}
+    }
     /** 每个真实服务端生命周期在其owner线程建立独立运行器；不继承旧对象的自动许可。 */
     private TaskRuntime createRuntime(){
         return new TaskRuntime(new TaskRuntime.Ports() {
@@ -680,6 +689,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
                 throw new IllegalStateException("原容器或路线的世界身份尚未得到恢复确认");
             }
             treeClose=null;treeCloseStatus=Collections.emptyMap();
+            if(remoteSession()){requireRemoteProtocol();}
             return enqueue(new Command(runningEpisode){@Override void execute(){
                 try{
                     if(remoteSession()){
@@ -699,6 +709,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
     private void startRemoteRoute(ExecutionPlan plan,SerialRoute route,StationBindings saved,String runningEpisode,
             List<WorkbenchSelection> recipes,String scope)throws Exception {
         plan.requireDispatchable();
+        requireRemoteProtocol();
         if(remoteRun!=null&&remoteRun.running()){throw new IllegalStateException("已有联机任务正在运行");}
         if(ready==null||!ready.worldKey.equals(route.worldKey)||!episode.equals(runningEpisode)
                 ||!defaultContainerReady()||!route.playerUuid.equals(String.valueOf(call(player,"getUniqueID","func_110124_au")))
@@ -2584,6 +2595,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
                     ||!"READY".equals(published.get("hostState"))||!java.util.Objects.equals(worldKey,published.get("worldKey"))
                     ||!java.util.Objects.equals(runningEpisode,publishedEpisode)||!java.util.Objects.equals(playerUuid,published.get("playerUuid"))
                     ||!(published.get("dimension") instanceof Number)||dimension!=((Number)published.get("dimension")).intValue()){return null;}
+            if(taskStart&&remoteSession()&&!RemoteProtocolClient.ready()){return null;}
             treeClose=new TreeCloseRequest(worldKey,runningEpisode,playerUuid,dimension);
             treeClose.taskStart=taskStart;
             // 占位引用仅由远程会话的客户端线程使用，集成服务端不持有客户端对象。
@@ -2637,6 +2649,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
                     ||player==null||world==null||field(player,"worldObj","field_70170_p")!=world
                     ||!request.playerUuid.equals(String.valueOf(call(player,"getUniqueID","func_110124_au")))||request.dimension!=((Number)field(player,"dimension","field_71093_bK")).intValue()){
                 throw new IllegalStateException("原玩家、世界或窗口交接代次已变化；未关闭窗口");}
+            if(request.taskStart&&remoteSession()){requireRemoteProtocol();}
             if(!request.suspended){pauseSerialRoute();runtime.pause();request.suspended=true;}
             if(clientMovementOwned){treeCloseStatus=treeCloseData(request,"WAITING","等待自动输入释放；未关闭窗口");return true;}
             if(remoteSession()){
@@ -3248,6 +3261,10 @@ public final class TaskRuntimeHost implements AutoCloseable {
                 hostState="READY";hostError="";commandError="";blocked=false;
             }
             RemoteProtocolClient.connect(mc,episode);
+            // 控制权尚未交接或配置窗口仍在处理时也必须撤销旧任务，握手恢复不能自动续跑。
+            if(remoteRun!=null&&remoteRun.running()&&!RemoteProtocolClient.ready()){
+                remoteRun.stop(remoteStartProblem(),false);
+            }
             if(feedbackUnavailable){
                 if(remoteRun!=null&&remoteRun.running()){remoteRun.stop("状态面板不可用，任务暂停",false);}
                 revokeContextAuthority("状态面板不可用，旧命令已取消");

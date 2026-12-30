@@ -55,21 +55,41 @@ public final class TaskRuntimeHostRemoteLifecycleTest {
         Map<String,Object> snapshot=host.snapshot();
         String episode=(String)snapshot.get("episode");
         check(host.remoteSession()&&episode!=null&&Boolean.TRUE.equals(snapshot.get("defaultContainerReady")),"通过发行版别名识别远程会话与默认容器");
+        String world=(String)snapshot.get("worldKey"),uuid=client.field_71439_g.id.toString();
+        ExecutionPlan.Node recipe=new ExecutionPlan.Node(0,"recipe","plate",1,1,Collections.singletonMap("iron",1L),
+                Collections.emptyMap(),Collections.emptyList(),true);
+        ExecutionPlan plan=ExecutionPlan.compile("plan",Collections.singletonList(recipe),Collections.singletonList(0));
+        SerialRoute route=new SerialRoute(world,uuid,0,Collections.emptyList()).withRecipes(new SerialRecipeConfiguration(Collections.emptyList()));
+        check(RemoteProtocolClient.waiting()
+                &&RemoteProtocolClient.status().equals(TaskControlClient.serialStartReason(route,snapshot,null,plan)),
+                "握手未完成时，开始入口应显示等待原因");
         String token=host.beginTreeConfiguration();
         tick.invoke(host,client);
         check(token!=null&&host.configurationReady(token),"远程 tick 应确认配置接管");
         check(host.endConfiguration(token),"配置可退出");
         tick.invoke(host,client);
         check(host.snapshot().get("configurationToken")==null,"配置结束应释放租约");
+        for(int i=0;i<101;i++){tick.invoke(host,client);}
+        check(!RemoteProtocolClient.ready()&&!RemoteProtocolClient.waiting()&&!RemoteProtocolClient.status().isEmpty(),
+                "联机未装服务端时握手应结束并说明原因");
         String key=(String)snapshot.get("worldKey");
         Player player=client.field_71439_g;
+        Field protocol=RemoteProtocolClient.class.getDeclaredField("state");protocol.setAccessible(true);
         for(boolean dual:new boolean[]{false,true}){
-            Field protocol=RemoteProtocolClient.class.getDeclaredField("state");protocol.setAccessible(true);
             protocol.setInt(null,dual?1:2);
+            if(!dual){
+                check(RemoteProtocolClient.status().equals(TaskControlClient.directReason(null,null,snapshot,true,"")),
+                        "未安装服务端时，未配置的合成树同样提示联机限制");
+            }
             for(boolean task:new boolean[]{false,true}){
                 Object placeholder=new Object();
                 player.openContainer=placeholder;
                 String entry=host.requestTreeEntry(key,episode,player.id.toString(),0,null,placeholder,task);
+                if(task&&!dual){
+                    check(entry==null&&player.openContainer==placeholder,"未握手不得为启动任务交还占位容器");
+                    player.openContainer=player.inventoryContainer;
+                    continue;
+                }
                 tick.invoke(host,client);
                 check("CLIENT_CLOSE".equals(host.treeContainerCloseStatus(entry).get("state"))
                         &&Boolean.FALSE.equals(host.snapshot().get("defaultContainerReady")),"本树占位可交接，不能提前执行");
@@ -97,12 +117,27 @@ public final class TaskRuntimeHostRemoteLifecycleTest {
         client.field_71439_g.openContainer=client.field_71439_g.inventoryContainer;
         tick.invoke(host,client);
         check("READY".equals(host.treeContainerCloseStatus(handoff).get("state")),"远程默认窗口确认后才允许交接");
-        String world=(String)snapshot.get("worldKey"),uuid=client.field_71439_g.id.toString();
-        ExecutionPlan.Node recipe=new ExecutionPlan.Node(0,"recipe","plate",1,1,Collections.singletonMap("iron",1L),
-                Collections.emptyMap(),Collections.emptyList(),true);
-        ExecutionPlan plan=ExecutionPlan.compile("plan",Collections.singletonList(recipe),Collections.singletonList(0));
-        SerialRoute route=new SerialRoute(world,uuid,0,Collections.emptyList()).withRecipes(new SerialRecipeConfiguration(Collections.emptyList()));
         StationBindings wrong=StationBindings.empty(plan,world,episode,uuid,1);
+        protocol.setInt(null,2);
+        try{
+            host.enqueueSerialStartAfterHandoff(plan,route,wrong,episode,Collections.emptyList());
+            throw new AssertionError("失去双端协议后仍准许排队");
+        }catch(IllegalStateException rejected){
+            check(rejected.getMessage().equals(RemoteProtocolClient.status()),"旧窗口许可不能跳过双端握手");
+        }
+        protocol.setInt(null,1);
+        check(host.requestTreeContainerClose(world,episode,uuid,0)!=null,"协议失效后不能继续借用旧许可");
+        tick.invoke(host,client);
+        String delayed=host.enqueueSerialStartAfterHandoff(plan,route,wrong,episode,Collections.emptyList());
+        protocol.setInt(null,2);
+        tick.invoke(host,client);
+        check(delayed!=null&&delayed.equals(host.snapshot().get("completedCommandId"))
+                &&!Boolean.TRUE.equals(host.snapshot().get("serialRouteRunning"))
+                &&String.valueOf(host.snapshot().get("commandError")).endsWith(RemoteProtocolClient.status()),
+                "已排队的启动命令执行前须重新核实双端能力");
+        protocol.setInt(null,1);
+        check(host.requestTreeContainerClose(world,episode,uuid,0)!=null,"重新授权后确认窗口");
+        tick.invoke(host,client);
         String start=host.enqueueSerialStartAfterHandoff(plan,route,wrong,episode,Collections.emptyList());
         tick.invoke(host,client);
         check(start!=null&&start.equals(host.snapshot().get("completedCommandId"))&&Boolean.TRUE.equals(host.snapshot().get("serialRouteRunning")),
@@ -122,6 +157,19 @@ public final class TaskRuntimeHostRemoteLifecycleTest {
         String pause=host.enqueuePause();
         tick.invoke(host,client);
         check(pause!=null&&pause.equals(host.snapshot().get("completedCommandId"))&&"".equals(host.snapshot().get("commandError")),"正常队列的暂停也必须执行");
+        String again=host.requestTreeContainerClose(world,episode,uuid,0);
+        tick.invoke(host,client);
+        check("READY".equals(host.treeContainerCloseStatus(again).get("state")),"重试时原容器交接就绪");
+        host.enqueueSerialStartAfterHandoff(plan,route,null,episode,Collections.emptyList());
+        tick.invoke(host,client);
+        check(Boolean.TRUE.equals(host.snapshot().get("serialRouteRunning")),"双端协议就绪可启用新任务");
+        protocol.setInt(null,2);
+        tick.invoke(host,client);
+        check(!Boolean.TRUE.equals(host.snapshot().get("serialRouteRunning"))&&host.remoteSession(),
+                "等待输入许可期间握手失效也要暂停，配置入口仍可用");
+        protocol.setInt(null,1);
+        tick.invoke(host,client);
+        check(!Boolean.TRUE.equals(host.snapshot().get("serialRouteRunning")),"协议恢复不得自动续跑");
         token=host.beginConfiguration();
         client.field_71439_g.dimension=1;
         tick.invoke(host,client);
