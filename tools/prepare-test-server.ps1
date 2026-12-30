@@ -1,0 +1,179 @@
+#Requires -Version 7.2
+param(
+    [ValidateSet('Prepare','Dual','Legacy')][string]$Action='Prepare',
+    [string]$Java='D:\Java\zulu17.60.17-ca-jdk17.0.16-win_x64\bin\java.exe',
+    [switch]$CheckOnly
+)
+$ErrorActionPreference='Stop'
+$build=Join-Path (Split-Path -Parent $PSScriptRoot) 'build'
+$root=Join-Path $build 'test-instance-r18'
+$server=Join-Path $root 'server'
+$source=Join-Path $server 'source'
+$jarName='better-auto-steve-0.1.1.jar'
+$release='GT_New_Horizons_2.9.1_Server_Java_17-26.zip'
+$archive=Join-Path $source $release
+$sha256='DF20C7BB5423F1B5170047498D4278AD8342AEF7632B0BACF7352E100296CAE0'
+$manifest=Join-Path $server 'runtime.json'
+$mods=Join-Path $server 'mods'
+$properties=Join-Path $server 'server.properties'
+$eula=Join-Path $server 'eula.txt'
+$account='BASReview'
+$uuid='2159d7fd-7902-3673-985e-d19435fc1200'
+$settings=[ordered]@{
+    'server-ip'='127.0.0.1'; 'server-port'='25585'; 'online-mode'='false'; 'white-list'='true'
+    'enable-query'='false'; 'enable-rcon'='false'; 'enable-command-block'='false'
+    'level-name'='bas-review'; 'difficulty'='0'; 'gamemode'='1'; 'max-players'='1'
+    'spawn-protection'='0'; 'snooper-enabled'='false'; 'motd'='GTNH 2.9.1 BAS local test'
+}
+
+function Assert-ServerPath([string]$path,[bool]$folder) {
+    $item=Get-Item -LiteralPath $path -Force
+    if($item.PSIsContainer -ne $folder -or $item.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)){
+        throw "Unexpected file or junction at $path"
+    }
+}
+
+function New-ServerFiles {
+    if(Get-ChildItem -LiteralPath $server -Force | Where-Object Name -ne 'source'){
+        throw 'Existing server files preserved. Use a new, empty test directory.'
+    }
+    Assert-ServerPath $Java $false
+    if(!(Test-Path -LiteralPath $archive)){
+        $part=Join-Path $source ([guid]::NewGuid().ToString('N')+'.part')
+        & curl.exe -fLsS --max-time 1200 --retry 2 -o $part "https://downloads.gtnewhorizons.com/ServerPacks/$release"
+        if($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $part).Hash -cne $sha256){
+            throw 'GTNH server pack download or SHA256 verification failed.'
+        }
+        [IO.File]::Move($part,$archive)
+    }
+    Assert-ServerPath $archive $false
+    if((Get-FileHash -LiteralPath $archive).Hash -cne $sha256){throw 'Unexpected GTNH server archive.'}
+    # 固定发行包。只向空目录展开，不覆盖以前的世界、EULA 或白名单。
+    [IO.Compression.ZipFile]::ExtractToDirectory($archive,$server)
+    $lines=[IO.File]::ReadAllLines($properties)
+    $configured=foreach($line in $lines){
+        $key=$line.Split('=')[0]
+        if($settings.Contains($key)){"$key=$($settings[$key])"}else{$line}
+    }
+    [IO.File]::WriteAllLines($properties,[string[]]$configured,[Text.Encoding]::ASCII)
+    # 白名单采用与隔离客户端相同的 OfflinePlayer:BASReview UUID，不授予 OP。
+    $white=ConvertTo-Json -InputObject @(@{name=$account;uuid=$uuid})
+    [IO.File]::WriteAllText((Join-Path $server 'whitelist.json'),$white)
+    $files=[ordered]@{}
+    foreach($file in Get-ChildItem -LiteralPath $server -Recurse -File -Include '*.jar','java9args.txt'){
+        $files[[IO.Path]::GetRelativePath($server,$file.FullName)]=(Get-FileHash -LiteralPath $file.FullName).Hash
+    }
+    if($files.Count -ne 246){throw "Expected 245 JARs plus java9args.txt, found $($files.Count) files."}
+    @{instance=$server;java=$Java;releaseHash=$sha256;files=$files} | ConvertTo-Json -Depth 4 |
+        Set-Content -LiteralPath $manifest -Encoding utf8
+}
+
+function New-ServerEntrypoints {
+    foreach($mode in @('Dual','Legacy')){
+        $command='"%pwsh%" -NoProfile -ExecutionPolicy Bypass -File "%~dp0..\..\tools\prepare-test-server.ps1" -Action '+$mode+' %*'
+        $lines=@('@echo off','setlocal','set "pwsh=pwsh.exe"','where.exe pwsh.exe >nul 2>&1',
+            'if errorlevel 1 set "pwsh=%USERPROFILE%\.cache\codex-runtimes\codex-primary-runtime\dependencies\native\powershell\pwsh.exe"',
+            $command,'set "result=%errorlevel%"','if not "%~1"=="-CheckOnly" pause','exit /b %result%')
+        [IO.File]::WriteAllLines((Join-Path $root "Start-$mode.cmd"),[string[]]$lines,[Text.Encoding]::ASCII)
+    }
+}
+
+function Assert-LocalServer {
+    foreach($file in @($manifest,$properties,$eula,(Join-Path $server 'whitelist.json'))){Assert-ServerPath $file $false}
+    $values=@{}
+    foreach($line in [IO.File]::ReadAllLines($properties)){
+        if(!$line.Trim() -or $line -match '^\s*[#!]'){continue}
+        if($line -cnotmatch '^([A-Za-z0-9_.-]+)=(.*)$' -or $line.EndsWith('\') -or $values.ContainsKey($Matches[1])){
+            throw "Ambiguous server.properties. Restore the isolated settings."
+        }
+        $parts=$line.Split('=',2)
+        $values[$parts[0]]=$parts[1]
+    }
+    foreach($key in $settings.Keys){
+        if($values[$key] -cne $settings[$key]){throw "Expected isolated setting $key=$($settings[$key])"}
+    }
+    $white=Get-Content -LiteralPath (Join-Path $server 'whitelist.json') -Raw | ConvertFrom-Json -NoEnumerate
+    if($white -isnot [array] -or $white.Count -ne 1 -or $white[0].name -cne $account -or $white[0].uuid -cne $uuid){
+        throw 'Expected only the BASReview offline test profile in whitelist.json.'
+    }
+    $world=Join-Path $server $settings['level-name']
+    if(Test-Path -LiteralPath $world){Assert-ServerPath $world $true}
+    $runtime=Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json -AsHashtable
+    if($runtime.instance -cne $server -or $runtime.releaseHash -cne $sha256 -or $runtime.files.Count -ne 246){
+        throw 'Expected the isolated GTNH 2.9.1 server.'
+    }
+    Assert-ServerPath $runtime.java $false
+    foreach($entry in $runtime.files.GetEnumerator()){
+        $path=Join-Path $server $entry.Key
+        Assert-ServerPath $path $false
+        if((Get-FileHash -LiteralPath $path).Hash -cne $entry.Value){throw "Server launch dependency changed: $path"}
+    }
+    $runtime.java
+}
+
+foreach($dir in @($build,$root,$server,$source)){
+    if($Action -eq 'Prepare' -and !$CheckOnly){$null=[IO.Directory]::CreateDirectory($dir)}
+    Assert-ServerPath $dir $true
+}
+if($Action -eq 'Prepare' -and !$CheckOnly){
+    if(!(Test-Path -LiteralPath $manifest)){New-ServerFiles}
+    New-ServerEntrypoints
+}
+Assert-ServerPath $mods $true
+$runner=Assert-LocalServer
+$accepted=[bool]([IO.File]::ReadAllLines($eula) -cmatch '^eula=true$')
+Write-Output "GTNH 2.9.1 | $server | $runner | 127.0.0.1:25585 | $account | EULA=$accepted"
+if($Action -eq 'Prepare'){return}
+
+$package=Join-Path $root "package\$jarName"
+$binding=Join-Path $root 'client\package.sha256'
+$active=Join-Path $mods $jarName
+$inactive=Join-Path $source "$jarName.disabled"
+foreach($folder in @('package','client')){Assert-ServerPath (Join-Path $root $folder) $true}
+foreach($file in @($package,$binding)){Assert-ServerPath $file $false}
+$hash=(Get-FileHash -LiteralPath $package).Hash
+if([IO.File]::ReadAllText($binding) -cne $hash){throw 'The test client and server package hashes differ.'}
+$mutex=[Threading.Mutex]::new($false,'Local\BASReviewServer-r18')
+$owns=$false
+try{
+    try{$owns=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$owns=$true}
+    if(!$owns){throw 'The test server is already running. Type stop in its console before switching modes.'}
+    if([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners().Port -contains 25585){
+        throw 'TCP port 25585 is in use. No changes made.'
+    }
+    foreach($candidate in Get-ChildItem -LiteralPath $mods -Recurse -File -Filter '*.jar'){
+        if($candidate.Name -match 'better[-_]?auto[-_]?steve|gtnh[-_]?walking' -and $candidate.FullName -cne $active){
+            throw "Unexpected second assistant JAR: $($candidate.FullName)"
+        }
+    }
+    $installed=Test-Path -LiteralPath $active
+    $parked=Test-Path -LiteralPath $inactive
+    if($installed -and $parked){throw 'Two copies of the test mod found. No files changed.'}
+    foreach($file in @($active,$inactive)){
+        if(Test-Path -LiteralPath $file){
+            Assert-ServerPath $file $false
+            if((Get-FileHash -LiteralPath $file).Hash -cne $hash){throw "Unrecognized server copy: $file"}
+        }
+    }
+    if($CheckOnly){Write-Output "$Action verified | installed=$installed | SHA256=$hash | no launch";return}
+    if(!$accepted){
+        throw "Read https://aka.ms/MinecraftEULA and edit $eula yourself if you agree. Then retry."
+    }
+    # 两种模式只切换本轮核验过的助手包，保留同一测试世界和配置。
+    if($Action -eq 'Dual' -and !$installed){
+        if($parked){[IO.File]::Move($inactive,$active)}else{[IO.File]::Copy($package,$active)}
+    }elseif($Action -eq 'Legacy' -and $installed){
+        [IO.File]::Move($active,$inactive)
+    }
+    if((Test-Path -LiteralPath $active) -ne ($Action -eq 'Dual') -or
+        ($Action -eq 'Dual' -and (Get-FileHash -LiteralPath $active).Hash -cne $hash)){
+        throw 'Test server mode verification failed.'
+    }
+    Write-Output "Starting $Action | local test only | type stop to save and quit"
+    Set-Location -LiteralPath $server
+    & $runner '-Xms6G' '-Xmx6G' '-Dfml.readTimeout=180' '-Duser.language=en' '@java9args.txt' -jar 'lwjgl3ify-forgePatches.jar' nogui
+    exit $LASTEXITCODE
+}finally{
+    if($owns){$mutex.ReleaseMutex()}
+    $mutex.Dispose()
+}
