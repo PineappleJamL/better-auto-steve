@@ -170,7 +170,7 @@ public final class GenericInventoryVirtualNativeTest {
         return unsafe.getMethod("allocateInstance",Class.class).invoke(singleton.get(null),type);
     }
     private static void set(Object target,String name,Object value)throws Exception {Field field=target.getClass().getDeclaredField(name);field.setAccessible(true);field.set(target,value);}
-    private static URLClassLoader fixture(Path root)throws Exception {
+    static URLClassLoader fixture(Path root)throws Exception {
         Map<String,String> sources=new LinkedHashMap<String,String>();
         sources.put("gregtech.api.metatileentity.BaseMetaTileEntity","public class BaseMetaTileEntity implements gregtech.api.interfaces.tileentity.IGregTechTileEntity { "
                 +"public String mOwnerName=\"\"; public boolean restricted; public java.util.UUID ownerUuid; "

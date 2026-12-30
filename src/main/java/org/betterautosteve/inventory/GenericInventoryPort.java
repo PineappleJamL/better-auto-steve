@@ -1137,12 +1137,15 @@ public final class GenericInventoryPort {
         return true;
     }
     boolean permitted(Frame from,Frame to,Object subject)throws ReflectiveOperationException {
+        return permitted(from,to,subject,subject);
+    }
+    boolean permitted(Frame from,Frame to,Object subject,Object addition)throws ReflectiveOperationException {
         requireContents();
         int source=from.endpoint.slot,target=to.endpoint.slot;
         return !access.projectedInventory(from.inventory)&&!access.projectedInventory(to.inventory)
                 &&contains(from.accessible,source)&&contains(to.accessible,target)
                 &&DeepStorageSlot.matchesSource(from.endpoint,from.raw[source])
-                &&access.extractAllowed(from.inventory,from.endpoint,subject)&&access.insertAllowed(to.inventory,to.endpoint,subject);
+                &&access.extractAllowed(from.inventory,from.endpoint,subject)&&access.insertAllowed(to.inventory,to.endpoint,addition);
     }
 
     // 深储桶和抽屉可能把同一总量映射为多个自动补满的槽，普通槽的前后差值不能证明转移守恒。

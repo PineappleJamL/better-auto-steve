@@ -82,9 +82,6 @@ public final class ServerItemTransfer {
         for(int slot:machine.accessible){if(slot==point.slot){visible=true;break;}}
         if(!visible||cell.virtualIdentity!=null){throw new Blocked("当前侧面无法访问指定物品槽");}
         if(!intoMachine&&!identity.equals(cell.item)){return 0;}
-        if(intoMachine&&cell.item!=null&&!identity.equals(cell.item)){
-            throw new Blocked("已绑定输入槽被其它物品占用");
-        }
         Frame bag=port.frame(bindings.get(0).endpoint);
         List<Stack> before=new ArrayList<>(36);
         List<Integer> reserved=new ArrayList<>(36);
@@ -108,6 +105,7 @@ public final class ServerItemTransfer {
                 Endpoint slot=bindings.get(i).endpoint;
                 if(intoMachine){reserved.set(i,held.count-count);}
                 List<String> targets=Collections.singletonList(identity);
+                String feedItem=null;
                 if(intoMachine){
                     String unified=identity;
                     if(acceptedTargetItems!=null&&acceptedTargetItems.size()>1){
@@ -121,13 +119,18 @@ public final class ServerItemTransfer {
                         unified=preview.item;
                     }
                     targets=authorized(identity,unified,acceptedTargetItems);
+                    // 只合入本机预览得到的相同余量，不能把槽内旧物随本批一起转换。
+                    if(cell.item!=null&&!cell.item.equals(unified)){
+                        throw new Blocked("已绑定输入槽被其它物品占用");
+                    }
+                    feedItem=unified;
                 }
                 String action=UUID.randomUUID().toString();
                 TransferIntent intent=new TransferIntent(action,action,1,action,scope.bindingRevision,action,0,
                         intoMachine?TaskSession.Kind.FEED:TaskSession.Kind.TAKE,identity,count,
                         intoMachine?slot:point,intoMachine?point:slot,source.count,target.count,
                         source.slotLimit,target.slotLimit,intoMachine?reserved.get(i):0,0,targets);
-                TransferReceipt receipt=adapter.transfer(intent,scope,before,reserved,action,1);
+                TransferReceipt receipt=adapter.transfer(intent,scope,before,reserved,action,1,false,feedItem);
                 return receipt.targetAfter-intent.targetBefore;
             }
         }

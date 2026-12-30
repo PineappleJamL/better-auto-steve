@@ -332,7 +332,7 @@ public final class InventoryLogisticsAdapter {
     }
     private TransferReceipt pollTransfer(TransferIntent intent,TaskConfiguration config,List<Stack> before,List<Integer> reserved,
             String episode,long sequence,boolean temporary)throws ReflectiveOperationException {
-        if(!genericIntent(intent)){return transfer(intent,config,before,reserved,episode,sequence,temporary);}
+        if(!genericIntent(intent)){return transfer(intent,config,before,reserved,episode,sequence,temporary,null);}
         if(transferRead==null){transferRead=new ReadPair(intent,config,before,reserved,episode);}
         ReadPair active=transferRead;active.same(intent,config,before,reserved,episode);
         try{
@@ -340,7 +340,7 @@ public final class InventoryLogisticsAdapter {
             active.requireCurrentCandidate();
             // 拆栈到入目标的联合提交保持同tick；不把单边物品状态带到下一帧。
             committingRead=active;
-            try{return transfer(intent,config,active.operationBefore,reserved,episode,sequence,temporary);}finally{committingRead=null;transferRead=null;}
+            try{return transfer(intent,config,active.operationBefore,reserved,episode,sequence,temporary,null);}finally{committingRead=null;transferRead=null;}
         }catch(ReflectiveOperationException|RuntimeException|LinkageError error){active.discard();transferRead=null;throw error;}
     }
     private static boolean genericIntent(TransferIntent intent){return intent!=null&&(GenericInventoryPort.endpoint(intent.source)||GenericInventoryPort.endpoint(intent.target));}
@@ -584,13 +584,15 @@ public final class InventoryLogisticsAdapter {
 
     public TransferReceipt transfer(TransferIntent intent,TaskConfiguration config,List<Stack> before,List<Integer> reserved,
             String episode,long sequence)throws ReflectiveOperationException {
-        return transfer(intent,config,before,reserved,episode,sequence,false);
+        return transfer(intent,config,before,reserved,episode,sequence,false,null);
     }
-    private TransferReceipt transfer(TransferIntent intent,TaskConfiguration config,List<Stack> before,List<Integer> reserved,
-            String episode,long sequence,boolean temporary)throws ReflectiveOperationException {
+    TransferReceipt transfer(TransferIntent intent,TaskConfiguration config,List<Stack> before,List<Integer> reserved,
+            String episode,long sequence,boolean temporary,String feedItem)throws ReflectiveOperationException {
         if(intent==null||uncertain||!intent.episode.equals(episode)||sequence<=intent.serverSequence){throw failure("物流动作代次、序号或未知结果不允许执行");}
+        if(feedItem!=null&&(temporary||intent.kind!=TaskSession.Kind.FEED||!GenericInventoryPort.endpoint(intent.target)
+                ||!intent.acceptedTargetItems.contains(feedItem))){throw failure("通用投料预览身份无效");}
         if(GenericInventoryPort.endpoint(intent.source)||GenericInventoryPort.endpoint(intent.target)){
-            return transferGeneric(intent,config,before,reserved,episode,sequence,temporary);
+            return transferGeneric(intent,config,before,reserved,episode,sequence,temporary,feedItem);
         }
         context(intent.source);context(intent.target);begin();authorize(intent,config);
         if(before==null||reserved==null||before.size()!=36||reserved.size()!=36){throw failure("物流动作缺少完整36槽与私人预留");}
@@ -667,7 +669,7 @@ public final class InventoryLogisticsAdapter {
 
     private GenericInventoryPort generic()throws ReflectiveOperationException {if(generic==null){throw failure("缺少当前通用库存能力端口");}return generic;}
     private TransferReceipt transferGeneric(TransferIntent intent,TaskConfiguration config,List<Stack> before,List<Integer> reserved,
-            String episode,long sequence,boolean temporary)throws ReflectiveOperationException {
+            String episode,long sequence,boolean temporary,String feedItem)throws ReflectiveOperationException {
         if(GenericInventoryPort.endpoint(intent.source)&&intent.source.inventorySlots<1
                 ||GenericInventoryPort.endpoint(intent.target)&&intent.target.inventorySlots<1){
             throw failure("通用执行端点必须保存明确完整布局，发现端点不能执行");
@@ -690,8 +692,10 @@ public final class InventoryLogisticsAdapter {
         int source=intent.source.slot,target=intent.target.slot;
         GenericInventoryPort.Value originalSource=from.values.get(source),originalTarget=to.values.get(target);
         int destinationLimit=intent.target.playerUuid==null?to.limit:Math.min(to.limit,originalSource.stackLimit);
+        // 专服已在本次搬运内预览 GT 归一化结果，余量、再次预览与实际写入必须一致。
+        String expectedRemainder=feedItem==null?intent.item:feedItem;
         if(!intent.item.equals(originalSource.item)||originalSource.count!=intent.sourceBefore||originalTarget.count!=intent.targetBefore
-                ||originalTarget.item!=null&&!intent.item.equals(originalTarget.item)||from.limit!=intent.sourceLimit||to.limit!=intent.targetLimit
+                ||originalTarget.item!=null&&!expectedRemainder.equals(originalTarget.item)||from.limit!=intent.sourceLimit||to.limit!=intent.targetLimit
                 ||intent.count>64||intent.count>originalSource.count||intent.count>destinationLimit-originalTarget.count
                 ||intent.source.playerUuid!=null&&(intent.sourceReserved!=privateCounts.get(source)||intent.count>originalSource.count-privateCounts.get(source))
                 ||intent.source.playerUuid==null&&intent.sourceReserved!=0||intent.targetReserved!=0){throw failure("通用物流pending数量、容量或私人额度不符");}
@@ -706,8 +710,14 @@ public final class InventoryLogisticsAdapter {
         GenericInventoryPort.Value targetAfter=inserted==null?new GenericInventoryPort.Value(null,0,originalSource.stackLimit,to.limit)
                 :port.describe(inserted,to.limit);
         if(targetAfter.count!=intent.targetExpectedAfter||!intent.acceptedTargetItems.contains(targetAfter.item)
+                ||feedItem!=null&&!feedItem.equals(targetAfter.item)
                 ||targetAfter.slotLimit!=intent.targetLimit){throw failure("GT原生归一化后的投料身份不在写前冻结的同槽候选内");}
-        boolean allowed=permitted(port,from,to,subject,temporary);
+        // GT 同槽续投按背包原料核提取，按已预览的实际新增栈核机器插入，不能用合堆总量询问权限。
+        boolean allowed;
+        if(feedItem!=null&&originalTarget.count>0&&!intent.item.equals(feedItem)){
+            Object addition=port.copy(inserted,(int)intent.count,targetAfter),guard=port.freeze(addition);
+            allowed=port.permitted(from,to,subject,addition)&&port.stable(guard);
+        }else{allowed=permitted(port,from,to,subject,temporary);}
         if(!allowed&&!temporary||!port.stable(subjectGuard)||!port.stable(remainingGuard)||!port.stable(insertedGuard)
                 ||!port.matches(from,-1,null)||!port.matches(to,-1,null)||!port.matches(from,-1,null)||!port.stableFrames(from,-1,to,-1)){
             throw failure("通用物流首次写入前权限、侧面、完整双端或副本改变");
@@ -730,6 +740,7 @@ public final class InventoryLogisticsAdapter {
             GenericInventoryPort.Value observedTarget=insertedTarget.values.get(target);
             Object insertedAfterGuard=port.freeze(inserted);
             if(insertedAfter.count!=intent.targetExpectedAfter||!intent.acceptedTargetItems.contains(insertedAfter.item)
+                    ||feedItem!=null&&!feedItem.equals(insertedAfter.item)
                     ||insertedAfter.slotLimit!=intent.targetLimit
                     ||!insertedAfter.equals(observedTarget)||!port.stable(insertedAfterGuard)
                     ||!port.stable(pickedGuard)||!port.stable(subjectGuard)||!port.stable(remainingGuard)

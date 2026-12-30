@@ -1,6 +1,9 @@
 package org.betterautosteve.inventory;
 
 import java.lang.reflect.Proxy;
+import java.net.URLClassLoader;
+import java.nio.file.Files;
+import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -29,6 +32,9 @@ public final class ServerItemTransferTest {
         catch(ServerItemTransfer.Blocked expected){check(preview.takes==0&&preview.writes==0,"不合规候选不可先拆栈");}
         check(preview.move(INPUT,2,true,candidates)==2&&"ore".equals(preview.machine[4].item),
                 "普通机器多候选没有自行替换原物品的权限");
+        preview.machine[4]=new Value("canonical",2,64,64);
+        rejectFeed(preview,candidates);
+        splitFeed(candidates);
         Access a=new Access();
         a.machine[53]=ore(25);a.bag[34]=ore(62);a.bag[35]=other();
         check(a.move(LAST,7,false)==2&&a.machine[53].count==23&&a.bag[34].count==64
@@ -65,7 +71,63 @@ public final class ServerItemTransferTest {
     private static void check(boolean value,String reason){if(!value){throw new AssertionError(reason);}checks++;}
     private static Value ore(int n){return new Value("ore",n,64,64);}
     private static Value other(){return new Value("private",1,1,64);}
-    private static final class Access implements GenericInventoryPort.Access {
+    private static void rejectFeed(Access access,List<String> candidates)throws Exception {
+        int takes=access.takes,writes=access.writes;
+        try{access.move(INPUT,1,true,candidates);throw new AssertionError("不允许合并未核实余量");}
+        catch(ReflectiveOperationException expected){check(access.takes==takes&&access.writes==writes,"错误余量必须在拆栈前拒绝");}
+    }
+    private static void splitFeed(List<String> candidates)throws Exception {
+        try(URLClassLoader loader=GenericInventoryVirtualNativeTest.fixture(Files.createTempDirectory(Paths.get("build"),"server-feed-"))){
+            Object gt=loader.loadClass("gregtech.api.metatileentity.BaseMetaTileEntity").getConstructor().newInstance();
+            Class<?> stack=loader.loadClass("net.minecraft.item.ItemStack"),item=loader.loadClass("net.minecraft.item.Item");
+            Object oreItem=item.getConstructor().newInstance();
+            Access a=new Access(){
+                @Override public Object resolve(Endpoint e)throws ReflectiveOperationException {
+                    Object owner=super.resolve(e);return owner==machine?gt:owner;
+                }
+                @Override public int size(Object owner){return super.size(owner==gt?machine:owner);}
+                @Override public Object stack(Object owner,int slot){return super.stack(owner==gt?machine:owner,slot);}
+                @Override public Object copy(Object raw,int count){
+                    Value value=describe(raw,64);
+                    try{return stack.getConstructor(item,int.class,int.class).newInstance(oreItem,count,"canonical".equals(value.item)?42:1);}
+                    catch(ReflectiveOperationException error){throw new AssertionError(error);}
+                }
+                @Override public Value describe(Object raw,int limit){
+                    if(!stack.isInstance(raw)){return super.describe(raw,limit);}
+                    try{
+                        int damage=stack.getField("itemDamage").getInt(raw);
+                        return new Value(damage==42?"canonical":"ore",stack.getField("stackSize").getInt(raw),64,limit);
+                    }catch(ReflectiveOperationException error){throw new AssertionError(error);}
+                }
+                @Override public void put(Object owner,int slot,Object raw){
+                    if(owner!=gt){throw new AssertionError("投料目标错误");}
+                    super.put(machine,slot,describe(raw,64));
+                }
+                @Override public boolean extractAllowed(Object owner,Endpoint slot,Object raw){
+                    return owner==bag&&"ore".equals(describe(raw,64).item)&&super.extractAllowed(owner,slot,raw);
+                }
+                @Override public boolean insertAllowed(Object owner,Endpoint slot,Object raw){
+                    // GT 5.09.54.275 的 CommonMetaTileEntity.canInsertItem 先比对余量身份。
+                    Value addition=describe(raw,64),current=machine[slot.slot];
+                    return owner==gt&&(current==null||current.item.equals(addition.item)&&addition.count<=3)
+                            &&super.insertAllowed(owner,slot,raw);
+                }
+            };
+            a.bag[0]=ore(2);a.bag[1]=ore(4);a.bag[35]=other();
+            check(a.move(INPUT,5,true,candidates)==2&&a.bag[0]==null&&a.machine[4].equals(new Value("canonical",2,64,64)),
+                    "首批按原生 GT 规则归一化");
+            rejectFeed(a,Collections.singletonList("ore"));
+            a.denyInsert=true;rejectFeed(a,candidates);a.denyInsert=false;
+            a.denyExtract=true;rejectFeed(a,candidates);a.denyExtract=false;
+            a.machine[4]=new Value("unrelated",2,64,64);rejectFeed(a,candidates);
+            a.machine[4]=ore(2);rejectFeed(a,candidates);
+            a.machine[4]=new Value("canonical",2,64,64);
+            check(a.move(INPUT,3,true,candidates)==3&&a.machine[4].equals(new Value("canonical",5,64,64))
+                    &&a.bag[1].equals(ore(1))&&a.bag[35].equals(other())&&a.takes==2&&a.writes==2,
+                    "第二背包槽续投到同一归一化余量，回执只计增量，私人余量不动");
+        }
+    }
+    private static class Access implements GenericInventoryPort.Access {
         final Value[] machine=new Value[54],bag=new Value[36];
         int takes,writes;
         boolean denied,denyInsert,denyExtract,hide,virtual,mutate;
