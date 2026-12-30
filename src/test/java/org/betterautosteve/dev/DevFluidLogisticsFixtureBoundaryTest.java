@@ -33,7 +33,7 @@ public final class DevFluidLogisticsFixtureBoundaryTest {
         for(String old:new String[]{".gtnhwalking-generic-storage-fixture-attempted",".gtnhwalking-gt-steam-boundary",".gtnhwalking-generic-storage-tree-attempted","native-start-attempted.json",".gtnhwalking-unknown"}){
             instance=fresh();write(instance.resolve(old),"old");reject(instance,false);
         }
-        instance=fresh();Path old=instance.resolveSibling("test-instance-8ffd7066");Files.move(instance,old);reject(old,false);
+        instance=fresh();Path old=instance.resolveSibling("test-instance-8ffd7066");moveFixture(instance,old);reject(old,false);
         for(String save:new String[]{"WalkingGenericStorage","NEI","Other"}){
             instance=fresh();Path wal=instance.resolve("saves/"+save+"/data/gtnhwalking/task-runtime.json");Files.createDirectories(wal.getParent());write(wal,"old");reject(instance,false);
         }
@@ -49,12 +49,22 @@ public final class DevFluidLogisticsFixtureBoundaryTest {
         treeChoice();
         System.out.println("DevFluidLogisticsFixtureBoundaryTest: "+checks+" checks");
     }
+    // Windows 可能短暂占用刚写入的临时夹具。只重试测试目录改名，不重发任何现场操作。
+    private static void moveFixture(Path from,Path to)throws IOException,InterruptedException {
+        for(int attempt=0;;attempt++){
+            try{Files.move(from,to);return;}
+            catch(AccessDeniedException error){
+                if(attempt>=5||java.io.File.separatorChar!='\\'){throw error;}
+                Thread.sleep(20L<<attempt);
+            }
+        }
+    }
     private static void rejectedPreviousScene()throws Exception {
         check(DevFluidLogisticsFixtureBoundary.freshInstanceName("test-instance-d3fefdfa"),"仅d3新场景仍有准备资格");
         for(String name:new String[]{null,"test-instance-6b522d50","test-instance-af5ace2a","test-instance-23b2ddfa","test-instance-6a686f9b","test-instance-f92aa89a","test-instance-8ffd7066","test-instance-d3fefdfa-old","test-instance-D3FEFDFA","test-instance-12345678"}){
             check(!DevFluidLogisticsFixtureBoundary.freshInstanceName(name),"旧场景/未知名不继承准备资格："+name);
         }
-        Path instance=fresh(),previous=instance.resolveSibling("test-instance-f92aa89a");Files.move(instance,previous);
+        Path instance=fresh(),previous=instance.resolveSibling("test-instance-f92aa89a");moveFixture(instance,previous);
         java.util.Map<String,String> before=snapshot(previous);
         reject(previous,false);
         try{DevFluidLogisticsFixtureBoundary.claimTreeSelection(previous);throw new AssertionError("旧f92树许可必须拒绝");}catch(IOException expected){checks++;}
@@ -81,7 +91,7 @@ public final class DevFluidLogisticsFixtureBoundaryTest {
             instance=fresh();DevFluidLogisticsFixtureBoundary.claimTreeSelection(instance);write(instance.resolve(name),"unknown");rejectChoice(instance);
         }
         for(String old:new String[]{"test-instance-6b522d50","test-instance-af5ace2a","test-instance-23b2ddfa","test-instance-6a686f9b","test-instance-8ffd7066"}){
-            instance=fresh();DevFluidLogisticsFixtureBoundary.claimTreeSelection(instance);Path moved=instance.resolveSibling(old);Files.move(instance,moved);rejectChoice(moved);
+            instance=fresh();DevFluidLogisticsFixtureBoundary.claimTreeSelection(instance);Path moved=instance.resolveSibling(old);moveFixture(instance,moved);rejectChoice(moved);
         }
         instance=fresh();DevFluidLogisticsFixtureBoundary.claimTreeSelection(instance);
         Path wal=instance.resolve("saves/WalkingGenericStorage/data/gtnhwalking/task-runtime.json");Files.createDirectories(wal.getParent());write(wal,"old");rejectChoice(instance);
@@ -125,7 +135,7 @@ public final class DevFluidLogisticsFixtureBoundaryTest {
         for(String marker:new String[]{".gtnhwalking-generic-storage-fixture-attempted",".gtnhwalking-gt-steam-boundary","native-start-attempted.json",".gtnhwalking-unknown"}){
             instance=fresh();DevFluidLogisticsFixtureBoundary.claim(instance);write(instance.resolve(marker),"old");rejectAim(instance);
         }
-        instance=fresh();DevFluidLogisticsFixtureBoundary.claim(instance);Path old=instance.resolveSibling("test-instance-8ffd7066");Files.move(instance,old);rejectAim(old);
+        instance=fresh();DevFluidLogisticsFixtureBoundary.claim(instance);Path old=instance.resolveSibling("test-instance-8ffd7066");moveFixture(instance,old);rejectAim(old);
         instance=fresh();DevFluidLogisticsFixtureBoundary.claim(instance);Path other=Files.createDirectories(instance.resolve("saves/Other"));write(other.resolve("level.dat"),"old");rejectAim(instance);
         instance=fresh();DevFluidLogisticsFixtureBoundary.claim(instance);Path wal=instance.resolve("saves/WalkingGenericStorage/data/gtnhwalking/task-runtime.json");Files.createDirectories(wal.getParent());write(wal,"old");rejectAim(instance);
         final Path linked=fresh();DevFluidLogisticsFixtureBoundary.claim(linked);
