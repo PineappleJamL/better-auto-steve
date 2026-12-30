@@ -144,7 +144,11 @@ public final class GenericInventoryVirtualNativeTest {
         RemotePlayer player=new RemotePlayer();
         check("Player".equals(base.getMethod("getOwnerName").invoke(tile)),"发行版无主方块的名称读取返回占位值");
         reject(()->owner.invoke(null,tile,player,uuid),"真实无主方块不能被远读认领");
-        check("".equals(base.getField("mOwnerName").get(tile)),"远读后仍为无主方块");
+        Method nearby=GenericInventoryPort.class.getMethod("requireExistingGtOwner",Object.class,Object.class);
+        reject(()->nearby.invoke(null,tile,uuid),"单人和专服现场盘点均不能让可用性回调认领无主方块");
+        check("".equals(base.getField("mOwnerName").get(tile)),"核验后仍为无主方块");
+        set(tile,"mOwnerName","Player");
+        nearby.invoke(null,tile,uuid);
         set(tile,"mOwnerName","owner");
         owner.invoke(null,tile,player,uuid);
         set(tile,"restricted",true);set(tile,"ownerUuid",uuid);

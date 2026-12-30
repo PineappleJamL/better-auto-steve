@@ -33,6 +33,8 @@ public final class GenericInventoryPort {
         catch(ClassNotFoundException absent){return;}
         if(!gtType.isInstance(tile)){return;}
         Object name=call(tile,new Class<?>[0],new Object[0],"getOwnerName");
+        // GT 5.09.54.275 用 Player 代替空名。核对原字段，仍允许真正名为 Player 的所有者。
+        if("Player".equals(name)){name=field(tile,"mOwnerName");}
         if(!(name instanceof String)||((String)name).isEmpty()){
             throw failure("请先正常打开该GT机器完成所有权认领");
         }
