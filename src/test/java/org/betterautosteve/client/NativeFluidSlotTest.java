@@ -57,6 +57,19 @@ public final class NativeFluidSlotTest {
                 Object other=new Object();put(modern?handler:widget,"phantom",false);put(delegate,field,other);
                 check(NativeFluidSlot.at(gui,14,25)==other,"其它实体液格也有独立点击身份");
                 check(NativeFluidSlot.owner(container,tile,true)==null&&NativeFluidSlot.hovered(gui)!=tank,"替换后的其它液格不能保存为原罐");
+                put(meta,"hasOutputFluidSlot",false);
+                Object unrelated=instance(loader,"fixture.Box");
+                put(delegate,field,unrelated);put(gui,"pointed",widget);
+                RemoteWindow window=new RemoteWindow(null);
+                for(String key:new String[]{"tile","screen","container"}){
+                    java.lang.reflect.Field member=RemoteWindow.class.getDeclaredField(key);member.setAccessible(true);
+                    member.set(window,key.equals("tile")?tile:key.equals("screen")?gui:container);
+                }
+                RemoteWindow.Frame frame=new RemoteWindow.Frame(window,Collections.emptyList(),0,Collections.emptyList(),null);
+                check(RemoteGt.liquid(frame,true)==null,"联机已知单向目标罐不能回退到其它唯一液格");
+                put(meta,"real",unrelated);
+                check(RemoteGt.tank(frame,tile,true)==unrelated,"联机目标罐与唯一控件一致可绑定");
+                put(meta,"real",tank);put(meta,"hasOutputFluidSlot",true);
                 put(gui,"hovered",null);check(NativeFluidSlot.hovered(gui)==null,"没有指向液格");
             }
         }
@@ -75,6 +88,8 @@ public final class NativeFluidSlotTest {
                 +"public Object getSyncHandler(){return handler;} public boolean isPhantom(){return phantom;}"
                 +"public Object getScreen(){return this;} public Object getContext(){return this;} public Object getMainWindow(){return this;}"
                 +"public Object getPanelManager(){return this;} public Object getMainPSM(){return this;} public Object getSyncManager(){return this;}"
+                +"public Object getMainPanel(){return this;} public Iterable getChildren(){return pointed==null?java.util.Collections.emptyList():java.util.Collections.singletonList(pointed);}"
+                +"public boolean canFillSlot(){return true;} public Object getFluid(){return null;} public int getCapacity(){return 1000;}"
                 +"public Object getTopMostPanel(){return this;} public Object getTopHovering(){return hovered;} "
                 +"public Object getCursor(){return this;} public Object getHovered(){return hovered;}"
                 +"public boolean isEnabled(){return true;} public boolean canHover(){return true;} public boolean isValid(){return true;}"

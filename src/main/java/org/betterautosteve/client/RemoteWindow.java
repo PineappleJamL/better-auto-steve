@@ -27,6 +27,8 @@ final class RemoteWindow {
     private RemoteWindowSync sync;
     private Frame previous;
     private Endpoint expectedItem;
+    private boolean catalystOperation;
+    private NativeCatalystSlot.InputLayout catalystLayout;
     private VanillaDoubleChest expectedChest;
 
     RemoteWindow(Object minecraft){mc=minecraft;}
@@ -87,6 +89,18 @@ final class RemoteWindow {
         Cell bag(int n){return n>=0&&n<personal.length?personal[n]:null;}
         Cell machine(int n){return n>=0&&n<machine.length?machine[n]:null;}
         int machineSize(){return machine.length;}
+        NativeCatalystSlot.InputLayout requireCatalyst(Endpoint endpoint,NativeCatalystSlot.InputLayout previous)
+                throws ReflectiveOperationException {
+            NativeCatalystSlot.InputLayout current=NativeCatalystSlot.inputLayout(tile,endpoint);
+            if(current.count!=machineSize()||previous!=null&&!previous.matches(current)||!catalystInput(machine(endpoint.slot))){
+                throw new IllegalStateException("已绑定的催化剂输入槽或机器已改变");
+            }
+            return current;
+        }
+        boolean catalystInput(Cell cell)throws ReflectiveOperationException {
+            return cell!=null&&!cell.player&&cell.enabled&&!cell.phantom&&cell.inventory==tile
+                    &&machine(cell.index)==cell&&NativeCatalystSlot.nativeConfigurationSlot(container,cell.slot);
+        }
     }
 
     static Stack describe(Object raw,int slotLimit)throws ReflectiveOperationException {
@@ -113,6 +127,7 @@ final class RemoteWindow {
             throw new IllegalArgumentException("联机窗口缺少唯一物品或流体端点");
         }
         expectedItem=request.item;
+        catalystOperation=request.kind==RemoteOp.Kind.INSTALL||request.kind==RemoteOp.Kind.RETURN;
         return open(request.x(),request.y(),request.z(),request.item!=null?request.item.side:request.fluid.side);
     }
 
@@ -216,6 +231,8 @@ final class RemoteWindow {
                 }
             }
         }
+        // 包括点击前最后一次重读，避免旧物理槽变成输出槽后沿用原绑定。
+        if(catalystOperation){catalystLayout=next.requireCatalyst(expectedItem,catalystLayout);}
         verifyWindow();
         previous=next;
         return next;
@@ -343,6 +360,7 @@ final class RemoteWindow {
         if(sync!=null){sync.detach();}
         sync=null;player=world=bag=originalScreen=block=tile=screen=container=null;
         previous=null;pending=acknowledged=false;id=ticks=settle=0;expectedItem=null;expectedChest=null;
+        catalystOperation=false;catalystLayout=null;
     }
     private void verifyWindow()throws ReflectiveOperationException {
         verifyTarget();

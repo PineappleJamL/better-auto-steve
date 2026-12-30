@@ -118,7 +118,7 @@ final class RemoteGt {
             candidates=synced.values();
         }else{return null;}
         // 只有一个可辨认的通用液格时才允许按窗口绑定。机器绝不回退到相反方向的罐。
-        if(target==null&&NativeFluidSlot.target(frame.tile,!input)!=null){return null;}
+        if(target==null&&(NativeFluidSlot.target(frame.tile,input)!=null||NativeFluidSlot.target(frame.tile,!input)!=null)){return null;}
         Liquid found=null;
         for(Object widget:candidates){
             Object tank;

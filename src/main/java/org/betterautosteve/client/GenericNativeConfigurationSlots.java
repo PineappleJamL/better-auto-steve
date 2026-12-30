@@ -44,14 +44,15 @@ final class GenericNativeConfigurationSlots {
         final int physical,windowSlot,x,y;
         final boolean player;
         private final boolean phantom,enabled;
+        private final int originalIndex;
         private final Object handler,backing,source;
         Entry(Object nativeSlot,Object inventory,Raw raw,boolean player,Object source){
             this.nativeSlot=nativeSlot;this.inventory=inventory;physical=inventory==null?-1:raw.physical;windowSlot=raw.windowSlot;x=raw.x;y=raw.y;this.player=player;
-            phantom=raw.phantom;enabled=raw.enabled;
+            phantom=raw.phantom;enabled=raw.enabled;originalIndex=raw.physical;
             handler=raw.handler;backing=raw.inventory;this.source=source;
         }
         boolean same(Entry other,boolean compareCoordinates){return nativeSlot==other.nativeSlot&&inventory==other.inventory&&physical==other.physical
-                &&windowSlot==other.windowSlot&&(!compareCoordinates||x==other.x&&y==other.y)&&player==other.player
+                &&originalIndex==other.originalIndex&&windowSlot==other.windowSlot&&(!compareCoordinates||x==other.x&&y==other.y)&&player==other.player
                 &&handler==other.handler&&backing==other.backing&&source==other.source&&phantom==other.phantom&&enabled==other.enabled;}
     }
     static final class Snapshot {
@@ -82,6 +83,10 @@ final class GenericNativeConfigurationSlots {
             return true;
         }
         boolean stablePhysical()throws ReflectiveOperationException{return sameIdentity(capture(access,container,bag,tile,serverMui2));}
+        boolean stableAfterClose()throws ReflectiveOperationException {
+            if(!serverMui2){return stablePhysical();}
+            return sameIdentity(capture(new ReflectiveAccess(entries),container,bag,tile,true));
+        }
     }
     static Snapshot capture(Object container,Object bag,Object tile)throws ReflectiveOperationException {
         return capture(new ReflectiveAccess(),container,bag,tile);
@@ -166,7 +171,9 @@ final class GenericNativeConfigurationSlots {
                 gtMeta=optional("gregtech.api.interfaces.metatileentity.IMetaTileEntity");
         private final Field slots=field(container,"inventorySlots","field_75151_b"),backing=field(slot,"inventory","field_75224_c"),
                 number=field(slot,"slotNumber","field_75222_d"),x=field(slot,"xDisplayPosition","field_75223_e"),y=field(slot,"yDisplayPosition","field_75221_f");
-        ReflectiveAccess()throws ReflectiveOperationException { }
+        private final List<Entry> closed;
+        ReflectiveAccess()throws ReflectiveOperationException {this(null);}
+        ReflectiveAccess(List<Entry> closed)throws ReflectiveOperationException {this.closed=closed;}
         public List<?> slots(Object value)throws ReflectiveOperationException {
             if(!container.isInstance(value)){throw failure("原生界面没有正规Container");}Object raw=slots.get(value);
             if(!(raw instanceof List<?>)){throw failure("原生容器没有真实槽表");}return (List<?>)raw;
@@ -185,7 +192,14 @@ final class GenericNativeConfigurationSlots {
             else if(instance(slotHandler1,value)){itemHandler=method(slotHandler1,"getItemHandler").invoke(value);}
             boolean phantom=false,enabled=true;
             if(instance(baseSlot,value)){phantom=bool(method(baseSlot,"isPhantom").invoke(value));enabled=bool(method(baseSlot,"isEnabled").invoke(value));}
-            else if(instance(modularSlot,value)){phantom=bool(method(modularSlot,"isPhantom").invoke(value));enabled=bool(method(modularSlot,"isEnabled","func_111238_b").invoke(value));}
+            else if(instance(modularSlot,value)){
+                phantom=bool(method(modularSlot,"isPhantom").invoke(value));
+                enabled=bool(method(modularSlot,"isEnabled","func_111238_b").invoke(value));
+                // MUI2 dispose() 清空同步对象及虚拟标记。只在已关闭窗口保留原虚拟槽的排除状态。
+                int n=number.getInt(value);
+                if(!phantom&&closed!=null&&n>=0&&n<closed.size()&&closed.get(n).nativeSlot==value&&closed.get(n).phantom
+                        &&method(modularSlot,"getSyncHandler").invoke(value)==null){phantom=true;}
+            }
             return new Raw(backing.get(value),itemHandler,integer(index.invoke(value)),number.getInt(value),x.getInt(value),y.getInt(value),known,phantom,enabled);
         }
         public Object sourceInventory(Object value)throws ReflectiveOperationException {

@@ -21,7 +21,7 @@ import java.util.function.BooleanSupplier;
 final class NativeCatalystSlot {
     private static final Class<?>[] NONE={};
     private static final Class<?>[] XYZ={int.class,int.class,int.class};
-    private static final String MODULAR_CONTAINER="com.gtnewhorizons.modularui.common.internal.wrapper.ModularUIContainer";
+    private static final String MODULAR_CONTAINER=ConfigurationContainerHandoff.MODULAR_CONTAINER;
     private static final String WIDGET_SLOT="com.gtnewhorizons.modularui.common.internal.wrapper.BaseSlot";
     private final Thread owner=Thread.currentThread();
     private final Object player,world,tile,bag,container,defaults,meta,playerUuid;
@@ -50,7 +50,7 @@ final class NativeCatalystSlot {
         playerType=Class.forName("net.minecraft.entity.player.EntityPlayer");
         stackType=Class.forName("net.minecraft.item.ItemStack");
         if(!Class.forName("net.minecraft.entity.player.EntityPlayerMP").isInstance(player)
-                ||!nativeConfigurationContainer(container)){
+                ||!MODULAR_CONTAINER.equals(container.getClass().getName())){
             throw failure("催化剂搬运需要已认领的 GT 基础机器物品窗口");
         }
         bag=value(player,"inventory","field_71071_by");
@@ -111,11 +111,23 @@ final class NativeCatalystSlot {
     }
 
     static boolean nativeConfigurationContainer(Object container){
-        return container!=null&&MODULAR_CONTAINER.equals(container.getClass().getName());
+        return container!=null&&(MODULAR_CONTAINER.equals(container.getClass().getName())
+                ||ConfigurationContainerHandoff.MUI2_CONTAINER.equals(container.getClass().getName()));
     }
 
-    static boolean nativeConfigurationSlot(Object slot){
-        return slot!=null&&WIDGET_SLOT.equals(slot.getClass().getName());
+    // 配置只认同一版容器和实体槽。单人自动点击仍限定在已验证的 MUI1 协议。
+    static boolean nativeConfigurationSlot(Object container,Object slot)throws ReflectiveOperationException {
+        if(slot==null||!nativeConfigurationContainer(container)){return false;}
+        String type=slot.getClass().getName();
+        if(MODULAR_CONTAINER.equals(container.getClass().getName())){return WIDGET_SLOT.equals(type);}
+        if(!"gregtech.common.gui.modularui.util.MachineModularSlot".equals(type)
+                &&!"com.cleanroommc.modularui.widgets.slot.ModularSlot".equals(type)){return false;}
+        Object sync=call(slot,NONE,"getSyncHandler");
+        Object panel=sync==null?null:call(sync,NONE,"getSyncManager");
+        return panel!=null&&call(panel,NONE,"getContainer")==container&&call(sync,NONE,"getSlot")==slot
+                &&Boolean.FALSE.equals(call(sync,NONE,"isPlayerSlot"))&&Boolean.FALSE.equals(call(sync,NONE,"isPhantom"))
+                &&Boolean.FALSE.equals(call(slot,NONE,"isPhantom"))&&Boolean.TRUE.equals(call(slot,NONE,"isEnabled","func_111238_b"))
+                &&Boolean.TRUE.equals(call(slot,NONE,"isCanPut"))&&Boolean.TRUE.equals(call(slot,NONE,"isCanTake"));
     }
 
     static Stack inspectStation(Object player,Object world,Endpoint station)throws ReflectiveOperationException{
@@ -331,7 +343,7 @@ final class NativeCatalystSlot {
     }
     private static boolean supported(GenericNativeConfigurationSlots.Entry slot) {
         String type=slot.nativeSlot.getClass().getName();
-        return nativeConfigurationSlot(slot.nativeSlot)||slot.player&&"net.minecraft.inventory.Slot".equals(type);
+        return WIDGET_SLOT.equals(type)||slot.player&&"net.minecraft.inventory.Slot".equals(type);
     }
 
     static boolean canMove(Stack source,Stack target,String identity,int amount) {

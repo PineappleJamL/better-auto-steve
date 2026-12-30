@@ -125,7 +125,7 @@ final class NativeConfigurationWindow {
         default Object catalystMachine(Object tile,Endpoint station)throws Exception {return null;}
         default NativeCatalystSlot.InputLayout catalystLayout(Object tile)throws Exception {return null;}
         default boolean catalystConfigurationContainer(Object container){return false;}
-        default boolean catalystConfigurationSlot(Object nativeSlot){return false;}
+        default boolean catalystConfigurationSlot(Object nativeSlot)throws Exception {return false;}
         void open(ConfigurationRead.Request request,Object tile)throws Exception;
         default void openCatalystMui1(ConfigurationRead.Request request,Object tile)throws Exception {
             throw failure("无法打开催化剂的原生机器窗口。");
@@ -253,7 +253,7 @@ final class NativeConfigurationWindow {
                 preflight();
             }
             nativeOpenAttempted=true;
-            if(automation||request.catalystConfiguration){access.openCatalystMui1(request,tile);}else{access.open(request,tile);}
+            if(automation){access.openCatalystMui1(request,tile);}else{access.open(request,tile);}
             captureOpened();
             validateCatalystMachine();
             if(access.validate(request)!=tile||access.currentContainer()!=container||access.defaultContainer()!=defaults
@@ -297,6 +297,9 @@ final class NativeConfigurationWindow {
                     ||opened.generic==null&&now.generic!=null){
                 throw failure("原生窗口ID或完整物理槽映射已变化");
             }
+            if(request.catalystConfiguration&&!catalystInputs.equals(currentCatalystInputs())){
+                throw failure("催化剂配置的机器或输入范围已改变");
+            }
             if(access.currentContainer()!=container||access.defaultContainer()!=defaults||access.world()!=world
                     ||!access.cursorEmpty()||!access.clean(container)){throw failure("窗口核验回调后scope或cursor已变化");}
             publish(State.OPEN,"");
@@ -324,7 +327,7 @@ final class NativeConfigurationWindow {
                 throw failure("催化剂绑定未取得当前原生窗口的输入槽确认");
             }
             if(published!=null&&published.state==State.OPEN){validateClosingScope();}
-            if(catalystSelection>=0&&access.currentContainer()!=container){
+            if(catalystSelection>=0&&(!currentCatalystInputs().contains(catalystSelection)||access.currentContainer()!=container)){
                 throw failure("催化剂配置窗口在关闭核验期间已改变");
             }
             closeOwned();
@@ -391,17 +394,20 @@ final class NativeConfigurationWindow {
         if(request.catalystConfiguration){
             if(!access.catalystConfigurationContainer(current)){throw failure("无法核对催化剂的原生机器窗口。");}
             if(opened.genericCount!=configurationCatalystLayout.count){throw failure("窗口物品槽数与机器库存不一致。");}
-            List<Integer> selected=new ArrayList<>();
-            for(int i=0;i<opened.slots.size();i++){
-                SlotMapping slot=opened.slots.get(i);
-                if(!slot.playerInventory&&slot.physicalSlot>=configurationCatalystLayout.first
-                        &&slot.physicalSlot<configurationCatalystLayout.end&&access.catalystConfigurationSlot(opened.nativeSlots.get(i))){
-                    selected.add(slot.physicalSlot);
-                }
-            }
-            if(selected.isEmpty()){throw failure("该原生窗口没有可配置的催化剂输入槽");}
-            catalystInputs=selected;
+            catalystInputs=currentCatalystInputs();
+            if(catalystInputs.isEmpty()){throw failure("该原生窗口没有可配置的催化剂输入槽");}
         }
+    }
+    private List<Integer> currentCatalystInputs()throws Exception {
+        List<Integer> selected=new ArrayList<>();
+        for(int i=0;i<opened.slots.size();i++){
+            SlotMapping slot=opened.slots.get(i);
+            if(!slot.playerInventory&&slot.physicalSlot>=configurationCatalystLayout.first
+                    &&slot.physicalSlot<configurationCatalystLayout.end&&access.catalystConfigurationSlot(opened.nativeSlots.get(i))){
+                selected.add(slot.physicalSlot);
+            }
+        }
+        return selected;
     }
     private void validateFrame(Frame frame) {
         if(request.kind==ConfigurationRead.Kind.FLUID){
@@ -557,8 +563,8 @@ final class NativeConfigurationWindow {
         @Override public boolean catalystConfigurationContainer(Object container){
             return NativeCatalystSlot.nativeConfigurationContainer(container);
         }
-        @Override public boolean catalystConfigurationSlot(Object nativeSlot){
-            return NativeCatalystSlot.nativeConfigurationSlot(nativeSlot);
+        @Override public boolean catalystConfigurationSlot(Object nativeSlot)throws Exception {
+            return NativeCatalystSlot.nativeConfigurationSlot(currentContainer(),nativeSlot);
         }
         @Override public Object defaultContainer()throws Exception {
             Object result=defaults.get(player);
@@ -750,11 +756,12 @@ final class NativeConfigurationWindow {
         @Override public void open(ConfigurationRead.Request request,Object tile)throws Exception {
             if(request.kind==ConfigurationRead.Kind.FLUID){openGtInventory(tile,player,playerType);return;}
             if(request.kind==ConfigurationRead.Kind.INVENTORY){
-                if(!Class.forName("com.gtnewhorizons.modularui.api.screen.ITileWithModularUI").isInstance(tile)){
-                    openInventoryBlock(request);return;
-                }
+                // GT 自己选择原生窗口，不以旧版 ModularUI 接口判定新版机器。
                 if(Class.forName("gregtech.api.interfaces.tileentity.IGregTechTileEntity").isInstance(tile)){
                     openGtInventory(tile,player,playerType);return;
+                }
+                if(!Class.forName("com.gtnewhorizons.modularui.api.screen.ITileWithModularUI").isInstance(tile)){
+                    openInventoryBlock(request);return;
                 }
                 Object entry=Class.forName("com.gtnewhorizons.modularui.api.UIInfos").getField("TILE_MODULAR_UI").get(null);
                 Method openTile=Class.forName("com.gtnewhorizons.modularui.common.builder.UIInfo").getMethod("open",
@@ -768,7 +775,7 @@ final class NativeConfigurationWindow {
             (request.kind==ConfigurationRead.Kind.FURNACE?furnaceOpen:chestOpen).invoke(player,tile);
         }
         @Override public void openCatalystMui1(ConfigurationRead.Request request,Object tile)throws Exception {
-            // 基础机器默认可能打开 MUI2。选槽和搬运共用 GT 原生 MUI1 窗口及同一套物理槽校验。
+            // 仅自动搬运使用已核验点击协议的 MUI1。配置由机器选择原生窗口版本。
             openGt(tile);
         }
         private void openInventoryBlock(ConfigurationRead.Request request)throws Exception {
@@ -842,7 +849,10 @@ final class NativeConfigurationWindow {
                 return NativeFluidSlot.target(tile,fluidInput)==opened.nativeSlots.get(0)
                         &&(currentContainer()!=container||NativeFluidSlot.owner(container,tile,fluidInput)==opened.nativeSlots.get(0));
             }
-            if(kind==ConfigurationRead.Kind.INVENTORY){return opened.generic!=null&&opened.generic.stablePhysical();}
+            if(kind==ConfigurationRead.Kind.INVENTORY){
+                return opened.generic!=null&&(currentContainer()==defaultContainer()
+                        ?opened.generic.stableAfterClose():opened.generic.stablePhysical());
+            }
             if(kind!=ConfigurationRead.Kind.GT_STEAM_FURNACE){return Access.super.closingIdentity(opened,container,tile,kind);}
             // 原生关闭会清理context窗口集合；已关闭时仍用原字段核机器、handler、数组和槽对象。
             if(opened.gt==null||!opened.gt.stablePhysical()){return false;}

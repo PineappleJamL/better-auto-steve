@@ -39,7 +39,7 @@ public final class NativeConfigurationWindowTest {
         window.open();
         NativeConfigurationWindow.Ticket initial=window.ticket();
         check(access.hitChecks==1&&initial.request.side==1,"单人配置开窗前复核当前命中且保留原端口");
-        check(access.catalystOpens==1&&access.ordinaryOpens==0,"催化剂配置使用专用开窗入口");
+        check(access.catalystOpens==0&&access.ordinaryOpens==1,"催化剂配置由机器选择原生窗口版本");
         check(initial.catalystInputs.equals(java.util.Arrays.asList(5,7))&&initial.confirmedCatalystSlot==null
                 &&initial.accessibleSides.isEmpty(),"只发布原生输入区可见实体槽，不请求侧面库存");
         NativeConfigurationWindow.Ticket refreshed=window.tick();
@@ -62,6 +62,12 @@ public final class NativeConfigurationWindowTest {
         check(cancelledWindow.ticket().state==NativeConfigurationWindow.State.CLOSED&&cancelledWindow.ticket().confirmedCatalystSlot==null,
                 "玩家直接关闭原生窗只取消，不发布绑定");
 
+        Fake revoked=new Fake(ConfigurationRead.Kind.INVENTORY);
+        NativeConfigurationWindow revokedWindow=catalystConfiguration(revoked);
+        revokedWindow.open();revoked.revoked=true;
+        reject(()->revokedWindow.close(true,5));
+        check(revokedWindow.ticket().confirmedCatalystSlot==null,"保存前槽位失去输入许可，拒绝旧绑定");
+
         Fake swapped=new Fake(ConfigurationRead.Kind.INVENTORY);
         NativeConfigurationWindow swappedWindow=catalystConfiguration(swapped);
         swappedWindow.open();swapped.swapMetaOnClose=true;
@@ -74,7 +80,7 @@ public final class NativeConfigurationWindowTest {
         NativeConfigurationWindow unsuitableWindow=catalystConfiguration(unsuitable);
         reject(unsuitableWindow::open);
         check(unsuitableWindow.ticket().state==NativeConfigurationWindow.State.FAILED&&unsuitableWindow.ticket().catalystInputs.isEmpty(),
-                "非认证 MUI1 窗口没有资格保存催化剂槽");
+                "未认证窗口没有资格保存催化剂槽");
         check(unsuitable.closes==1&&unsuitableWindow.ticket().error.contains("无法核对催化剂的原生机器窗口"),
                 "错误窗口走正规关闭并明确提示窗口核对失败");
 
@@ -385,7 +391,8 @@ public final class NativeConfigurationWindowTest {
             return new NativeCatalystSlot.InputLayout(meta,5,8,catalystSlotCount);
         }
         public boolean catalystConfigurationContainer(Object container){return container==opened&&catalystMui1;}
-        public boolean catalystConfigurationSlot(Object slot){return slot!=slots.get(6);}
+        boolean revoked;
+        public boolean catalystConfigurationSlot(Object slot){return slot!=slots.get(6)&&!(revoked&&slot==slots.get(5));}
         boolean hitChanged;
         int hitChecks;
         public void verifyActivation(ConfigurationRead.Request value){

@@ -40,7 +40,7 @@ public final class GtNativeWindowDispatchTest {
                 +" public void openGui(net.minecraft.entity.player.EntityPlayer player){opens++;seenPlayer=player;"
                 +" if(throwOnOpen){throw new IllegalStateException(\"native\");} page=mui2?\"input-bus-items\":\"legacy\";notifications++;} }");
         sources.put("fixture.Tile","public class Tile implements gregtech.api.interfaces.tileentity.IGregTechTileEntity,"
-                +" gregtech.api.interfaces.tileentity.IHasWorldObjectAndCoords,com.gtnewhorizons.modularui.api.screen.ITileWithModularUI {"
+                +" gregtech.api.interfaces.tileentity.IHasWorldObjectAndCoords {"
                 +" public Object meta=new Meta(); public Tile(){((Meta)meta).base=this;} public Object getMetaTileEntity(){return meta;} }");
         List<String> compilerArgs=new ArrayList<String>();
         java.util.Collections.addAll(compilerArgs,"--release","8","-proc:none","-d",root.toString());

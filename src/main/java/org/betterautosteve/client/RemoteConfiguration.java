@@ -39,6 +39,7 @@ final class RemoteConfiguration {
     private Map<String,Integer> pendingSlots;
     private Observation pendingFluid;
     private Endpoint pendingCatalyst;
+    private NativeCatalystSlot.InputLayout catalystLayout;
 
     RemoteConfiguration(Object minecraft){
         this.minecraft=minecraft;
@@ -202,7 +203,7 @@ final class RemoteConfiguration {
     void open(Request request,long generation){
         if(active()){throw new IllegalStateException("仍有联机配置窗口未关闭");}
         scope(request);source=null;closing=false;opened=null;confirmed=null;
-        pendingFluid=null;pendingSlots=null;pendingCatalyst=null;anchor=null;
+        pendingFluid=null;pendingSlots=null;pendingCatalyst=null;anchor=null;catalystLayout=null;
         ticket=new Ticket(request,generation,0,0,State.WAITING,"",Collections.emptyList());
     }
     private Ticket capture(Frame frame)throws Exception {
@@ -229,10 +230,13 @@ final class RemoteConfiguration {
                 if(!NativeCatalystSlot.nativeConfigurationContainer(frame.container)||nativeLayout.count!=size){
                     throw new IllegalStateException("无法核实催化剂输入窗口");
                 }
+                if(catalystLayout!=null&&!catalystLayout.matches(nativeLayout)){
+                    throw new IllegalStateException("催化剂配置的机器或输入范围已改变");
+                }
+                catalystLayout=nativeLayout;
                 inputs=new ArrayList<>();
                 for(Cell cell:frame.cells){
-                    if(!cell.player&&cell.enabled&&!cell.phantom&&cell.index>=nativeLayout.first&&cell.index<nativeLayout.end
-                            &&NativeCatalystSlot.nativeConfigurationSlot(cell.slot)&&frame.machine(cell.index)==cell){inputs.add(cell.index);}
+                    if(cell.index>=nativeLayout.first&&cell.index<nativeLayout.end&&frame.catalystInput(cell)){inputs.add(cell.index);}
                 }
                 if(inputs.isEmpty()){throw new IllegalStateException("没有可核实的催化剂输入槽");}
             }
@@ -334,6 +338,6 @@ final class RemoteConfiguration {
     boolean active(){return reading!=null||windowActive();}
     void abandon(){
         endRead();ticket=null;source=null;scope=null;opened=null;confirmed=null;pendingFluid=null;pendingSlots=null;
-        pendingCatalyst=null;anchor=null;limits.clear();tanks.clear();
+        pendingCatalyst=null;anchor=null;catalystLayout=null;limits.clear();tanks.clear();
     }
 }
