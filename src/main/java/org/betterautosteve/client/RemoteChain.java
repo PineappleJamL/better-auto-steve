@@ -102,9 +102,11 @@ final class RemoteChain {
     private void requireContext(Job job){
         SerialRoute route=job.route;
         StationBindings stations=job.stations;
+        // 未单独配置仓储时只贡献路线本身的许可，仍须核实这棵树的身份。
+        boolean wrongStorage=stations!=null&&(!route.worldKey.equals(stations.worldKey)
+                ||!route.playerUuid.equals(stations.playerUuid)||route.dimension!=stations.dimension);
         if(!root.route.worldKey.equals(route.worldKey)||!root.route.playerUuid.equals(route.playerUuid)
-                ||root.route.dimension!=route.dimension||stations==null||!route.worldKey.equals(stations.worldKey)
-                ||!route.playerUuid.equals(stations.playerUuid)||route.dimension!=stations.dimension){
+                ||root.route.dimension!=route.dimension||wrongStorage){
             throw new IllegalStateException("联机任务的服务器、账号或维度不一致，请重新核对配置");
         }
     }

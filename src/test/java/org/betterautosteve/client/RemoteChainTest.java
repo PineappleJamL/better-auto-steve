@@ -98,18 +98,41 @@ public final class RemoteChainTest {
         check(catalog.cancelled&&!chain.tick()&&catalog.polls==1,"取消后不能继续检索");
         try{chain.jobs();throw new AssertionError("取消后仍发布");}catch(IllegalStateException expected){checks++;}
     }
+    private static Job stations(Job job,StationBindings saved){
+        return new Job(job.scope,job.plan,job.route,job.source,saved,job.target);
+    }
+    private static void optionalStorage()throws Exception {
+        SupplyLink link=link(1,"part");
+        Job main=job(0,"goal",link),child=job(1,"part");
+        for(boolean mainHasStorage:new boolean[]{false,true}){
+            for(boolean childHasStorage:new boolean[]{false,true}){
+                Catalog catalog=new Catalog();
+                catalog.found.put(link,childHasStorage?child:stations(child,null));
+                RemoteChain chain=new RemoteChain(mainHasStorage?main:stations(main,null),Collections.emptyList(),catalog);
+                run(chain,catalog);
+                RemoteScheduleStock stock=new RemoteScheduleStock(chain.jobs());
+                check(chain.jobs().size()==2&&stock.visits.size()==1&&stock.visits.peek().kind==RemoteOp.Kind.BAG,
+                        "无仓储绑定的书签可核对背包，不能增加其他访问许可");
+            }
+        }
+        Job other=stations(child,StationBindings.empty(child.plan,"elsewhere","episode",PLAYER,0));
+        Catalog catalog=new Catalog();
+        catalog.found.put(link,other);
+        try{run(new RemoteChain(stations(main,null),Collections.emptyList(),catalog),catalog);throw new AssertionError("误用异服仓储");}
+        catch(IllegalStateException expected){check(expected.getMessage().contains("服务器"),"缺少主仓储仍须核对下级仓储身份");}
+    }
     private static void wrongAccount()throws Exception {
         SupplyLink link=link(1,"part");
         Job child=job(1,"part");
         SerialRoute wrong=new SerialRoute("world","00000000-0000-0000-0000-000000000002",0,Collections.emptyList());
         Catalog catalog=new Catalog();
-        catalog.found.put(link,new Job(child.scope,child.plan,wrong,null,child.stations,child.target));
+        catalog.found.put(link,new Job(child.scope,child.plan,wrong,null,null,child.target));
         RemoteChain chain=new RemoteChain(job(0,"goal",link),Collections.emptyList(),catalog);
         try{run(chain,catalog);throw new AssertionError("误用其他账号的来源");}
         catch(IllegalStateException expected){check(expected.getMessage().contains("账号"),"跨账号明确中止");}
     }
     public static void main(String[] args)throws Exception {
-        nested();multipleRoots();cancellation();wrongAccount();
+        nested();multipleRoots();cancellation();wrongAccount();optionalStorage();
         System.out.println("RemoteChainTest: "+checks+" checks passed");
     }
 }

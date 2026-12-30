@@ -33,7 +33,7 @@ final class RemoteScheduleStock {
 
     RemoteScheduleStock(List<Job> jobs){
         List<StationBindings> stations=new ArrayList<>();
-        for(Job job:jobs){stations.add(job.stations);}
+        for(Job job:jobs){if(job.stations!=null){stations.add(job.stations);}}
         ChainStorage storage=new ChainStorage(stations);
         for(List<Endpoint> group:storage.items){for(Endpoint e:group){authorize(e,true);}}
         Set<String> whole=new LinkedHashSet<>();
