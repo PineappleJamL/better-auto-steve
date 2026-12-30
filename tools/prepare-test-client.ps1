@@ -20,6 +20,7 @@ $releaseHash='998875D413ED5D9B16FED9992844B61DCB82E819A15EA56E4EB868F68EA98327'
 $legacyHashes=@(
     'CF15AD8FDBDA86CF50DD300C728007EDDD7B3985E6CE1F99DB1122C32EF28D80'
     'D59CDEB8730F8E70F2FD56D78DBA6EC44597E632C31AC0E0D24F90BEE4427401'
+    '97EDDBC6F204A10D44160CAB525715AA84A96C0B0642A67679D948DE6ED2091E'
 )
 $backupRoot=Join-Path $root 'package-backups'
 
@@ -246,7 +247,7 @@ try{
             [IO.File]::Copy($package,$target)
             if((Get-FileHash -LiteralPath $target).Hash -cne $hash){throw 'Client installation checksum mismatch.'}
         }
-        Write-Output 'Installed in r18 client. Use Start-Client.cmd.'
+        Write-Output 'Installed in r18 client. Multiplayer: run Start-Dual.cmd, wait for Done, then run Start-Client.cmd. Single player: run Start-Client.cmd.'
         return
     }
     if(!$installed -or $upgrade){throw 'Run Install-Client.cmd first.'}

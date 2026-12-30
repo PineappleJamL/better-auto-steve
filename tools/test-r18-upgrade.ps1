@@ -32,6 +32,8 @@ try{
     $old=(Get-FileHash $target).Hash
     [IO.File]::WriteAllText($target,'reach-fix')
     $reach=(Get-FileHash $target).Hash
+    [IO.File]::WriteAllText($target,'mui-fix')
+    $mui=(Get-FileHash $target).Hash
     $new=(Get-FileHash $package).Hash
     [IO.File]::WriteAllText("$client\package.sha256",$new)
     foreach($role in 'client','server'){
@@ -39,6 +41,7 @@ try{
         $script=[IO.File]::ReadAllText((Join-Path $PSScriptRoot $file))
         $script=$script.Replace('CF15AD8FDBDA86CF50DD300C728007EDDD7B3985E6CE1F99DB1122C32EF28D80',$old)
         $script=$script.Replace('D59CDEB8730F8E70F2FD56D78DBA6EC44597E632C31AC0E0D24F90BEE4427401',$reach)
+        $script=$script.Replace('97EDDBC6F204A10D44160CAB525715AA84A96C0B0642A67679D948DE6ED2091E',$mui)
         $script=$script.Replace('ReviewClient-r18',"ReviewClient-$id").Replace('ReviewServer-r18',"ReviewServer-$id")
         $script=$script.Replace('-contains 25585','-contains -1').Replace('Count -ne 1008','Count -ne 1').Replace('Count -ne 246','Count -ne 1')
         [IO.File]::WriteAllText((Join-Path $tools $file),$script)
@@ -58,6 +61,9 @@ try{
     @{instance=$server;java=$runner;releaseHash='DF20C7BB5423F1B5170047498D4278AD8342AEF7632B0BACF7352E100296CAE0'
         files=@{'server.properties'=(Get-FileHash "$server\server.properties").Hash}}|ConvertTo-Json -Depth 4|Set-Content "$server\runtime.json"
     Test-Action Install 'upgradeRequired=True' $true
+    Assert-Case (!(Test-Path "$root\package-backups") -and (Get-FileHash $target).Hash -eq $mui) 'MUI client precheck'
+    [IO.File]::WriteAllText($target,'reach-fix')
+    Test-Action Install 'upgradeRequired=True' $true
     Assert-Case (!(Test-Path "$root\package-backups") -and (Get-FileHash $target).Hash -eq $reach) 'reach client precheck'
     [IO.File]::WriteAllText($target,'previous')
     Test-Action Install 'upgradeRequired=True' $true
@@ -74,6 +80,9 @@ try{
     [IO.File]::WriteAllText($target,'reach-fix')
     Test-Action Install 'Installed in r18 client'
     Assert-Case ((Get-FileHash $target).Hash -eq $new) 'reach client upgrade'
+    [IO.File]::WriteAllText($target,'mui-fix')
+    Test-Action Install 'Start-Dual\.cmd.*Start-Client\.cmd'
+    Assert-Case ((Get-FileHash $target).Hash -eq $new) 'MUI client upgrade'
     [IO.File]::WriteAllText($target,'unknown')
     Test-Action Install 'Existing mod' $false $true
     Assert-Case ([IO.File]::ReadAllText($target) -eq 'unknown') 'client bad hash preserved'
@@ -88,7 +97,8 @@ try{
             [IO.File]::WriteAllText($location,'previous')
             Test-Action $mode 'upgradeRequired=True' $true
             Assert-Case ((Get-FileHash $location).Hash -eq $old -and !(Test-Path $marker)) 'server precheck'
-            Test-Action $mode 'Starting'
+            $message=if($mode -eq 'Legacy'){'negative test'}else{'Starting Dual'}
+            Test-Action $mode $message
             $expected=if($mode -eq 'Dual'){$active}else{$parked}
             Assert-Case ((Get-FileHash $expected).Hash -eq $new -and (Test-Path $marker)) "$mode upgrade"
             Assert-Case ((Test-Path $active) -ne (Test-Path $parked)) 'single server copy'
@@ -103,6 +113,15 @@ try{
     Assert-Case ((Get-FileHash $active).Hash -eq $new -and (Test-Path $marker)) 'reach server upgrade'
     [IO.File]::Delete($active)
     [IO.File]::Delete($marker)
+    foreach($location in $parked,$active){
+        [IO.File]::WriteAllText($location,'mui-fix')
+        Test-Action Dual 'upgradeRequired=True' $true
+        Assert-Case ((Get-FileHash $location).Hash -eq $mui -and !(Test-Path $marker)) 'MUI server precheck'
+        Test-Action Dual 'Starting Dual'
+        Assert-Case ((Get-FileHash $active).Hash -eq $new -and !(Test-Path $parked) -and (Test-Path $marker)) 'MUI dual upgrade'
+        [IO.File]::Delete($active)
+        [IO.File]::Delete($marker)
+    }
     [IO.File]::WriteAllText($parked,'unknown')
     Test-Action Dual 'Unrecognized server copy' $false $true
     Assert-Case ([IO.File]::ReadAllText($parked) -eq 'unknown') 'unknown server copy preserved'
@@ -110,6 +129,8 @@ try{
     Assert-Case ($backups.Count -eq 5 -and !($backups | Where-Object FullName -match '\\mods\\')) 'all previous versions backed up outside mods'
     $copies=@(Get-ChildItem "$root\package-backups" -File -Filter "*.$($reach.Substring(0,12)).*.bak")
     Assert-Case ($copies.Count -eq 2 -and !($copies | Where-Object {(Get-FileHash $_.FullName).Hash -ne $reach})) 'reach backups match original hash and name'
+    $copies=@(Get-ChildItem "$root\package-backups" -File -Filter "*.$($mui.Substring(0,12)).*.bak")
+    Assert-Case ($copies.Count -eq 3 -and !($copies | Where-Object {(Get-FileHash $_.FullName).Hash -ne $mui})) 'MUI backups match original hash and name'
     Write-Output 'r18 fixture passed'
 }finally{
     if((Test-Path -LiteralPath $base) -and (Resolve-Path -LiteralPath $base).Path -ceq (Join-Path ([IO.Path]::GetTempPath()) "bas-r18-$id") -and

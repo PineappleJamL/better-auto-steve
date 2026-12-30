@@ -148,6 +148,7 @@ $binding=Join-Path $root 'client\package.sha256'
 $legacyHashes=@(
     'CF15AD8FDBDA86CF50DD300C728007EDDD7B3985E6CE1F99DB1122C32EF28D80'
     'D59CDEB8730F8E70F2FD56D78DBA6EC44597E632C31AC0E0D24F90BEE4427401'
+    '97EDDBC6F204A10D44160CAB525715AA84A96C0B0642A67679D948DE6ED2091E'
 )
 $backupRoot=Join-Path $root 'package-backups'
 $active=Join-Path $mods $jarName
@@ -184,7 +185,10 @@ try{
     if(!$accepted){
         throw "Read https://aka.ms/MinecraftEULA and edit $eula yourself if you agree. Then retry."
     }
-    # 两种模式只切换本轮核验过的助手包，保留同一测试世界和配置。
+    # Legacy 仅用于检查未安装服务端模组时的禁用提示。
+    if($Action -eq 'Legacy'){
+        Write-Output 'Legacy negative test only. Automatic tasks are disabled. Use Start-Dual.cmd for multiplayer tasks.'
+    }
     if($upgradeRequired){Update-LegacyServer $existing $fileHash}
     if($Action -eq 'Dual' -and !$installed){
         if($parked){[IO.File]::Move($inactive,$active)}else{[IO.File]::Copy($package,$active)}
