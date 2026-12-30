@@ -1,0 +1,130 @@
+package org.betterautosteve.inventory;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import org.betterautosteve.inventory.GenericFluidPort.Address;
+import org.betterautosteve.inventory.GenericFluidPort.Tank;
+import org.betterautosteve.task.SerialRuntimeJournal;
+import org.betterautosteve.task.TaskConfiguration.Endpoint;
+import org.betterautosteve.task.TaskRuntime.FluidCarrierSelection;
+import org.betterautosteve.task.WorkbenchTransaction.Stack;
+
+/** 双端机器双罐、余液返还和禁止误选其它载体的独立回归。 */
+public final class ServerFluidTransferTest {
+    private static final String WATER="5:water:null";
+    private static final Stack EMPTY=new Stack(null,0,64,64);
+    private static int checks;
+    private ServerFluidTransferTest(){}
+
+    public static void main(String[] args)throws Exception {
+        Access access=new Access();
+        GenericFluidPort port=new GenericFluidPort(access,"world");
+        check(ServerFluidTransfer.limit(port.capture(access.address,WATER,true),2000,true)==300,"注液只认输入罐余量");
+        check(ServerFluidTransfer.limit(port.capture(access.address,WATER,false),2000,false)==50,"取液只认输出罐存量");
+        check(ServerFluidTransfer.limit(port.capture(access.address,WATER,false),20,false)==20,"不能超过本轮需求");
+        GenericFluidPort.Observation output=port.capture(access.address,WATER,false);
+        ServerFluidTransfer.verifyDelta(output,Arrays.asList(access.input,new Tank(null,null,0,1000)),-50);
+        try{
+            ServerFluidTransfer.verifyDelta(output,Arrays.asList(new Tank("water","null",650,1000),access.output),-50);
+            throw new AssertionError("总量守恒不能掩盖抽错同液输入罐");
+        }catch(IllegalStateException expected){checks++;}
+        access.output=new Tank(null,null,0,1000);
+        check(ServerFluidTransfer.limit(port.capture(access.address,WATER,false),2000,false)==0,"输出空不能拿输入液");
+        access.allowed=false;
+        check(ServerFluidTransfer.limit(port.capture(access.address,WATER,false),2000,false)==0,"GT 空输出暂不可抽时仍应等待");
+        access.allowed=true;
+        access.output=new Tank("water","tag",500,1000);
+        check(ServerFluidTransfer.limit(port.capture(access.address,WATER,false),2000,false)==0,"同名异标签不能混用");
+        access.directed=false;
+        try{ServerFluidTransfer.limit(port.capture(access.address,WATER,true),100,true);throw new AssertionError("未知输入不得猜罐");}
+        catch(IllegalStateException expected){checks++;}
+        access.directed=true;access.allowed=false;
+        try{ServerFluidTransfer.limit(port.capture(access.address,WATER,true),100,true);throw new AssertionError("未授权不得注液");}
+        catch(IllegalStateException expected){checks++;}
+
+        Stack source=new Stack("carrier",2,64,64),filled=new Stack("filled",1,64,64);
+        List<Stack> bag=new ArrayList<>(Collections.nCopies(36,source));
+        FluidCarrierSelection split=new FluidCarrierSelection(new Stack("carrier",1,64,64),100,100,false,true,true,filled);
+        check(!ServerFluidTransfer.space(bag,split,false),"没有返还位置不能拆栈");
+        bag.set(7,new Stack("other",1,64,64));
+        check(!ServerFluidTransfer.space(bag,split,false),"不可借异物品格");
+        bag.set(7,filled);
+        check(ServerFluidTransfer.space(bag,split,false),"合法现有满载栈可接收");
+        check(!ServerFluidTransfer.space(bag,split,true),"注液拆栈必须预留返还位置");
+        bag.set(7,EMPTY);
+        check(ServerFluidTransfer.space(bag,split,true),"可用空位支持拆栈返还");
+        joint(true,false);
+        joint(false,false);
+        joint(true,true);
+        System.out.println("ServerFluidTransferTest: "+checks+" checks");
+    }
+
+    private static void joint(boolean fill,boolean invalidate)throws Exception {
+        Path folder=Files.createTempDirectory(Files.createDirectories(Paths.get("build")),"server-fluid-");
+        Endpoint anchor=Endpoint.player("world",180,"00000000-0000-0000-0000-000000000001",NearbyInventoryAdapter.BACKPACK,1,0);
+        Address point=new Address("world",180,10,68,11,3);
+        Joint access=new Joint(fill);
+        GenericFluidTransfer transfer=new GenericFluidTransfer(access);
+        GenericFluidTransfer.Direction direction=fill?GenericFluidTransfer.Direction.CARRIER_TO_TANK:GenericFluidTransfer.Direction.TANK_TO_CARRIER;
+        GenericFluidTransfer.Request request=transfer.prepare("task","snapshot","action","episode",1,0,0,0,point,
+                direction,0,WATER,50,Collections.nCopies(36,0));
+        ServerFluidTransfer.Journal pending=new ServerFluidTransfer.Journal(folder,anchor,"task",request.toData());
+        Path file;
+        try(java.util.stream.Stream<Path> files=Files.list(folder)){file=files.findFirst().get();}
+        try{
+            check(SerialRuntimeJournal.needsReview(file,"world"),"写前必须留下未确认记录");
+            if(invalidate){
+                Files.delete(file);
+                try{transfer.execute(request,pending);throw new AssertionError("未找到写前记录时必须拒绝");}
+                catch(java.io.IOException expected){check(access.writes==0,"不可触碰罐体或载体");}
+                return;
+            }
+            GenericFluidTransfer.Result result=transfer.execute(request,pending);
+            check(result.confirmed&&result.actualMb==50&&access.writes==1,"一件一回执");
+            check(access.volume==(fill?100:0)&&access.bag.get(0).item.equals(fill?"empty":"filled"),"背包与原罐联合守恒");
+            pending.finish(result.evidence);
+            check(!SerialRuntimeJournal.needsReview(file,"world"),"真实回执确认后关闭原动作");
+            try{pending.requireDurablePending(request.toData());throw new AssertionError("已确认请求不能再用");}
+            catch(IllegalStateException expected){checks++;}
+        }finally{Files.deleteIfExists(file);Files.delete(folder);}
+    }
+
+    private static final class Joint implements GenericFluidTransfer.Access {
+        final List<Stack> bag=new ArrayList<>(Collections.nCopies(36,EMPTY));
+        final boolean fill;
+        int volume=50,writes;
+        Joint(boolean fill){this.fill=fill;bag.set(0,new Stack(fill?"filled":"empty",1,64,64));}
+        public GenericFluidTransfer.State capture(Address point){
+            return new GenericFluidTransfer.State(this,bag,Collections.singletonList(Tank.fromIdentity(volume==0?null:WATER,volume,100)),null);
+        }
+        public GenericFluidTransfer.Candidate candidate(GenericFluidTransfer.State before,Address at,GenericFluidTransfer.Direction direction,int slot,String identity,int amount){
+            return new GenericFluidTransfer.Candidate(new Stack(fill?"empty":"filled",1,64,64),Tank.fromIdentity(identity,amount,amount),null);
+        }
+        public boolean stable(GenericFluidTransfer.State state){return true;}
+        public boolean candidateStable(GenericFluidTransfer.Candidate candidate){return true;}
+        public boolean permitted(GenericFluidTransfer.State state,Address point,GenericFluidTransfer.Direction direction,GenericFluidTransfer.Candidate candidate){return true;}
+        public int fill(GenericFluidTransfer.State state,Address point,GenericFluidTransfer.Candidate candidate){writes++;volume+=candidate.fluid.amountMb;return candidate.fluid.amountMb;}
+        public Tank drain(GenericFluidTransfer.State state,Address point,GenericFluidTransfer.Candidate candidate){writes++;volume-=candidate.fluid.amountMb;return candidate.fluid;}
+        public void replaceCarrier(GenericFluidTransfer.State state,int slot,GenericFluidTransfer.Candidate candidate){bag.set(slot,candidate.after);}
+        public void dirty(GenericFluidTransfer.State state){}
+    }
+
+    private static void check(boolean ok,String message){if(!ok){throw new AssertionError(message);}checks++;}
+    private static final class Access implements GenericFluidPort.Access {
+        final Address address=new Address("world",180,10,68,11,3);
+        final Tank input=new Tank("water","null",700,1000);
+        Tank output=new Tank("water","null",50,1000);
+        boolean directed=true,allowed=true;
+        public Object resolve(Address at){if(at!=address){throw new AssertionError("不能换面");}return this;}
+        public boolean passiveScope(Object tile,Address at){return at==address;}
+        public Object currentTile(Address at){return this;}
+        public List<Tank> read(Object tile,Address at){return Arrays.asList(input,output);}
+        public int directedTank(Object tile,boolean fill,List<Tank> tanks){return directed?(fill?0:1):-1;}
+        public boolean allows(Object tile,Address at,String name,boolean fill){return allowed;}
+    }
+}

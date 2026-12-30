@@ -1,0 +1,173 @@
+package org.betterautosteve.inventory;
+
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.betterautosteve.inventory.GenericFluidPort.Address;
+import org.betterautosteve.inventory.GenericFluidPort.Observation;
+import org.betterautosteve.inventory.GenericFluidPort.Tank;
+import org.betterautosteve.inventory.GenericFluidTransfer.Direction;
+import org.betterautosteve.task.CatalystLedger;
+import org.betterautosteve.task.SerialRuntimeJournal;
+import org.betterautosteve.task.TaskConfiguration.Endpoint;
+import org.betterautosteve.task.TaskRuntime.FluidCarrierSelection;
+import org.betterautosteve.task.WorkbenchTransaction.Stack;
+
+/** 专服线程只执行一件原生载体的精确填排。背包与机器的联合事务沿用单人实现。 */
+public final class ServerFluidTransfer {
+    private ServerFluidTransfer(){}
+    // 与单人串行路线一致，玩家开放 36 个主背包槽。其它物品、装备与副手不参与替换。
+    private static final List<Integer> RESERVATIONS=Collections.nCopies(36,0);
+
+    public static long move(Object player,Address point,String identity,long amount,boolean intoMachine)throws Exception {
+        if(point==null||identity==null||identity.isEmpty()||amount<1){
+            throw new IllegalArgumentException("缺少流体目标、身份或正数需求");
+        }
+        UUID uuid=(UUID)GenericInventoryPort.field(player,"entityUniqueID","field_96093_i");
+        if(!Integer.valueOf(point.dimension).equals(GenericInventoryPort.field(player,"dimension","field_71093_bK"))
+                ||!InteractionReach.canReach(player,point.x,point.y,point.z)){
+            throw new ReflectiveOperationException("流体端口不在当前维度或实际触及范围");
+        }
+        Object world=GenericInventoryPort.field(player,"worldObj","field_70170_p");
+        Object[] position={point.x,point.y,point.z};
+        Class<?>[] xyz={int.class,int.class,int.class};
+        if(!Boolean.TRUE.equals(GenericInventoryPort.call(world,xyz,position,"blockExists","func_72899_e"))){
+            throw new ReflectiveOperationException("流体端口已卸载");
+        }
+        // GT 原生可用性查询可能认领无主机器；先查原字段，禁止远程请求触发认领。
+        Object tile=GenericInventoryPort.call(world,xyz,position,"getTileEntity","func_147438_o");
+        if(tile==null){throw new ReflectiveOperationException("流体端口已移除");}
+        if(Class.forName("gregtech.api.interfaces.tileentity.IGregTechTileEntity",false,tile.getClass().getClassLoader()).isInstance(tile)){
+            GenericInventoryPort.requireRemoteGtOwner(tile,player,uuid);
+        }
+        GenericFluidPort port=new GenericFluidPort(player,point.worldKey);
+        Observation seen=port.capture(point,identity,intoMachine);
+        int maximum=limit(seen,amount,intoMachine);
+        if(maximum==0){return 0;}
+        GenericFluidTransfer transfer=new GenericFluidTransfer(player,point.worldKey);
+        if(!intoMachine){transfer.rememberFillSample(point,identity,false);}
+        Endpoint anchor=Endpoint.player(point.worldKey,point.dimension,uuid.toString(),NearbyInventoryAdapter.BACKPACK,1,0);
+        GenericInventoryPort.PlayerRead search=new GenericInventoryPort(player,point.worldKey).beginBackpackSearch(anchor);
+        List<Stack> bag=search.pollFresh();
+        int selected=-1,quantity=0;
+        for(int slot=0;slot<36;slot++){
+            if(bag.get(slot).count==0){continue;}
+            Endpoint source=Endpoint.player(point.worldKey,point.dimension,anchor.playerUuid,NearbyInventoryAdapter.BACKPACK,1,slot);
+            FluidCarrierSelection carrier=transfer.inspectBackpackCarrier(search,source,identity,maximum,intoMachine);
+            if(carrier==null||carrier.amountMb<=quantity||!space(bag,carrier,intoMachine)){continue;}
+            if(carrier.amountMb>maximum){throw new IllegalStateException("载体回执超过本轮数量");}
+            selected=slot;quantity=carrier.amountMb;
+            if(quantity==maximum){break;}
+        }
+        search.requireSearchCurrent();
+        if(selected<0){throw new Blocked("没有能按请求数量搬运的载体或缺少返还空间");}
+        Direction direction=intoMachine?Direction.CARRIER_TO_TANK:Direction.TANK_TO_CARRIER;
+        String task=UUID.randomUUID().toString();
+        GenericFluidTransfer.Request request=transfer.prepare(task,task,task,task,1,0,0,0,point,direction,selected,identity,quantity,RESERVATIONS);
+        if(!request.compatibleBackpack(bag)||!GenericFluidPort.sameOrdered(seen.tanks,request.tanksBefore)){
+            throw new IllegalStateException("选择载体后背包或原罐已改变");
+        }
+        Path folder=Paths.get("config","gtnhwalking","server-fluid",anchor.playerUuid);
+        Journal pending=new Journal(folder,anchor,task,request.toData());
+        GenericFluidTransfer.Result result=transfer.execute(request,pending,()->{
+            if(!Boolean.TRUE.equals(GenericInventoryPort.call(world,xyz,position,"blockExists","func_72899_e"))
+                    ||tile!=GenericInventoryPort.call(world,xyz,position,"getTileEntity","func_147438_o")){
+                throw new IllegalStateException("当前流体端口已变化");
+            }
+        });
+        if(result.confirmed){verifyDelta(seen,result.tanksAfter,intoMachine?quantity:-quantity);}
+        pending.finish(result.evidence);
+        if(!result.confirmed||result.actualMb!=quantity){throw new IllegalStateException("流体转移未确认，禁止自动重发");}
+        if(intoMachine){merge(player,folder,anchor,task);}
+        return result.actualMb;
+    }
+
+    /** 仅在尚未尝试写入时向上层报告可明确判定的缺料。 */
+    public static final class Blocked extends ReflectiveOperationException {
+        private static final long serialVersionUID=1L;
+        Blocked(String reason){super(reason);}
+    }
+
+    static int limit(Observation seen,long amount,boolean fill)throws Exception {
+        String identity=seen.checkedFluidIdentity;
+        // GT 空输出时 canDrain 也会返回 false。已确认没有目标液体时只等待。
+        if(!fill&&seen.matchingAmount(identity)==0){return 0;}
+        if(!Boolean.TRUE.equals(seen.directionAllowed)){throw new IllegalStateException("流体方向未获许可");}
+        if(!fill){return (int)Math.min(Integer.MAX_VALUE,Math.min(amount,seen.matchingAmount(identity)));}
+        if(seen.directedTank<0){throw new IllegalStateException("无法核实输入液格");}
+        Tank target=seen.tanks.get(seen.directedTank);
+        if(target.amountMb>0&&!identity.equals(target.identity)){throw new Blocked("输入罐中有其它流体");}
+        return (int)Math.min(amount,(long)target.capacityMb-target.amountMb);
+    }
+
+    /** 单人联合事务先核总量守恒。已知物理液格时再排除相同液体在相邻液格间误动。 */
+    static void verifyDelta(Observation before,List<Tank> after,int delta){
+        if(before.directedTank<0){return;}
+        List<Tank> expected=new ArrayList<>(before.tanks);
+        Tank target=expected.get(before.directedTank);
+        int amount=Math.addExact(target.amountMb,delta);
+        expected.set(before.directedTank,Tank.fromIdentity(amount==0?null:before.checkedFluidIdentity,amount,target.capacityMb));
+        if(!GenericFluidPort.sameOrdered(expected,after)){throw new IllegalStateException("输入或输出液格变化不符，禁止自动重发");}
+    }
+
+    static boolean space(List<Stack> bag,FluidCarrierSelection carrier,boolean fill){
+        if(!carrier.requiresEmptySlot){return true;}
+        Stack unit=carrier.filledAfter;
+        for(Stack stack:bag){
+            if(stack.count==0||!fill&&unit!=null&&unit.item.equals(stack.item)
+                    &&stack.count<Math.min(stack.slotLimit,Math.min(stack.stackLimit,unit.stackLimit))){return true;}
+        }
+        return false;
+    }
+
+    private static void merge(Object player,Path folder,Endpoint anchor,String task)throws Exception {
+        EmptyFluidCarrierMerge merger=new EmptyFluidCarrierMerge(player,anchor.worldKey);
+        // 每次合堆至少腾空一格或填满一个目标，背包只有 36 个主槽。
+        for(int count=0;count<36;count++){
+            EmptyFluidCarrierMerge.Request next=merger.prepare(anchor,RESERVATIONS);
+            if(next==null){return;}
+            Journal pending=new Journal(folder,anchor,task,next.toData());
+            EmptyFluidCarrierMerge.Result result=merger.execute(next,pending);
+            pending.finish(result.evidence);
+            if(!result.confirmed){throw new IllegalStateException("空载体合堆未确认，禁止自动重发");}
+        }
+        throw new IllegalStateException("空载体合堆未在主背包槽数范围内结束");
+    }
+
+    /** 每个动作单独留证，含服务端实际选择的载体槽和前态。旧记录不参与新一轮调度。 */
+    static final class Journal implements GenericFluidTransfer.PendingScope {
+        private final Path file;
+        private final Map<String,Object> row=new LinkedHashMap<>();
+        private final String world;
+        Journal(Path folder,Endpoint anchor,String task,Map<String,Object> request)throws Exception {
+            Files.createDirectories(folder);
+            if(!Files.isDirectory(folder,LinkOption.NOFOLLOW_LINKS)){throw new IllegalStateException("流体记录目录不可用");}
+            world=anchor.worldKey;
+            file=folder.resolve(UUID.randomUUID()+".json");
+            row.put("worldKey",world);row.put("player",anchor.playerUuid);row.put("dimension",anchor.dimension);
+            row.put("task",task);row.put("node",request.get("actionId"));row.put("action",request);
+            row.put("receipt",null);row.put("fed",false);row.put("cargo",Collections.emptyList());
+            SerialRuntimeJournal.write(file,world,row);
+        }
+        @Override public void requireDurablePending(Map<String,Object> request)throws Exception {
+            if(!request.equals(row.get("action"))||!CatalystLedger.sameRequest(row,SerialRuntimeJournal.evidence(file,world))){
+                throw new IllegalStateException("流体写前记录与本次服务端动作不符");
+            }
+        }
+        void finish(Map<String,Object> receipt)throws Exception {
+            if(row.get("action")==null||!row.get("action").equals(receipt.get("request"))
+                    ||!CatalystLedger.sameRequest(row,SerialRuntimeJournal.evidence(file,world))){
+                throw new IllegalStateException("流体回执或原写前记录与原请求不一致");
+            }
+            row.put("action",null);row.put("receipt",receipt);
+            SerialRuntimeJournal.write(file,world,row);
+        }
+    }
+}
