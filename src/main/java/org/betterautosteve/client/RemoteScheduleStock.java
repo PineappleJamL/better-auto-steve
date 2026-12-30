@@ -1,0 +1,179 @@
+package org.betterautosteve.client;
+
+import org.betterautosteve.client.ChainPreflight.Job;
+import org.betterautosteve.client.RemoteOp.Kind;
+import org.betterautosteve.inventory.GenericFluidPort.Address;
+import org.betterautosteve.inventory.GenericFluidPort.Tank;
+import org.betterautosteve.inventory.GenericFluidTransfer.Contents;
+import org.betterautosteve.task.SerialRoute;
+import org.betterautosteve.task.TaskConfiguration.Endpoint;
+import org.betterautosteve.task.WorkbenchTransaction.Stack;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/** 每轮只接纳本次访问的原生窗口。库存去重按物理槽，实际操作仍带原绑定。 */
+final class RemoteScheduleStock {
+    final ArrayDeque<RemoteOp> visits=new ArrayDeque<>();
+    private final Map<String,Map<Integer,Endpoint>> views=new LinkedHashMap<>();
+    private final Map<String,Endpoint> sources=new LinkedHashMap<>();
+    private final Map<String,Address> tanks=new LinkedHashMap<>();
+    private final Map<String,Set<String>> restricted=new LinkedHashMap<>();
+    private final Map<String,Map<String,Long>> liquids=new LinkedHashMap<>();
+    private final Map<String,Stack> observed=new LinkedHashMap<>();
+    final Map<String,Tank> inputs=new LinkedHashMap<>();
+    final Map<String,Contents> contents=new LinkedHashMap<>();
+    private final Set<String> failedItems=new LinkedHashSet<>(),failedFluids=new LinkedHashSet<>();
+    List<Stack> bag=Collections.emptyList();
+
+    RemoteScheduleStock(List<Job> jobs){
+        List<StationBindings> stations=new ArrayList<>();
+        for(Job job:jobs){stations.add(job.stations);}
+        ChainStorage storage=new ChainStorage(stations);
+        for(List<Endpoint> group:storage.items){for(Endpoint e:group){authorize(e,true);}}
+        Set<String> whole=new LinkedHashSet<>();
+        for(StationBindings saved:stations){
+            for(Address at:saved.fluidStores()){
+                whole.add(at.physicalOwnerId());tanks.putIfAbsent(at.physicalOwnerId(),at);
+            }
+        }
+        storage.fluids.values().forEach(binding->{
+            String key=binding.address.physicalOwnerId();
+            tanks.putIfAbsent(key,binding.address);
+            if(!whole.contains(key)){restricted.computeIfAbsent(key,k->new LinkedHashSet<>()).add(binding.fluidIdentity);}
+        });
+        Map<String,RemoteOp> readInputs=new LinkedHashMap<>();
+        for(Job job:jobs){
+            for(SerialRoute.Node n:job.route.nodes){
+                if(n.kind==SerialRoute.Kind.ITEM_OUTPUT){authorize(n.item,true);}
+                if(n.kind==SerialRoute.Kind.FLUID_OUTPUT){output(n.fluid,n.identity);}
+                if(n.kind==SerialRoute.Kind.FLUID_INPUT){
+                    readInputs.putIfAbsent(n.fluid.physicalOwnerId(),new RemoteOp(Kind.READ,null,n.fluid,n.identity,1,null));
+                }
+                if(n.collection!=null){
+                    n.collection.itemSlots.forEach(e->authorize(e,true));
+                    for(Address at:n.collection.fluidPorts){
+                        for(SerialRoute.Resource resource:n.collection.resources){if(resource.fluid){output(at,resource.identity);}}
+                    }
+                }
+            }
+            job.route.catalystBindings.forEach(binding->binding.catalystSlots.values().forEach(e->authorize(e,false)));
+        }
+        for(Map<Integer,Endpoint> group:views.values()){
+            visits.add(new RemoteOp(Kind.READ,group.values().iterator().next(),null,null,0,null));
+        }
+        for(Address at:tanks.values()){
+            visits.add(new RemoteOp(Kind.READ,null,at,null,0,null));
+        }
+        visits.addAll(readInputs.values());
+        visits.add(new RemoteOp(Kind.BAG,null,null,null,0,null));
+    }
+
+    private void output(Address at,String id){
+        String key=at.physicalOwnerId();
+        if(tanks.putIfAbsent(key,at)==null||restricted.containsKey(key)){
+            restricted.computeIfAbsent(key,k->new LinkedHashSet<>()).add(id);
+        }
+    }
+    private static String view(Endpoint at){
+        return at.physicalInventoryId()+"|"+at.adapter+"|"+at.adapterVersion+"|"+at.inventorySlots+"|"+at.side;
+    }
+    private void authorize(Endpoint at,boolean source){
+        views.computeIfAbsent(view(at),k->new LinkedHashMap<>()).putIfAbsent(at.slot,at);
+        if(source){sources.putIfAbsent(at.stockSlotId(),at);}
+    }
+
+    static String where(RemoteOp op){
+        return op.kind==Kind.BAG?"背包":"("+op.x()+","+op.y()+","+op.z()+")"+(op.item==null?" 流体接口":" 槽 "+op.item.slot);
+    }
+    void update(RemoteOp op,RemoteOp.Result result){
+        if(result.unavailable!=null){
+            String reason=where(op)+" "+result.unavailable;
+            if(op.kind!=Kind.READ){throw new IllegalStateException(reason);}
+            (op.fluid==null?failedItems:failedFluids).add(reason);
+            return;
+        }
+        bag=result.bag;
+        result.contents.forEach((item,liquid)->liquid.record(contents,item));
+        if(op.item!=null){
+            for(Endpoint e:views.getOrDefault(view(op.item),Collections.emptyMap()).values()){
+                Stack stack=result.slots.get(e.slot);
+                if(stack!=null){
+                    observed.put(e.stockSlotId(),stack);
+                }else if(op.kind==Kind.READ){
+                    failedItems.add(where(new RemoteOp(Kind.READ,e,null,null,0,null))+" 服务器未同步槽位");
+                }else if(e.slot==op.item.slot&&result.moved>0){
+                    observed.remove(e.stockSlotId());
+                }
+            }
+        }else if(op.fluid!=null){
+            String key=op.fluid.physicalOwnerId();
+            if(op.kind==Kind.FLUID_FEED||op.kind==Kind.READ&&op.amount==1){
+                if(op.kind==Kind.READ&&result.tank!=null){inputs.put(key,result.tank);}
+                else{inputs.remove(key);}
+            }else{
+                Map<String,Long> allowed=new LinkedHashMap<>();
+                result.fluids.forEach((id,count)->{
+                    if(count>0&&(!restricted.containsKey(key)||restricted.get(key).contains(id))){allowed.put(id,count);}
+                });
+                liquids.put(key,allowed);
+            }
+        }
+    }
+
+    Stack at(Endpoint at){return observed.get(at.stockSlotId());}
+    Map<String,Long> at(Address at){return liquids.getOrDefault(at.physicalOwnerId(),Collections.emptyMap());}
+    Map<String,Long> carried(){
+        Map<String,Long> items=new LinkedHashMap<>();
+        for(Stack stack:bag){if(stack.count>0){items.merge(stack.item,(long)stack.count,Math::addExact);}}
+        return items;
+    }
+    Map<String,Long> items(){
+        Map<String,Long> items=carried();
+        for(Endpoint e:sources.values()){
+            Stack stack=at(e);
+            if(stack!=null&&stack.count>0){items.merge(stack.item,(long)stack.count,Math::addExact);}
+        }
+        return items;
+    }
+    Map<String,Long> fluids(Map<String,Long> items,boolean carriedOnly){
+        Map<String,Long> result=new LinkedHashMap<>();
+        items.forEach((id,count)->{
+            Contents content=contents.get(id);
+            if(content!=null){result.merge(content.identity,Math.multiplyExact(count,content.amountMb),Math::addExact);}
+        });
+        if(!carriedOnly){liquids.values().forEach(row->row.forEach((id,count)->result.merge(id,count,Math::addExact)));}
+        return result;
+    }
+
+    RemoteOp take(String id,boolean fluid,long amount){
+        for(Endpoint at:sources.values()){
+            Stack stack=at(at);
+            if(stack==null||stack.count==0){continue;}
+            if(!fluid&&id.equals(stack.item)){return new RemoteOp(Kind.TAKE,at,null,id,Math.min(stack.count,amount),null);}
+            Contents carrier=contents.get(stack.item);
+            if(fluid&&carrier!=null&&id.equals(carrier.identity)&&carrier.amountMb<=amount){
+                return new RemoteOp(Kind.TAKE,at,null,stack.item,Math.min(stack.count,amount/carrier.amountMb),null);
+            }
+        }
+        if(fluid){
+            for(Address at:tanks.values()){
+                long available=at(at).getOrDefault(id,0L);
+                if(available>0){return new RemoteOp(Kind.FLUID_TAKE,null,at,id,Math.min(available,amount),null);}
+            }
+        }
+        throw shortage(id,fluid,amount);
+    }
+    IllegalStateException shortage(String id,boolean fluid,long amount){
+        Set<String> unknown=new LinkedHashSet<>(failedItems);
+        if(fluid){unknown.addAll(failedFluids);}
+        String missing=id+" × "+amount+(fluid?" mB":"");
+        return new IllegalStateException(unknown.isEmpty()?"缺料 · "+missing:
+                "已核实库存不足 · "+missing+" · 未核实仓库或端口 "+String.join("、",unknown));
+    }
+}

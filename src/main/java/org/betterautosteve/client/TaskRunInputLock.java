@@ -62,6 +62,11 @@ final class TaskRunInputLock implements ConfigurationGraphInputBridge.Handler {
     static boolean active(){return ownedScreen!=null;}
     static boolean automaticInputAllowed(){return ownedScreen!=null&&!inputRevoked&&!catalystWindowArmed;}
 
+    /** 只有任务已请求且当前窗口仍是机器窗口时拦截远程原生输入。 */
+    static boolean remoteInputTarget(boolean requested,Object overlay,Object current){
+        return requested&&overlay!=null&&current!=null&&current!=overlay;
+    }
+
     void armCatalystWindow(ConfigurationRead.Request request,long generation,Endpoint endpoint,
             Supplier<NativeConfigurationWindow.Ticket> ticket)throws Exception {
         if(catalystWindow!=null||!automaticInputAllowed()||ui.screen()!=screen||!request.matches(host.supplyUiSnapshot())){
@@ -213,12 +218,13 @@ final class TaskRunInputLock implements ConfigurationGraphInputBridge.Handler {
         if(screen==null&&current==null){
             open();
             current=ui.screen();
-        }else if(current!=screen){
+        }else if(current!=screen&&!host.remoteWindowActive()){
             // 第三方窗口出现时请求暂停，保留原容器和光标的所有权。
             pauseRequested=true;
             inputRevoked=true;
         }
-        boolean authorized=screen!=null&&current==screen&&!pauseRequested&&!inputRevoked;
+        boolean remoteWindow=host.remoteWindowActive()&&current!=null&&current!=screen;
+        boolean authorized=screen!=null&&(current==screen||remoteWindow)&&!pauseRequested&&!inputRevoked;
         if(authorized){
             focus.retain(ui.settings.get(ui.minecraft));
         }else{focus.restore();}

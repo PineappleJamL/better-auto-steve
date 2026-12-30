@@ -464,6 +464,7 @@ public final class ConfigurationClient implements AutoCloseable {
                 &&(treePhase==TreeConfigurationFlow.Phase.WORLD||treePhase==TreeConfigurationFlow.Phase.CLOSED);
     }
     private boolean manualMachineClick(boolean pressed)throws ReflectiveOperationException {
+        if(host.remoteSession()){return false;}
         if(!pressed&&manualOpenPressed){return true;}
         if(manualOpenPressed||nativeMachineChoice==null&&nativeSerialPicker==null||!nativeContext()||nativeClosing){return false;}
         NativeConfigurationWindow.Ticket ticket=host.nativeConfigurationWindow(nativeRequest.token);
@@ -480,7 +481,7 @@ public final class ConfigurationClient implements AutoCloseable {
     private void begin() throws Exception {
         long performanceStarted=System.nanoTime();
         if(saving!=null||bindingSaving!=null){notice="草稿仍在保存，请稍候";ui.chat(notice);return;}
-        if(!(Boolean)ui.singleplayer.invoke(ui.minecraft)){notice="配置仅支持当前单人世界";ui.chat(notice);return;}
+        if(!(Boolean)ui.singleplayer.invoke(ui.minecraft)&&!host.remoteSession()){notice="配置世界身份尚未就绪";ui.chat(notice);return;}
         Map<String,Object> state=host.snapshot();
         String world=string(state,"worldKey"),episode=string(state,"episode"),player=string(state,"playerUuid");
         if(world==null||episode==null||player==null||!(state.get("dimension") instanceof Number)){notice="真实世界身份尚未就绪";ui.chat(notice);return;}
@@ -1125,7 +1126,8 @@ public final class ConfigurationClient implements AutoCloseable {
         if(collecting&&confirm&&nativeRequest.kind!=ConfigurationRead.Kind.FLUID){
             host.closeNativeConfigurationWindow(nativeRequest.token,true,nativeSerialPicker.addedCollectionSlots());
         }else{host.closeNativeConfigurationWindow(nativeRequest.token,confirm);}
-        nativeWindow.closeNative();
+        // 联机保存必须先由同一窗口复核并关闭，不能提前销毁待确认的原生槽位。
+        if(!host.remoteSession()){nativeWindow.closeNative();}
         if(collecting&&save){notice="正在核对收货位置，关闭后继续点选";return;}
         notice=save?"正在确认双端窗口关闭，再保存本页设置":"正在正规关闭原生窗口；本页修改将取消";
     }
@@ -1133,9 +1135,16 @@ public final class ConfigurationClient implements AutoCloseable {
         if(nativeOpenPending){nativeOpenPending=false;openNativeMachine();}
         if(nativeRequest==null){return;}
         boolean context=nativeContext();NativeConfigurationWindow.Ticket ticket=host.nativeConfigurationWindow(nativeRequest.token);
+        if(!context&&!nativeRequest.matches(host.snapshot())){
+            // 旧服务器的断线不会再回传 CLOSED。这里只注销本地输入处理器，不关闭新服的窗口。
+            nativeWindow.close();nativeRequest=null;nativeBindings=null;nativeMarker=null;nativeSerialPicker=null;
+            nativePanel=null;nativeEditor=null;nativeFluidEditor=null;nativeSerialSelection=null;
+            nativeChoice=null;nativeMachineChoice=null;
+            return;
+        }
         if(!context){nativeExit=true;nativeSave=false;if(!nativeClosing){closeNativeMachine(false);}}
         if(ticket!=null&&(!ticket.request.id.equals(nativeRequest.id)||ticket.generation!=nativeGeneration)){nativeFailure="原生窗口确认属于旧请求";nativeSave=false;closeNativeMachine(false);return;}
-        if(ticket!=null&&ticket.state==NativeConfigurationWindow.State.WAITING&&!nativeClosing
+        if(!host.remoteSession()&&ticket!=null&&ticket.state==NativeConfigurationWindow.State.WAITING&&!nativeClosing
                 &&nativeWindow.screen()==null&&!"请右键打开刚选中的机器".equals(notice)){
             notice="请右键打开刚选中的机器";ui.chat(notice);
         }
@@ -4640,6 +4649,7 @@ public final class ConfigurationClient implements AutoCloseable {
             if(serialPicking){ui.display(null);cancelSerialPick();return;}
             cancelGraphDraft();restoreGraphSelection();notice="已取消尚未提交的编辑；先前保存配置保留";showGraph();return;
         }
+        if(treeFlow.phase()==TreeConfigurationFlow.Phase.READING&&host.remoteReading(readRequest)){return;}
         if(treeFlow.phase()==TreeConfigurationFlow.Phase.GRAPH){
             if(recipeViewRoot!=null){
                 if(neiConfigurationShortcuts.owns(screen,recipeViewRoot,graphScreen)){recipeViewPage=screen;return;}
@@ -5453,7 +5463,9 @@ public final class ConfigurationClient implements AutoCloseable {
     private Object[] nativeIdentity()throws ReflectiveOperationException {
         Object world=NativeUi.field(ui.minecraft.getClass(),"theWorld","field_71441_e").get(ui.minecraft);
         Object player=NativeUi.field(ui.minecraft.getClass(),"thePlayer","field_71439_g").get(ui.minecraft);
-        Object server=NativeUi.method(ui.minecraft.getClass(),new Class<?>[0],"getIntegratedServer","func_71401_C").invoke(ui.minecraft);
+        Object server=host.remoteSession()
+                ?NativeUi.method(ui.minecraft.getClass(),new Class<?>[0],"getNetHandler","func_147114_u").invoke(ui.minecraft)
+                :NativeUi.method(ui.minecraft.getClass(),new Class<?>[0],"getIntegratedServer","func_71401_C").invoke(ui.minecraft);
         if(world==null||player==null||server==null||NativeUi.field(player.getClass(),"worldObj","field_70170_p").get(player)!=world){throw new IllegalStateException("原生世界身份未就绪");}
         return new Object[]{world,player,server};
     }

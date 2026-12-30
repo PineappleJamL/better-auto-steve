@@ -121,6 +121,19 @@ final class TaskFailureFeedback {
     }
 
     List<String> wrap(int available,SerialRouteStatus.Width width)throws ReflectiveOperationException {
+        return wrapLines(lines,available,width);
+    }
+
+    /** 联机只展示服务器同步后能够确认的事实，不能从单人批次状态推断是否投料。 */
+    static List<String> remoteLines(Map<?,?> route){
+        List<String> lines=new ArrayList<>();
+        Object reason=route.get("reason");
+        if(reason instanceof String&&!((String)reason).isEmpty()){lines.add((String)reason);}
+        if(Boolean.TRUE.equals(route.get("unknown"))){lines.add("结果待核实，已暂停整轮，不自动重发。");}
+        return lines;
+    }
+
+    static List<String> wrapLines(List<String> lines,int available,SerialRouteStatus.Width width)throws ReflectiveOperationException {
         List<String> rows=new ArrayList<>();
         for(String line:lines){
             if(width.measure(line)<=available){rows.add(line);continue;}

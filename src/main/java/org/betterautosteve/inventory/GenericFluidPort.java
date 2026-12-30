@@ -127,6 +127,17 @@ public final class GenericFluidPort {
             return Collections.unmodifiableMap(data);
         }
     }
+    /** 仅描述已打开原生窗口里唯一核实的同步液格，不能据此调用服务端流体端口。 */
+    public static Observation synchronizedTank(Address address,Object sample,int capacity,String identity,boolean input,
+            boolean allowed)throws ReflectiveOperationException {
+        if(address==null||capacity<1){throw new IllegalArgumentException("窗口液格地址或容量无效");}
+        String id=sampleIdentity(sample);
+        int start=id==null?0:id.indexOf(':')+1;
+        int end=id==null?0:start+Integer.parseInt(id.substring(0,start-1));
+        Tank tank=id==null?new Tank(null,null,0,capacity)
+                :new Tank(id.substring(start,end),id.substring(end+1),sample.getClass().getField("amount").getInt(sample),capacity);
+        return new Observation(address,Collections.singletonList(tank),identity,input,allowed);
+    }
     public Observation capture(Address address)throws ReflectiveOperationException {
         return frame(address).observation;
     }

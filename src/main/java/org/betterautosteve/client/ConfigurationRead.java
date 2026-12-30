@@ -305,6 +305,7 @@ public final class ConfigurationRead {
             inventorySlots=Collections.emptyList();inventoryAccessible=Collections.emptyList();inventorySides=Collections.emptyMap();
             capabilities=Collections.emptyList();capabilityReasons=Collections.emptyMap();circuitObservation=null;configurationEndpoints=Collections.emptyList();remoteSlotShape=null;nativeInventoryReach=false;
         }
+        static Result remoteFluid(Request request,GenericFluidPort.Observation observation){return new Result(request,observation);}
         private Result(Request request,GenericFluidPort.Observation observation){
             circuitObservation=null;configurationEndpoints=Collections.emptyList();remoteSlotShape=null;nativeInventoryReach=false;fluidSources=Collections.emptyMap();fluidStore=null;inventoryAbsent=false;
             if(request==null||request.kind!=Kind.FLUID||observation==null

@@ -1,0 +1,218 @@
+package org.betterautosteve.client;
+
+import org.betterautosteve.client.ChainPreflight.Job;
+import org.betterautosteve.client.RemoteOp.Kind;
+import org.betterautosteve.inventory.GenericFluidPort.Address;
+import org.betterautosteve.plan.ExecutionPlan;
+import org.betterautosteve.task.CatalystRouteBindings.Binding;
+import org.betterautosteve.task.SerialRecipeConfiguration;
+import org.betterautosteve.task.SerialRecipePlan;
+import org.betterautosteve.task.SerialRoute;
+import org.betterautosteve.task.SerialRoute.Node;
+import org.betterautosteve.task.TaskConfiguration.Endpoint;
+import org.betterautosteve.task.WorkbenchTransaction.Stack;
+import java.util.ArrayDeque;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/** 一个批次只投一次。端口锁一直持有至收齐及归还借用模具。 */
+final class RemoteScheduleBatch {
+    private final Set<String> locks=new HashSet<>();
+    private final ArrayDeque<RemoteOp> feed=new ArrayDeque<>(),returns=new ArrayDeque<>();
+    private final ArrayDeque<Output> outputs=new ArrayDeque<>();
+    private final Map<String,Long> items=new LinkedHashMap<>(),fluids=new LinkedHashMap<>();
+    private final RemoteScheduleStock stock;
+    private final ExecutionPlan.Node recipe;
+    private boolean ready=true,collecting;
+    private int polls;
+    private long retryAt;
+
+    private static final class Output {
+        final List<Endpoint> items;
+        final List<Address> fluids;
+        final String id;
+        final List<String> identities;
+        int cursor;
+        long remaining;
+        Output(List<Endpoint> items,List<Address> fluids,String id,long amount){
+            this(items,fluids,Collections.singletonList(id),amount);
+        }
+        Output(List<Endpoint> items,List<Address> fluids,List<String> identities,long amount){
+            this.items=items;this.fluids=fluids;this.identities=identities;this.id=identities.get(0);remaining=amount;
+            if(items.isEmpty()&&fluids.isEmpty()){throw new IllegalStateException("共用收货没有可用端口");}
+        }
+        RemoteOp next(){
+            int endpoints=items.size()+fluids.size();
+            int index=cursor%endpoints;
+            String identity=identities.get(cursor/endpoints);
+            if(!items.isEmpty()){return new RemoteOp(Kind.COLLECT,items.get(index),null,identity,Math.max(64,remaining),null);}
+            return new RemoteOp(Kind.FLUID_COLLECT,null,fluids.get(index),identity,remaining,null);
+        }
+        boolean advance(){
+            int endpoints=items.size()+fluids.size(),total=endpoints*identities.size();
+            // 候选产物先换身份，再在下一轮换接口。否则第一个槽位的缺料会重复检查同一身份。
+            cursor=(cursor+endpoints)%total;
+            return cursor==0;
+        }
+    }
+
+    RemoteScheduleBatch(Job job,SerialRecipePlan.Batch batch,WorkbenchSelection bench,RemoteScheduleStock stock,
+            SerialRecipePlan.Result actual,Map<String,Long> available){
+        this.stock=stock;
+        recipe=SerialRecipeConfiguration.recipe(job.plan,batch.recipeNodeId);
+        Map<String,ArrayDeque<RemoteOp>> setups=new LinkedHashMap<>();
+        for(Binding binding:job.route.catalystBindings){
+            if(binding.recipeNodeId!=recipe.id){continue;}
+            binding.catalystSlots.forEach((bound,at)->{
+                lock(at);
+                long amount=recipe.catalysts.get(bound);
+                Stack previous=stock.at(at);
+                if(previous==null){throw new IllegalStateException("模具槽尚未核实 "+place(at));}
+                if(previous.count>0){
+                    if(!binding.candidates(recipe,bound).contains(previous.item)||previous.count<amount){
+                        throw new IllegalStateException("模具槽已有不匹配的物品 "+place(at)+" · "+previous.item);
+                    }
+                    return;
+                }
+                String selected=bound;
+                for(String candidate:binding.candidates(recipe,bound)){
+                    if(available.getOrDefault(candidate,0L)>=amount){selected=candidate;break;}
+                }
+                if(available.getOrDefault(selected,0L)<amount){throw stock.shortage(selected,false,amount);}
+                items.merge(selected,amount,Math::addExact);
+                String setup=binding.setup==null?binding.inputs.get(0):binding.setup;
+                setups.computeIfAbsent(setup,key->new ArrayDeque<>()).add(new RemoteOp(Kind.INSTALL,at,null,selected,amount,null));
+                returns.add(new RemoteOp(Kind.RETURN,at,null,selected,amount,null));
+            });
+        }
+        for(Node n:batch.nodes){
+            ArrayDeque<RemoteOp> setup=setups.remove(n.id);
+            if(setup!=null){feed.addAll(setup);}
+            if(n.item!=null){lock(n.item);}
+            if(n.fluid!=null){lock(n.fluid);}
+            if(n.kind.circuit()){
+                feed.add(new RemoteOp(Kind.CIRCUIT,n.item,null,null,n.amount,null));
+            }else if(n.kind.input()){
+                long credit=n.kind.fluid()&&n.identity.equals(actual.inputFluidIdentities.get(n.id))?
+                        Math.min(n.amount,actual.inputFluidCredits.getOrDefault(n.id,0L)):0;
+                long amount=n.amount-credit;
+                if(amount==0){continue;}
+                (n.kind.fluid()?fluids:items).merge(n.identity,amount,Math::addExact);
+                feed.add(new RemoteOp(n.kind.fluid()?Kind.FLUID_FEED:Kind.FEED,n.item,n.fluid,n.identity,amount,null));
+            }else if(n.kind.craft()){
+                if(bench==null||!recipe.recipeKey.equals(bench.recipeKey)){throw new IllegalStateException("工作台配方原生九格未核实");}
+                SerialCraftIngredients.Allocation allocation=SerialCraftIngredients.allocate(bench,1,available,stock.carried());
+                for(int cell=0;cell<bench.grid.size();cell++){
+                    if(bench.grid.get(cell)==null){continue;}
+                    String id=allocation.firstItem(cell);
+                    if(id==null){ready=false;}else{items.merge(id,1L,Math::addExact);}
+                }
+                feed.add(new RemoteOp(Kind.CRAFT,n.item,null,recipe.output,1,bench));
+            }else if(n.kind.collection()){
+                n.collection.itemSlots.forEach(this::lock);n.collection.fluidPorts.forEach(this::lock);
+                Set<String> pool=new LinkedHashSet<>();
+                if(recipe.outputKind==ExecutionPlan.OutputKind.ITEM_COUNT&&recipe.verifiedOutputAlternatives.size()>1
+                        &&n.collection.fluidPorts.isEmpty()){
+                    for(SerialRoute.Resource resource:n.collection.resources){
+                        if(!resource.fluid){pool.add(resource.identity);}
+                    }
+                    // NEI 可选产物由同一收货槽承载。配置中的一个已选身份不能丢掉其它合法候选。
+                    if(!pool.isEmpty()&&new HashSet<>(recipe.verifiedOutputAlternatives).containsAll(pool)){
+                        pool.clear();pool.addAll(recipe.verifiedOutputAlternatives);
+                    }else{pool.clear();}
+                }
+                if(!pool.isEmpty()){
+                    long amount=n.collection.resources.get(0).amount;
+                    List<String> ordered=new ArrayList<>();
+                    for(String identity:recipe.verifiedOutputAlternatives){if(pool.contains(identity)){ordered.add(identity);}}
+                    outputs.add(new Output(n.collection.itemSlots,Collections.emptyList(),
+                            ordered,required(batch,n,recipe.output,amount)));
+                }else{
+                    for(SerialRoute.Resource resource:n.collection.resources){
+                        outputs.add(new Output(resource.fluid?Collections.emptyList():n.collection.itemSlots,
+                                resource.fluid?n.collection.fluidPorts:Collections.emptyList(),resource.identity,
+                                required(batch,n,resource.identity,resource.amount)));
+                    }
+                }
+            }else if(!n.kind.catalyst()){
+                outputs.add(new Output(n.item==null?Collections.emptyList():Collections.singletonList(n.item),
+                        n.fluid==null?Collections.emptyList():Collections.singletonList(n.fluid),n.identity,
+                        required(batch,n,n.identity,n.pickupThreshold())));
+            }
+        }
+        if(!setups.isEmpty()){throw new IllegalStateException("模具安装步骤不在本次投料范围");}
+    }
+
+    private long required(SerialRecipePlan.Batch batch,Node n,String identity,long count){
+        return n.id.equals(batch.chanceCollectionId)&&recipe.output.equals(identity)?batch.guaranteedPrimaryItems:count;
+    }
+    private static String place(Endpoint at){return "("+at.x+","+at.y+","+at.z+") 槽 "+at.slot;}
+    private void lock(Endpoint at){locks.add(at.x+","+at.y+","+at.z);}
+    private void lock(Address at){locks.add(at.x+","+at.y+","+at.z);}
+    boolean conflicts(RemoteScheduleBatch other){return !Collections.disjoint(locks,other.locks);}
+    boolean available(Map<String,Long> physicalItems,Map<String,Long> physicalFluids){
+        return ready&&enough(physicalItems,items)&&enough(physicalFluids,fluids);
+    }
+    private static boolean enough(Map<String,Long> actual,Map<String,Long> need){
+        for(Map.Entry<String,Long> entry:need.entrySet()){
+            if(actual.getOrDefault(entry.getKey(),0L)<entry.getValue()){return false;}
+        }
+        return true;
+    }
+    boolean collecting(){return collecting;}
+    boolean done(){return collecting&&outputs.isEmpty()&&returns.isEmpty();}
+    String label(){return recipe.output;}
+    RemoteOp next(long tick){
+        if(!collecting){
+            if(!feed.isEmpty()){
+                RemoteOp op=feed.peek();
+                if(op.kind==Kind.CRAFT){
+                    Map<String,Long> bag=stock.carried();
+                    for(Map.Entry<String,Long> entry:items.entrySet()){
+                        long left=entry.getValue()-bag.getOrDefault(entry.getKey(),0L);
+                        if(left>0){return stock.take(entry.getKey(),false,left);}
+                    }
+                }else if(op.kind!=Kind.CIRCUIT){
+                    boolean fluid=op.kind==Kind.FLUID_FEED;
+                    Map<String,Long> bag=stock.carried();
+                    long left=op.amount-(fluid?stock.fluids(bag,true):bag).getOrDefault(op.identity,0L);
+                    if(left>0){return stock.take(op.identity,fluid,left);}
+                }
+                return op;
+            }
+            collecting=true;
+        }
+        if(outputs.isEmpty()){return returns.peek();}
+        if(tick<retryAt){return null;}
+        return outputs.peek().next();
+    }
+    void accept(RemoteOp op,RemoteOp.Result result,long tick){
+        if(result.unavailable!=null){throw new IllegalStateException(RemoteScheduleStock.where(op)+" "+result.unavailable);}
+        if(op.kind==Kind.COLLECT||op.kind==Kind.FLUID_COLLECT){
+            Output output=outputs.removeFirst();
+            output.remaining-=Math.min(output.remaining,result.moved);
+            if(output.remaining>0){
+                if(result.moved==0){
+                    boolean wrapped=output.advance();
+                    if(wrapped){outputs.addLast(output);}else{outputs.addFirst(output);}
+                    if(wrapped&&++polls>=outputs.size()){polls=0;retryAt=tick+20;}
+                }else{outputs.addFirst(output);polls=0;}
+            }
+            return;
+        }
+        if(result.moved==0){throw new IllegalStateException(RemoteScheduleStock.where(op)+" 未取到预期材料 "+op.identity);}
+        if(op.kind==Kind.TAKE||op.kind==Kind.FLUID_TAKE){return;}
+        ArrayDeque<RemoteOp> queue=op.kind==Kind.RETURN?returns:feed;
+        if(queue.removeFirst()!=op){throw new IllegalStateException("回执与当前批次动作不符");}
+        if(op.kind!=Kind.CIRCUIT&&op.kind!=Kind.CRAFT&&result.moved<op.amount){
+            queue.addFirst(new RemoteOp(op.kind,op.item,op.fluid,op.identity,op.amount-result.moved,op.recipe));
+        }
+        if(feed.isEmpty()){collecting=true;}
+    }
+}

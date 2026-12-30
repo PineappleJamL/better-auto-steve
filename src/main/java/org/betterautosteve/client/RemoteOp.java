@@ -1,0 +1,58 @@
+package org.betterautosteve.client;
+
+import org.betterautosteve.inventory.GenericFluidPort;
+import org.betterautosteve.inventory.GenericFluidTransfer;
+import org.betterautosteve.task.TaskConfiguration.Endpoint;
+import org.betterautosteve.task.WorkbenchTransaction.Stack;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/** 调度只交给窗口一条操作。未确认的点击不能形成可重试结果。 */
+final class RemoteOp {
+    enum Kind { BAG, READ, TAKE, FEED, COLLECT, FLUID_TAKE, FLUID_FEED, FLUID_COLLECT, CIRCUIT, CRAFT, INSTALL, RETURN }
+    final Kind kind;
+    final Endpoint item;
+    final GenericFluidPort.Address fluid;
+    final String identity;
+    final long amount;
+    final WorkbenchSelection recipe;
+
+    RemoteOp(Kind kind,Endpoint item,GenericFluidPort.Address fluid,String identity,long amount,WorkbenchSelection recipe){
+        if(kind==null||((item==null?0:1)+(fluid==null?0:1)!=(kind==Kind.BAG?0:1))){
+            throw new IllegalArgumentException("联机操作缺少唯一目标");
+        }
+        this.kind=kind;this.item=item;this.fluid=fluid;this.identity=identity;this.amount=amount;this.recipe=recipe;
+    }
+    boolean write(){return kind!=Kind.BAG&&kind!=Kind.READ;}
+    int x(){return item!=null?item.x:fluid.x;}
+    int y(){return item!=null?item.y:fluid.y;}
+    int z(){return item!=null?item.z:fluid.z;}
+    int dimension(){return item!=null?item.dimension:fluid.dimension;}
+
+    static final class Result {
+        final List<Stack> bag;
+        final Map<Integer,Stack> slots;
+        final Map<String,Long> fluids;
+        final Map<String,GenericFluidTransfer.Contents> contents;
+        final GenericFluidPort.Tank tank;
+        final long moved;
+        final String unavailable;
+        Result(List<Stack> bag,Map<Integer,Stack> slots,Map<String,Long> fluids,
+                Map<String,GenericFluidTransfer.Contents> contents,long moved,String unavailable){
+            this(bag,slots,fluids,contents,moved,unavailable,null);
+        }
+        Result(List<Stack> bag,Map<Integer,Stack> slots,Map<String,Long> fluids,
+                Map<String,GenericFluidTransfer.Contents> contents,long moved,String unavailable,GenericFluidPort.Tank tank){
+            this.tank=tank;
+            this.bag=Collections.unmodifiableList(new ArrayList<>(bag));
+            this.slots=Collections.unmodifiableMap(new LinkedHashMap<>(slots));
+            this.fluids=Collections.unmodifiableMap(new LinkedHashMap<>(fluids));
+            this.contents=Collections.unmodifiableMap(new LinkedHashMap<>(contents));
+            if(moved<0||unavailable!=null&&moved!=0){throw new IllegalArgumentException("联机回执数量不符");}
+            this.moved=moved;this.unavailable=unavailable;
+        }
+    }
+}

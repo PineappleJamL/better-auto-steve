@@ -60,7 +60,7 @@ final class TaskMonitorView {
     private TaskMonitor.Snapshot data;
     private Layout frame;
     private int scroll;
-    private boolean ended,shortage;
+    private boolean ended,shortage,remote;
     private String machine="";
     private String bookmarkError;
     private final Map<Integer,Cell> visible=new HashMap<>();
@@ -85,8 +85,9 @@ final class TaskMonitorView {
             displays.clear();labels.clear();visible.clear();scroll=0;bookmarkError=null;
         }
         runId=id;episode=world;
+        remote=Boolean.TRUE.equals(state.get("remote"));
         TaskMonitor.Snapshot next=(TaskMonitor.Snapshot)state.get("taskMonitor");
-        if(next==null&&closing){next=data;}
+        if(next==null&&closing&&!remote){next=data;}
         if(data!=next){
             if(data==null||next==null||data.rows!=next.rows){
                 visible.clear();shortage=false;
@@ -155,6 +156,12 @@ final class TaskMonitorView {
         }
     }
 
+    static String remoteProgress(Map<?,?> route){
+        if(!(route.get("index") instanceof Number)||!(route.get("nodeCount") instanceof Number)){return "";}
+        int index=((Number)route.get("index")).intValue(),total=((Number)route.get("nodeCount")).intValue();
+        return index>=0&&index<total?"第 "+(index+1)+" / "+total+" 步":"";
+    }
+
     static String status(Map<?,?> route,boolean ended,boolean stopping,boolean shortage){
         if(!ended){return stopping?"正在停止…":"执行中";}
         Object phase=route.get("phase");
@@ -182,7 +189,7 @@ final class TaskMonitorView {
         fill(x+2,y+3,w,f.height,0x70000000);
         bevel(x,y,w,f.height,MonitorStyle.PANEL,false);
         fill(x+7,y+7,3,10,0xFF000000|color);
-        String progress=data!=null&&data.total>0?"合成 "+data.completed+" / "+data.total:"";
+        String progress=remote?remoteProgress(route):data!=null&&data.total>0?"合成 "+data.completed+" / "+data.total:"";
         int labelWidth=Math.min(w/2-6,ui.textWidth(progress));
         label("合成监控 · "+status,x+14,y+8,w-labelWidth-25,color);
         label(progress,x+w-labelWidth-8,y+8,labelWidth,INK);
@@ -190,7 +197,7 @@ final class TaskMonitorView {
         int filled=data==null?0:progress(data.completed,data.total,w-16);
         if(filled>0){fill(x+8,y+21,filled,4,0xFF000000|color);}
         String target=ended||data==null||data.target.isEmpty()?"":data.target+machine+"  ·  ";
-        label(target+"库存为上次盘点",x+8,y+30,w-16,INK);
+        label(remote?"联机 · 以服务器同步结果为准":target+"库存为上次盘点",x+8,y+30,w-16,INK);
         int hovered=f.index(mx,my,scroll);
         for(int i=0;i<f.rows*f.columns;i++){
             int index=i+scroll*f.columns;
@@ -224,7 +231,10 @@ final class TaskMonitorView {
             bevel(x+w-13,rail,6,h,MonitorStyle.SLOT,true);
             int knob=Math.max(8,h*f.rows/(f.rows+f.maxScroll));
             bevel(x+w-13,rail+(h-knob)*scroll/Math.max(1,f.maxScroll),6,knob,MonitorStyle.BUTTON,false);
-            if(f.count==0){label(ended?"无材料记录":"等待物资核对结果…",x+14,rail+12,w-28,INK);}
+            if(f.count==0){
+                String hint=remote?(ended?status:"助手操作原生窗口时，按 Esc 暂停并接管"):ended?"无材料记录":"等待物资核对结果…";
+                label(hint,x+14,rail+12,w-28,INK);
+            }
         }
         if(f.details>0){
             bevel(x+6,f.detailY-4,w-12,f.details*(f.failure?20:14)+4,MonitorStyle.DARK,true);

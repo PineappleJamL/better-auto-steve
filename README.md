@@ -1,6 +1,6 @@
 # Better Auto Steve
 
-Better Auto Steve 是面向 GT New Horizons 2.9.1 单人世界的 Minecraft 1.7.10 Forge 模组。它读取当前 NEI 合成树，按玩家配置的仓储、机器和槽位，让角色步行取料、投料和收货。任务保留原配方路线与目标数量。
+Better Auto Steve 是面向 GT New Horizons 2.9.1 的 Minecraft 1.7.10 Forge 模组。它读取当前 NEI 合成树，按玩家配置的仓储、机器和槽位，让角色步行取料、投料和收货。任务保留原配方路线与目标数量。单人世界沿用内置服务端路径，远程服务器使用客户端原生窗口和服务器同步回执路径。远程路径已完成离线验证，尚未实机验收，不能宣称兼容所有服务器或机器。
 
 ## 遇到问题
 
@@ -10,9 +10,9 @@ Better Auto Steve 是面向 GT New Horizons 2.9.1 单人世界的 Minecraft 1.7.
 
 ## 使用
 
-1. 先备份世界和配置，在测试副本中安装。关闭游戏后将 JAR 放入该实例的 `mods` 目录，只保留一个版本。
+1. 先备份世界和配置，在测试副本中安装。关闭游戏后将 JAR 放入该实例的 `mods` 目录，只保留一个版本。远程服务器只安装客户端 JAR，不要求服主安装。
 2. 打开 NEI 合成树，选择目标和数量，通过“史蒂夫手动合成配置”配置需要执行的步骤。保存不会启动任务。
-3. 核对范围，点击“开始自动任务”。观察状态面板。按 Esc 中止自动操作。重新开始会按当前库存建立新任务，可能再次投料。
+3. 核对范围，点击“开始自动任务”。远程服务器会先走访主树和补料树的已配置仓储，再按服务器同步结果逐个操作原生窗口。观察状态面板。按 Esc 暂停自动操作并交还窗口。结果不明时整轮暂停，不自动重发。断线后不自动续跑。
 
 手动升级时，请移走旧版 `better-auto-steve-*.jar` 和 `gtnh-walking-assistant-*.jar`，只保留新版 JAR。Forge ID 为 `betterautosteve`。为延续已有世界身份、任务记录和快捷键，保留 `config/gtnhwalking`、世界的 `data/gtnhwalking` 和原按键标识。不要手动改名这些目录。新旧 JAR 不可同时加载。
 
@@ -36,3 +36,4 @@ $env:GTNH_PACK_ROOT = 'D:\Games\GTNH'
 默认执行 Java 测试，输出 Java 8 字节码。产物位于 `build/libs/better-auto-steve-0.1.1.jar`。构建不会安装或启动游戏。离线测试不能证明所有机器或实际世界均兼容。
 
 使用 HMCL 3.17.3 或 3.16.3 的独立游戏目录时，可运行 `.\prepare-production-entrypoints.ps1 -PackageDirectory .\build\libs`，生成本机安装和启动入口。生成的清单含本地路径，请勿上传。公开分发时仅使用 JAR。
+

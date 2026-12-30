@@ -1,0 +1,302 @@
+package org.betterautosteve.client;
+
+import org.betterautosteve.client.ChainPreflight.Job;
+import org.betterautosteve.client.RemoteOp.Kind;
+import org.betterautosteve.plan.ExecutionPlan;
+import org.betterautosteve.inventory.GenericFluidPort.Address;
+import org.betterautosteve.inventory.GenericFluidTransfer.Contents;
+import org.betterautosteve.task.CatalystRouteBindings;
+import org.betterautosteve.task.SerialRecipeConfiguration.Capacity;
+import org.betterautosteve.task.SerialRecipeConfiguration;
+import org.betterautosteve.task.SerialRoute;
+import org.betterautosteve.task.SupplyLink;
+import org.betterautosteve.task.TaskConfiguration.Endpoint;
+import org.betterautosteve.task.WorkbenchTransaction.Stack;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/** 由窗口回执逐步驱动，不连接游戏。 */
+public final class RemoteScheduleTest {
+    private static final String PLAYER="00000000-0000-0000-0000-000000000001";
+    private static String scope(int i){return "nei-group:00000000-0000-0000-0000-00000000000"+i;}
+    private static Endpoint at(int x,int slot){return Endpoint.inventory("world",0,x,4,1,2,slot,1);}
+    private static Job job(int group,int[] machines,String[] inputs,String[] outputs,SupplyLink... links){
+        List<ExecutionPlan.Node> recipes=new ArrayList<>();
+        List<SerialRoute.Node> steps=new ArrayList<>();
+        List<SerialRecipeConfiguration.Group> groups=new ArrayList<>();
+        List<Integer> roots=new ArrayList<>();
+        for(int id=0;id<machines.length;id++){
+            String key="recipe"+group+"-"+id;
+            ExecutionPlan.Node recipe=new ExecutionPlan.Node(id,key,outputs[id],1,1,Collections.singletonMap(inputs[id],1L),
+                    Collections.emptyMap(),Collections.emptyList(),true);
+            recipes.add(recipe);roots.add(id);
+            Map<String,SerialRecipeConfiguration.Capacity> capacities=new LinkedHashMap<>();
+            List<String> ids=new ArrayList<>();
+            for(int slot=0;slot<2;slot++){
+                Endpoint endpoint=at(machines[id],slot);
+                String name="n"+id+"-"+slot,identity=slot==0?inputs[id]:outputs[id];
+                ids.add(name);
+                steps.add(new SerialRoute.Node(name,slot==0?SerialRoute.Kind.ITEM_INPUT:SerialRoute.Kind.ITEM_OUTPUT,
+                        identity,1,endpoint,null));
+                capacities.put(SerialRecipeConfiguration.itemKey(endpoint,identity),SerialRecipeConfiguration.Capacity.item(64,64));
+            }
+            groups.add(new SerialRecipeConfiguration.Group(id,key,ids,capacities,Collections.singletonMap(outputs[id],1L),Collections.emptyMap()));
+        }
+        ExecutionPlan plan=ExecutionPlan.compile("plan"+group,recipes,roots);
+        StationBindings stations=StationBindings.empty(plan,"world","episode",PLAYER,0)
+                .putStorageContainer(at(10+group,0),2,Collections.singletonList(0));
+        SerialRoute route=new SerialRoute("world",PLAYER,0,steps).withRecipes(new SerialRecipeConfiguration(groups)).withSupplyLinks(Arrays.asList(links));
+        return new Job(scope(group),plan,route,null,stations,group==0?null:recipes.get(0));
+    }
+    private static RemoteSchedule start(Job job){
+        return new RemoteSchedule(Collections.singletonList(job),Collections.emptyMap(),Collections.emptyMap());
+    }
+    private static void check(boolean test,String reason){if(!test){throw new AssertionError(reason);}}
+    private static Stack stack(String name,int count){return new Stack(name,count,64,64);}
+    private static RemoteOp.Result answer(long moved,Map<Integer,Stack> slots,String reason,Stack... bag){
+        return new RemoteOp.Result(Arrays.asList(bag),slots,Collections.emptyMap(),Collections.emptyMap(),moved,reason);
+    }
+    private static RemoteOp.Result ok(long moved,Stack... bag){return answer(moved,Collections.emptyMap(),null,bag);}
+    private static void unavailable(boolean enough,boolean readable)throws Exception{
+        Job main=job(0,new int[]{2},new String[]{"iron"},new String[]{"plate"});
+        RemoteSchedule schedule=start(main);
+        boolean seen=false;
+        for(int i=0;i<50;i++){
+            RemoteOp op;
+            try{op=schedule.next();}catch(IllegalStateException stopped){
+                check(!enough&&seen&&stopped.getMessage().contains("iron")&&(readable?stopped.getMessage().contains("缺料")
+                        :stopped.getMessage().contains("10,4,1")&&stopped.getMessage().contains("锁定")),stopped.toString());return;
+            }
+            if(op==null){continue;}
+            check(schedule.next()==null,"等待回执不能重发");
+            if(op.write()){check(seen&&enough&&op.kind==Kind.FEED,"仓储走访后只用实物");return;}
+            if(op.item!=null&&op.x()==10){
+                seen=true;
+                Map<Integer,Stack> slots=new LinkedHashMap<>();
+                slots.put(0,stack(enough?"iron":null,enough?64:0));
+                schedule.accept(answer(0,slots,readable?null:"锁定"));
+            }else if(op.kind==Kind.READ){schedule.accept(empty(op));}
+            else{schedule.accept(enough?ok(0,stack("iron",1)):ok(0));}
+        }
+        throw new AssertionError("预检未结束");
+    }
+    private static RemoteOp.Result empty(RemoteOp op,Stack... bag){
+        return answer(0,Collections.singletonMap(op.item.slot,stack(null,0)),null,bag);
+    }
+    private static RemoteOp next(RemoteSchedule schedule){
+        for(int i=0;i<50;i++){
+            RemoteOp op=schedule.next();
+            if(op!=null){check(schedule.next()==null,"未确认动作必须阻塞整轮");return op;}
+            if(schedule.done()){break;}
+        }
+        throw new AssertionError("没有下一条动作 · "+schedule.status());
+    }
+    private static void inspect(RemoteSchedule schedule,Stack... bag){
+        for(;;){
+            RemoteOp op=next(schedule);
+            if(op.kind==Kind.BAG){schedule.accept(ok(0,bag));return;}
+            check(op.kind==Kind.READ,"全仓核实前不得写入");schedule.accept(empty(op,bag));
+        }
+    }
+    private static void parallel(boolean shared){
+        Job main=job(0,new int[]{2,shared?2:3},new String[]{"iron","iron"},new String[]{"plate","rod"});
+        RemoteSchedule schedule=start(main);
+        inspect(schedule,stack("iron",2));
+        RemoteOp first=next(schedule);
+        check(first.kind==Kind.FEED,"应先投料");
+        schedule.accept(ok(1,stack("iron",1)));
+        RemoteOp second=next(schedule);
+        if(!shared){
+            check(second.kind==Kind.FEED&&second.x()!=first.x(),"独立分支须能并行投料");
+            schedule.accept(ok(1));
+            second=next(schedule);
+        }
+        check(second.kind==Kind.COLLECT&&second.x()==first.x(),"共用机器必须先收货");
+        schedule.accept(shared?ok(0,stack("iron",1)):ok(0));
+        RemoteOp third=next(schedule);
+        check(third.kind==Kind.COLLECT&&(third.x()==first.x())==shared,"不能因首台没加工完而重复投料或阻塞其他机器");
+        Stack got=stack(third.identity,1);
+        schedule.accept(shared?ok(1,got,stack("iron",1)):ok(1,got));
+        if(shared){
+            check(next(schedule).kind==Kind.FEED,"释放共用机器后才可再次投料");
+            schedule.accept(ok(1,got));
+        }
+        RemoteOp fourth=next(schedule);
+        check(fourth.kind==Kind.COLLECT&&!third.identity.equals(fourth.identity),"收齐剩余分支");
+        schedule.accept(ok(1,got,stack(fourth.identity,1)));
+        check(schedule.next()==null&&schedule.done(),"收齐后不能重投");
+    }
+    private static void supply(){
+        Job child=job(1,new int[]{3},new String[]{"ore"},new String[]{"iron"});
+        SupplyLink link=new SupplyLink(false,"iron","iron",child.scope,child.target.recipeKey);
+        Job main=job(0,new int[]{2},new String[]{"iron"},new String[]{"plate"},link);
+        RemoteSchedule schedule=new RemoteSchedule(Arrays.asList(main,child),
+                Collections.singletonMap(main.scope,Collections.singletonMap(link,child)),Collections.emptyMap());
+        List<Integer> visits=new ArrayList<>();
+        for(;;){
+            RemoteOp op=next(schedule);
+            if(op.kind==Kind.BAG){schedule.accept(ok(0));break;}
+            check(op.kind==Kind.READ,"全树盘点期间不得投料");visits.add(op.x());
+            schedule.accept(op.x()==11?answer(0,Collections.singletonMap(0,stack("ore",1)),null):empty(op));
+        }
+        check(visits.containsAll(Arrays.asList(10,11,2,3)),"主树和补料仓均须先核实");
+        RemoteOp take=next(schedule);
+        check(take.kind==Kind.TAKE&&take.x()==11&&"ore".equals(take.identity),"从补料仓取矿");
+        schedule.accept(answer(1,Collections.singletonMap(0,stack(null,0)),null,stack("ore",1)));
+        check(next(schedule).x()==3,"先启动补料树");
+        schedule.accept(ok(1));
+        check(next(schedule).kind==Kind.COLLECT,"收齐补料再投主树");schedule.accept(ok(1,stack("iron",1)));
+        RemoteOp feed=next(schedule);
+        check(feed.kind==Kind.FEED&&feed.x()==2,"主树按回执使用补料结果");
+        try{schedule.accept(answer(0,Collections.emptyMap(),"服务器拒绝"));throw new AssertionError("失败不能放行");}
+        catch(IllegalStateException expected){check(expected.getMessage().contains("服务器拒绝"),expected.toString());}
+        check(schedule.next()==null&&!schedule.done(),"失败后不能派发后续动作");
+    }
+    private static void workbench()throws Exception{
+        Job main=job(0,new int[]{2},new String[]{"iron"},new String[]{"plate"});
+        ExecutionPlan.Node recipe=SerialRecipeConfiguration.recipe(main.plan,0);
+        List<String> grid=new ArrayList<>(Collections.nCopies(9,null));grid.set(0,"iron");
+        List<java.util.Set<String>> candidates=new ArrayList<>(Collections.nCopies(9,null));
+        candidates.set(0,new java.util.LinkedHashSet<>(Arrays.asList("iron","wrought")));
+        WorkbenchSelection selection=WorkbenchSelection.select(recipe,grid,Collections.singletonList(
+                new WorkbenchSelection.Material("iron",Collections.singletonList("iron"),"iron",candidates.get(0),false)),candidates);
+        Endpoint at=Endpoint.block("world",0,5,4,0,"minecraft-workbench",1,0,-1);
+        SerialRoute route=main.route.withNodes(Collections.singletonList(SerialRoute.Node.craft("craft",0,1,at)))
+                .withRecipes(new SerialRecipeConfiguration(Collections.singletonList(new SerialRecipeConfiguration.Group(
+                        0,recipe.recipeKey,Collections.singletonList("craft"),Collections.emptyMap()))));
+        RemoteSchedule schedule=new RemoteSchedule(Collections.singletonList(new Job(main.scope,main.plan,route,null,main.stations,null)),
+                Collections.emptyMap(),Collections.singletonMap(main.scope,Collections.singletonList(selection)));
+        inspect(schedule,stack("wrought",1));
+        RemoteOp craft=next(schedule);
+        check(craft.kind==Kind.CRAFT&&craft.recipe==selection,"工作台按原生九格候选派发");
+        schedule.accept(ok(1,stack("plate",1)));
+        check(schedule.next()==null&&schedule.done(),"工作台已收齐");
+    }
+    private static Job machine(ExecutionPlan.Node recipe,List<SerialRoute.Node> nodes,Map<String,Capacity> limits){
+        ExecutionPlan plan=ExecutionPlan.compile("machine",Collections.singletonList(recipe),Collections.singletonList(0));
+        List<String> ids=new ArrayList<>();
+        for(SerialRoute.Node node:nodes){ids.add(node.id);}
+        SerialRecipeConfiguration.Group group=new SerialRecipeConfiguration.Group(0,recipe.recipeKey,ids,limits);
+        SerialRoute route=new SerialRoute("world",PLAYER,0,nodes)
+                .withRecipes(new SerialRecipeConfiguration(Collections.singletonList(group)));
+        return new Job(scope(0),plan,route,null,StationBindings.empty(plan,"world","episode",PLAYER,0),null);
+    }
+    private static void fluid(boolean legacy){
+        String water="5:water:null",distilled="9:distilled:null";
+        Address tank=new Address("world",0,4,4,1,1);
+        Endpoint output=at(4,1);
+        ExecutionPlan.Node recipe=new ExecutionPlan.Node(0,"wet","plate",1,1,Collections.emptyMap(),Collections.emptyMap(),
+                Collections.singletonMap(water,1000L),Collections.emptyList(),true,ExecutionPlan.OutputKind.ITEM_COUNT,
+                false,Collections.emptyMap(),1,false,Collections.emptyMap(),Collections.emptyMap(),Collections.singletonList("plate"),
+                Collections.emptyMap(),Collections.singletonMap(water,Arrays.asList(water,distilled)),
+                Collections.singletonMap(water,Collections.singletonMap(distilled,500L)));
+        Map<String,Capacity> limits=new LinkedHashMap<>();
+        limits.put(SerialRecipeConfiguration.fluidKey(tank,water),Capacity.fluid(4000));
+        limits.put(SerialRecipeConfiguration.alternativeFluidKey(tank,water,distilled),Capacity.fluid(4000));
+        limits.put(SerialRecipeConfiguration.itemKey(output,"plate"),Capacity.item(64,64));
+        Job job=machine(recipe,Arrays.asList(
+                new SerialRoute.Node("in",SerialRoute.Kind.FLUID_INPUT,water,1000,null,tank),
+                new SerialRoute.Node("out",SerialRoute.Kind.ITEM_OUTPUT,"plate",1,output,null)),limits);
+        if(legacy){
+            SerialRecipeConfiguration.SlotCandidates slot=new SerialRecipeConfiguration.SlotCandidates(0,"in",true,true,null,tank,
+                    Arrays.asList(new SerialRecipeConfiguration.Candidate(true,water,1000,"NEI",true),
+                            new SerialRecipeConfiguration.Candidate(true,distilled,500,"NEI",true)));
+            SerialRoute route=job.route.withRecipes(job.route.recipes.withSlotCandidates(Collections.singletonList(slot)));
+            job=new Job(job.scope,job.plan,route,null,job.stations,null);
+        }
+        RemoteSchedule schedule=start(job);
+        for(;;){
+            RemoteOp op=next(schedule);
+            check(!op.write(),"核对输入罐和背包前禁止注液");
+            schedule.accept(new RemoteOp.Result(Collections.singletonList(stack("filled",1)),
+                    Collections.singletonMap(1,stack(null,0)),Collections.emptyMap(),
+                    Collections.singletonMap("filled",new Contents(distilled,500,true)),0,null));
+            if(op.kind==Kind.BAG){break;}
+        }
+        if(legacy){
+            try{next(schedule);throw new AssertionError("旧逐槽流体记录不能放宽权限");}
+            catch(IllegalStateException expected){check(expected.getMessage().contains("逐槽"),expected.toString());}
+            return;
+        }
+        RemoteOp op=next(schedule);
+        check(op.kind==Kind.FLUID_FEED&&op.amount==500&&distilled.equals(op.identity),"使用同槽候选真实流体用量");
+        schedule.accept(ok(500,stack("empty",1)));
+        check(next(schedule).kind==Kind.COLLECT,"注液后等待收货");
+        schedule.accept(ok(1,stack("empty",1),stack("plate",1)));
+        check(schedule.next()==null&&schedule.done(),"流体配方已收齐");
+    }
+    private static void catalyst(){
+        Endpoint slot=Endpoint.inventory("world",0,8,4,0,3,0,1),input=slot.inventorySlot(3,1,1),out=slot.inventorySlot(3,2,1);
+        Endpoint circuit=Endpoint.block("world",0,8,4,0,"gt-virtual-circuit",1,0,-1);
+        ExecutionPlan.Node recipe=new ExecutionPlan.Node(0,"solidifier","made",1,1,Collections.singletonMap("raw",1L),
+                Collections.emptyMap(),Collections.emptyMap(),Collections.emptyList(),true,ExecutionPlan.OutputKind.ITEM_COUNT,
+                false,Collections.singletonMap("mold",1L),1,false,Collections.emptyMap(),Collections.emptyMap(),
+                Collections.singletonList("made"),Collections.singletonMap("mold",Arrays.asList("mold","alternate")));
+        Map<String,Capacity> limits=new LinkedHashMap<>();
+        limits.put(SerialRecipeConfiguration.itemKey(input,"raw"),Capacity.item(64,64));
+        limits.put(SerialRecipeConfiguration.itemKey(out,"made"),Capacity.item(64,64));
+        Job base=machine(recipe,Arrays.asList(
+                new SerialRoute.Node("circuit",SerialRoute.Kind.SET_CIRCUIT,null,5,circuit,null),
+                new SerialRoute.Node("setup",SerialRoute.Kind.BIND_CATALYST,null,0,null,null),
+                new SerialRoute.Node("in",SerialRoute.Kind.ITEM_INPUT,"raw",1,input,null),
+                new SerialRoute.Node("out",SerialRoute.Kind.ITEM_OUTPUT,"made",1,out,null)),limits);
+        SerialRoute route=base.route.withCatalystBindings(Collections.singletonList(CatalystRouteBindings.Binding.forSlots(
+                0,"solidifier",Collections.singletonMap("mold",slot),"setup")));
+        RemoteSchedule schedule=start(new Job(base.scope,base.plan,route,null,base.stations,null));
+        Map<Integer,Stack> empty=new LinkedHashMap<>();empty.put(0,stack(null,0));empty.put(2,stack(null,0));
+        check(next(schedule).kind==Kind.READ,"模具槽与输出合并核实");schedule.accept(answer(0,empty,null));
+        check(next(schedule).kind==Kind.BAG,"核实模具来源");schedule.accept(ok(0,stack("alternate",1),stack("raw",1)));
+        RemoteOp setting=next(schedule);
+        check(setting.kind==Kind.CIRCUIT&&setting.amount==5,"按配置顺序先设置电路");
+        schedule.accept(ok(1,stack("alternate",1),stack("raw",1)));
+        RemoteOp install=next(schedule);
+        check(install.kind==Kind.INSTALL&&"alternate".equals(install.identity),"使用已核实的模具候选");
+        schedule.accept(ok(1,stack("raw",1)));
+        check(next(schedule).kind==Kind.FEED,"安装后再投料");schedule.accept(ok(1));
+        check(next(schedule).kind==Kind.COLLECT,"完成前不归还模具");schedule.accept(ok(1,stack("made",1)));
+        RemoteOp returned=next(schedule);
+        check(returned.kind==Kind.RETURN&&returned.item.slot==0&&"alternate".equals(returned.identity),"原槽取回借用模具");
+        schedule.accept(ok(1,stack("made",1),stack("alternate",1)));
+        check(schedule.next()==null&&schedule.done(),"本轮只归还一次");
+    }
+    private static void candidatePool(){
+        Endpoint first=at(2,0),second=at(2,1);
+        ExecutionPlan.Node recipe=new ExecutionPlan.Node(0,"pool","dust",1,1,Collections.emptyMap(),Collections.emptyMap(),
+                Collections.emptyMap(),Collections.emptyList(),true,ExecutionPlan.OutputKind.ITEM_COUNT,false,
+                Collections.emptyMap(),1,false,Collections.emptyMap(),Collections.emptyMap(),Arrays.asList("dust","other"));
+        ExecutionPlan plan=ExecutionPlan.compile("pool",Collections.singletonList(recipe),Collections.singletonList(0));
+        SerialRoute.Node out=SerialRoute.Node.collection("out",new SerialRoute.CollectionOutput(
+                Collections.singletonList(new SerialRoute.Resource(false,"dust",1)),Arrays.asList(first,second),Collections.emptyList()));
+        Map<String,SerialRecipeConfiguration.Capacity> caps=new LinkedHashMap<>();
+        Map<String,Long> vector=new LinkedHashMap<>();vector.put("dust",1L);vector.put("other",1L);
+        for(Endpoint e:Arrays.asList(first,second)){
+            caps.put(SerialRecipeConfiguration.itemKey(e,"dust"),SerialRecipeConfiguration.Capacity.item(64,64));
+            caps.put(SerialRecipeConfiguration.itemKey(e,"other"),SerialRecipeConfiguration.Capacity.item(64,64));
+        }
+        SerialRoute route=new SerialRoute("world",PLAYER,0,Collections.singletonList(out)).withRecipes(
+                new SerialRecipeConfiguration(Collections.singletonList(new SerialRecipeConfiguration.Group(0,"pool",
+                        Collections.singletonList("out"),caps,vector,Collections.emptyMap()))));
+        Job job=new Job(scope(0),plan,route,null,StationBindings.empty(plan,"world","episode",PLAYER,0),null);
+        RemoteSchedule schedule=start(job);
+        inspect(schedule);
+        RemoteOp firstCollect=next(schedule);check(firstCollect.kind==Kind.COLLECT,"候选池收货");
+        String firstId=firstCollect.identity;schedule.accept(empty(firstCollect));
+        RemoteOp candidate=next(schedule);
+        for(int i=0;i<3&&firstId.equals(candidate.identity);i++){
+            check(candidate.kind==Kind.COLLECT,"候选池继续检查输出");
+            schedule.accept(empty(candidate));candidate=next(schedule);
+        }
+        check(candidate.kind==Kind.COLLECT&&!firstId.equals(candidate.identity),"候选池缺第一身份后检查其它身份");
+        schedule.accept(ok(1,stack(candidate.identity,1)));
+        check(schedule.next()==null&&schedule.done(),"候选产物合计满足后停止");
+    }
+    public static void main(String[] args)throws Exception{
+        unavailable(true,false);unavailable(false,false);unavailable(false,true);
+        parallel(false);parallel(true);supply();workbench();fluid(false);fluid(true);catalyst();candidatePool();
+        System.out.println("RemoteScheduleTest passed");
+    }
+}

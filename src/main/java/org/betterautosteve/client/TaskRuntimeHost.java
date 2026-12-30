@@ -75,6 +75,10 @@ public final class TaskRuntimeHost implements AutoCloseable {
     private final Object supplyUiLock=new Object();
     private volatile SupplyUiView publishedSupplyUi;
     private volatile String publishedEpisode;
+    /** 远程服务器只在客户端线程拥有。单人服务端路径不复用此对象。 */
+    private RemoteConfiguration remoteConfiguration;
+    private RemoteRun remoteRun;
+    private String remoteServerKey;
     private Thread owner;
     private Object server;
     private Object player;
@@ -218,6 +222,12 @@ public final class TaskRuntimeHost implements AutoCloseable {
         if (!Files.isDirectory(instance)) { throw new IOException("游戏实例路径不是目录"); }
         runtime = createRuntime();
     }
+
+    /** 当前是否为已识别的远程客户端会话。 */
+    public boolean remoteSession(){
+        return remoteServerKey!=null&&player!=null&&world!=null&&server==null&&"READY".equals(hostState);
+    }
+    boolean remoteWindowActive(){return remoteRun!=null&&remoteRun.windowActive();}
     /** 每个真实服务端生命周期在其owner线程建立独立运行器；不继承旧对象的自动许可。 */
     private TaskRuntime createRuntime(){
         return new TaskRuntime(new TaskRuntime.Ports() {
@@ -534,7 +544,9 @@ public final class TaskRuntimeHost implements AutoCloseable {
                         if(!identity.equals(actual.get("identity"))||!Integer.valueOf(1).equals(actual.get("count"))){
                             throw new IllegalStateException("绑定物品样本与当前 NEI 完整身份不符");
                         }
-                        int slotLimit=confirmedLimit>0?confirmedLimit:GenericInventoryPort.forSerialLayoutConfiguration(player,request.route.worldKey).bindingSlotLimit(endpoint);
+                        int slotLimit=confirmedLimit>0?confirmedLimit:remoteConfiguration!=null?remoteConfiguration.slotLimit(endpoint)
+                                :GenericInventoryPort.forSerialLayoutConfiguration(player,request.route.worldKey).bindingSlotLimit(endpoint);
+                        if(slotLimit<=0){throw new IllegalStateException("请重新选择并核实联机物品槽容量");}
                         return SerialRecipeConfiguration.Capacity.item(((Number)actual.get("stackLimit")).intValue(),slotLimit);
                     }
                     @Override public boolean hasItemSample(String identity)throws Exception {
@@ -556,6 +568,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
                         return fluidCapacity(endpoint,identity,true,true);
                     }
                     private SerialRecipeConfiguration.Capacity fluidCapacity(GenericFluidPort.Address endpoint,String identity,boolean input,boolean optional)throws Exception {
+                        if(remoteConfiguration!=null){return remoteConfiguration.fluidCapacity(endpoint,identity,input,optional);}
                         GenericFluidPort.Observation observed=new GenericFluidPort(player,request.route.worldKey).captureBindingCapacity(endpoint,identity,input);
                         if(!Boolean.TRUE.equals(observed.directionAllowed)){
                             if(optional&&Boolean.FALSE.equals(observed.directionAllowed)){return null;}
@@ -667,14 +680,36 @@ public final class TaskRuntimeHost implements AutoCloseable {
             treeClose=null;treeCloseStatus=Collections.emptyMap();
             return enqueue(new Command(runningEpisode){@Override void execute(){
                 try{
-                    startSerialRoute(plan,route,saved,runningEpisode,recipes);
-                    catalystScopes=scopes;
-                    startChain(scope,saved);
+                    if(remoteSession()){
+                        startRemoteRoute(plan,route,saved,runningEpisode,recipes,scope);
+                    }else{
+                        startSerialRoute(plan,route,saved,runningEpisode,recipes);
+                        catalystScopes=scopes;
+                        startChain(scope,saved);
+                    }
                 }
                 catch(RuntimeException error){throw error;}
                 catch(Exception error){throw new IllegalStateException(error.getMessage(),error);}
             }},false,true);
         }finally{walkLock.unlock();}
+    }
+
+    private void startRemoteRoute(ExecutionPlan plan,SerialRoute route,StationBindings saved,String runningEpisode,
+            List<WorkbenchSelection> recipes,String scope)throws Exception {
+        plan.requireDispatchable();
+        if(remoteRun!=null&&remoteRun.running()){throw new IllegalStateException("已有联机任务正在运行");}
+        if(ready==null||!ready.worldKey.equals(route.worldKey)||!episode.equals(runningEpisode)
+                ||player==null||world==null||((Number)field(player,"dimension","field_71093_bK")).intValue()!=route.dimension){
+            throw new IllegalStateException("远程服务器、玩家、维度或任务代次已变化");
+        }
+        String problem=route.configurationProblem(plan);if(!problem.isEmpty()){throw new IllegalStateException(problem);}
+        requireSerialCraftRecipes(route,plan,recipes);
+        ChainPreflight.Job root=new ChainPreflight.Job(scope==null?"remote-main":scope,plan,route,null,saved,null);
+        remoteRun=new RemoteRun(Class.forName("net.minecraft.client.Minecraft").getMethod("getMinecraft").invoke(null),
+                player,world,ready.taskPath.getParent(),files,runningEpisode,root,recipes);
+        remoteRun.tick();
+        serialMode=true;serialMainPlan=plan;serialMainRoute=route;serialMainScope=scope;serialStations=saved;
+        setSerialRunId(UUID.randomUUID().toString());
     }
 
     static void requireSerialCraftRecipes(SerialRoute route, ExecutionPlan plan, List<WorkbenchSelection> recipes) {
@@ -1295,6 +1330,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
         }
     }
     private void pauseSerialRoute(){
+        if(remoteRun!=null&&remoteRun.running()){remoteRun.stop("用户已暂停联机任务",false);}
         if(serialRun!=null){serialRun.pause();}
         if(serialPort!=null){serialPort.discard();serialPort=null;}
         if(Thread.currentThread()==owner){stopCatalystWindow();}
@@ -1521,7 +1557,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
         }
     }
     private boolean serialOwnsTask(){
-        return serialRun!=null&&serialRun.running();
+        return serialRun!=null&&serialRun.running()||remoteRun!=null&&remoteRun.running();
     }
     private void clearSettledSerialStatus(){
         if(!serialOwnsTask()){serialRun=null;serialPort=null;serialFailure="";clearSupplyState();clearBindingReview();}
@@ -1992,7 +2028,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
             this.token=token;this.candidates=candidates;this.error=error;this.complete=complete;
         }
     }
-    private static final class StoredSupplyRoute {
+    static final class StoredSupplyRoute {
         final int index;
         final SerialRoute route;
         final StationBindings stations;
@@ -2002,7 +2038,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
             this.index=index;this.route=route;this.stations=stations;this.target=target;
         }
     }
-    private static final class SupplyMatches {
+    static final class SupplyMatches {
         final List<StoredSupplyRoute> routes;
         final boolean onlyCyclic;
         SupplyMatches(List<StoredSupplyRoute> routes,boolean cyclic){this.routes=routes;onlyCyclic=routes.isEmpty()&&cyclic;}
@@ -2268,7 +2304,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
         return true;
     }
 
-    private static SupplyMatches readSupplyBatch(Path folder,List<NeiPlanAdapter.RouteSelections> trees,
+    static SupplyMatches readSupplyBatch(Path folder,List<NeiPlanAdapter.RouteSelections> trees,
             List<SupplyMaterial> materials,List<ExecutionPlan> ancestors,String worldKey,String episode,String playerId,
             int dimension,Set<Map<String,Object>> confirmed,List<String> scopes,List<String> excluded){
         List<StoredSupplyRoute> choices=new ArrayList<>();
@@ -2593,6 +2629,11 @@ public final class TaskRuntimeHost implements AutoCloseable {
                     ||!request.playerUuid.equals(String.valueOf(call(player,"getUniqueID","func_110124_au")))||request.dimension!=((Number)field(player,"dimension","field_71093_bK")).intValue()){
                 throw new IllegalStateException("原玩家、世界或窗口交接代次已变化；未关闭窗口");}
             if(!request.suspended){pauseSerialRoute();runtime.pause();request.suspended=true;}
+            if(remoteSession()){
+                if(!defaultContainerReady()){treeCloseStatus=treeCloseData(request,"WAITING","等待远程原生窗口关闭并同步默认容器");return true;}
+                treeCloseStatus=treeCloseData(request,"READY","远程原生窗口已关闭，等待客户端确认");
+                return true;
+            }
             if(clientMovementOwned){treeCloseStatus=treeCloseData(request,"WAITING","等待自动输入释放；未关闭窗口");return true;}
             Object defaults=field(player,"inventoryContainer","field_71069_bz"),open=field(player,"openContainer","field_71070_bA"),bag=field(player,"inventory","field_71071_by");
             int windowId=open==null?-1:((Number)field(open,"windowId","field_75152_c")).intValue();
@@ -2723,7 +2764,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
             else if(!request.matches(published)){error="配置读取世界、玩家或维度已改变";}
             else if(request.expired(System.nanoTime())){error="配置读取请求已超过5秒";}
             else if(configurationReadPending!=null){error="已有配置读取正在等待，请先等待结果";}
-            else if(nativeWindowPending!=null||nativeWindow!=null){error="原生配置窗口尚未关闭，不能开始另一读取";}
+            else if(nativeWindowPending!=null||nativeWindow!=null||remoteConfiguration!=null&&remoteConfiguration.active()){error="原生配置窗口尚未关闭，不能开始另一读取";}
             if(error!=null){configurationReadResult=ConfigurationRead.Result.failed(request,error);return false;}
             request.markAccepted();configurationReadPending=request;configurationReadResult=null;return true;
         }finally{walkLock.unlock();}
@@ -2747,7 +2788,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
         walkLock.lock();try{
             if(request==null||request.serialInventoryLayout||generation<0||!(nativeConfigurationKind(request.kind)||request.nativeSlotWindow&&request.kind==ConfigurationRead.Kind.FLUID)||!configurationReady(request.token)
                     ||!request.matches(published)||request.expired(System.nanoTime())||nativeWindowPending!=null||nativeWindow!=null
-                    ||configurationReadPending!=null){return false;}
+                    ||configurationReadPending!=null||remoteConfiguration!=null&&remoteConfiguration.active()){return false;}
             request.markAccepted();nativeWindowPending=new NativeWindowRequest(request,generation);nativeWindowTicket=null;
             nativeCollectionSlots=Collections.emptyList();
             nativeWindowClosing=false;nativeWindowSave=false;nativeCatalystSelection=-1;nativeWindowFailure="";return true;
@@ -2777,7 +2818,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
     }
     boolean closeNativeCatalystConfiguration(NativeConfigurationWindow.Ticket ticket,int slot){
         walkLock.lock();try{
-            if(nativeWindow==null||nativeWindowClosing||!NativeConfigurationWindow.acceptsCatalystSelection(
+            if(nativeWindow==null&&(remoteConfiguration==null||!remoteConfiguration.active())||nativeWindowClosing||!NativeConfigurationWindow.acceptsCatalystSelection(
                     nativeWindowTicket,ticket,slot)||!configurationReady(ticket.request.token)){return false;}
             nativeCatalystSelection=slot;nativeWindowSave=true;nativeWindowClosing=true;
             return true;
@@ -2791,8 +2832,14 @@ public final class TaskRuntimeHost implements AutoCloseable {
                         pending.request.kind==ConfigurationRead.Kind.GT_STEAM_FURNACE?8:pending.request.kind==ConfigurationRead.Kind.FURNACE?3:27,NativeConfigurationWindow.State.CLOSED,"",Collections.<NativeConfigurationWindow.SlotMapping>emptyList());return;
             }
             try {
-                ensureReady();validateConfigurationReader(pending.request);
+                if(remoteConfiguration==null){ensureReady();}
+                validateConfigurationReader(pending.request);
                 if(!configurationReady(pending.request.token)||!pending.request.matches(published)||pending.request.expired(System.nanoTime())){throw new IllegalStateException("原生窗口开窗身份或暂停ACK已失效");}
+                if(remoteConfiguration!=null){
+                    remoteConfiguration.open(pending.request,pending.generation);
+                    nativeWindowTicket=remoteConfiguration.pollWindow();
+                    return;
+                }
                 nativeWindow=new NativeConfigurationWindow(player,world,pending.request,pending.generation);nativeWindow.open();
                 nativeWindowTicket=nativeWindow.ticket();
             }catch(Exception|LinkageError error){
@@ -2805,7 +2852,8 @@ public final class TaskRuntimeHost implements AutoCloseable {
                         pending.request.kind==ConfigurationRead.Kind.GT_STEAM_FURNACE?8:pending.request.kind==ConfigurationRead.Kind.FURNACE?3:27,NativeConfigurationWindow.State.FAILED,message(error),Collections.<NativeConfigurationWindow.SlotMapping>emptyList()):nativeWindow.ticket();
             }
         }
-        if(nativeWindow==null){
+        boolean remote=remoteConfiguration!=null&&remoteConfiguration.windowActive();
+        if(nativeWindow==null&&!remote){
             if(nativeWindowClosing&&nativeWindowTicket!=null&&nativeWindowTicket.state!=NativeConfigurationWindow.State.CLOSED){
                 NativeConfigurationWindow.Ticket ticket=nativeWindowTicket;
                 nativeWindowTicket=new NativeConfigurationWindow.Ticket(ticket.request,ticket.generation,ticket.windowId,ticket.machineSlotCount,
@@ -2817,8 +2865,11 @@ public final class TaskRuntimeHost implements AutoCloseable {
         try {
             if(nativeWindowClosing||configurationLease==null||configurationLease.closing||!configurationReady(nativeWindowTicket.request.token)){
                 boolean save=nativeWindowSave&&configurationReady(nativeWindowTicket.request.token);
-                nativeWindow.close(save,save?nativeCatalystSelection:-1);nativeWindowTicket=nativeWindow.ticket();
-            }else{nativeWindowTicket=nativeWindow.tick();}
+                if(remote){
+                    remoteConfiguration.close(save,save?nativeCatalystSelection:-1,nativeCollectionSlots);
+                    nativeWindowTicket=remoteConfiguration.pollWindow();
+                }else{nativeWindow.close(save,save?nativeCatalystSelection:-1);nativeWindowTicket=nativeWindow.ticket();}
+            }else{nativeWindowTicket=remote?remoteConfiguration.pollWindow():nativeWindow.tick();}
             if(nativeWindowTicket.state==NativeConfigurationWindow.State.CLOSED){
                 NativeConfigurationWindow.Ticket ticket=nativeWindowTicket;
                 if(!ticket.error.isEmpty()){nativeWindowFailure=ticket.error;}
@@ -2826,10 +2877,11 @@ public final class TaskRuntimeHost implements AutoCloseable {
                     try{
                         if(!nativeCollectionSlots.isEmpty()){
                             configurationLease.collectionReceipts.rememberSlots(ticket,nativeCollectionSlots,point->
+                                    remote?remoteConfiguration.slotLimit(point):
                                     GenericInventoryPort.forSerialLayoutConfiguration(player,ticket.request.worldKey).bindingSlotLimit(point));
                         }
                         if(ticket.confirmedFluid!=null){
-                            configurationLease.collectionReceipts.remember(ticket.request,nativeWindow.confirmedObservation());
+                            configurationLease.collectionReceipts.remember(ticket.request,remote?remoteConfiguration.confirmedObservation():nativeWindow.confirmedObservation());
                         }
                     }catch(Exception|LinkageError invalid){
                         // 已关窗的失败也要随同一张回执返回，不能让客户端先接到无错的 CLOSED。
@@ -2845,7 +2897,8 @@ public final class TaskRuntimeHost implements AutoCloseable {
                         ticket.catalystSlot,ticket.catalystInputs,ticket.confirmedCatalystSlot);nativeWindow=null;nativeCatalystSelection=-1;
             }
         }catch(Exception|LinkageError error){
-            nativeWindowTicket=nativeWindow.ticket();nativeWindowClosing=true;nativeWindowSave=false;nativeCatalystSelection=-1;
+            if(!remote){nativeWindowTicket=nativeWindow.ticket();}
+            nativeWindowClosing=true;nativeWindowSave=false;nativeCatalystSelection=-1;
             nativeWindowFailure=message(error);
         }
     }
@@ -2864,16 +2917,26 @@ public final class TaskRuntimeHost implements AutoCloseable {
         final ConfigurationRead.Request request;final long generation;
         NativeWindowRequest(ConfigurationRead.Request request,long generation){this.request=request;this.generation=generation;}
     }
+    boolean remoteReading(ConfigurationRead.Request request){
+        return request!=null&&remoteConfiguration!=null&&configurationReadPending==request&&remoteConfiguration.reading(request);
+    }
     private void serviceConfigurationRead(){
         ConfigurationRead.Request request=configurationReadPending;
         if(request==null){return;}
         try {
-            ensureReady();
+            if(remoteConfiguration==null){ensureReady();}
             if(!configurationReady(request.token)||!request.matches(published)||request.expired(System.nanoTime())){
                 throw new IllegalStateException("配置读取租约、身份已改变或请求超过5秒");
             }
             final Object originalPlayer=player,originalWorld=world;
             validateConfigurationReader(request);
+            if(remoteConfiguration!=null){
+                ConfigurationRead.Result result=remoteConfiguration.poll(request);
+                if(result==null){return;}
+                validateConfigurationReader(request);
+                if(result.error.isEmpty()&&result.fluid!=null){configurationLease.collectionReceipts.remember(request,result.fluid);}
+                request.markCompleted();configurationReadResult=result;configurationReadPending=null;return;
+            }
             if(configurationReader!=null&&(configurationReaderPlayer!=originalPlayer||configurationReaderWorld!=originalWorld)){
                 throw new IllegalStateException("配置读取原玩家或世界对象已变化");
             }
@@ -2958,6 +3021,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
             request.markCompleted();configurationReadResult=result;
             configurationReadPending=null;configurationReader=null;configurationReaderPlayer=null;configurationReaderWorld=null;
         }catch(Exception | LinkageError error){
+            if(remoteConfiguration!=null){remoteConfiguration.cancelRead();}
             // 配置观察失败只报告本次错误，不改任务、库存或写前日志，也不撤销配置退出能力。
             request.markCompleted();
             if(configurationMatches(request.token)&&!configurationLease.closing){configurationReadResult=ConfigurationRead.Result.failed(request,message(error));}
@@ -2998,8 +3062,14 @@ public final class TaskRuntimeHost implements AutoCloseable {
         walkRequest=null;
         Command rejected=commands.getAndSet(null);
         if (rejected != null) { completedCommandId=rejected.id;commandError="配置接管，命令未执行"; }
-        if (!serialMode&&runtime.phase() == TaskRuntime.Phase.WRITE_CONFIRMED) { runtime.tick(); }
-        if (serialMode||runtime.phase() != TaskRuntime.Phase.WRITE_CONFIRMED) {
+        if(remoteConfiguration!=null){
+            if(configurationLease.closing){remoteConfiguration.cancelRead();}
+            if(ready!=null&&configurationLease.episode.equals(episode)&&configurationLease.worldKey.equals(ready.worldKey)
+                    &&(configurationLease.closing||!configurationLease.requireDefaultContainer||defaultContainerReady())){
+                configurationAcknowledged=configurationLease.token;
+            }
+        }else if (!serialMode&&runtime.phase() == TaskRuntime.Phase.WRITE_CONFIRMED) { runtime.tick(); }
+        if (remoteConfiguration==null&&(serialMode||runtime.phase() != TaskRuntime.Phase.WRITE_CONFIRMED)) {
             if (runtime.phase() != TaskRuntime.Phase.PAUSED && runtime.phase() != TaskRuntime.Phase.COMPLETED) { runtime.pause(); }
             if (ready != null && configurationLease.episode.equals(episode)
                     && configurationLease.worldKey.equals(ready.worldKey)
@@ -3011,6 +3081,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
         serviceSerialRecipeSave();
         if (configurationLease.closing && nativeWindow==null&&nativeWindowPending==null&&configurationLease.token.equals(configurationAcknowledged)
                 && !clientMovementOwned && walkRequest == null) {
+            if(remoteConfiguration!=null){remoteConfiguration.abandon();}
             configurationLease=null;configurationAcknowledged=null;clearConfigurationRead();
         }
         else if(nativeWindow==null&&nativeWindowPending==null&&configurationReady(configurationLease.token)){serviceConfigurationRead();}
@@ -3073,6 +3144,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
             return;
         }
         if (event.phase != TickEvent.Phase.START) { return; }
+        serviceRemoteClient();
         supplyClientTick();
         // 服务端完整搬运仍互斥；客户端跳过一次导航更新，不等待事务阻塞整帧。
         if(!walkLock.tryLock()){return;}
@@ -3106,6 +3178,56 @@ public final class TaskRuntimeHost implements AutoCloseable {
         }catch(ReflectiveOperationException|RuntimeException|LinkageError error){
             supplyDiscovery.set(new SupplyDiscovery(token,Collections.emptyList(),message(error),true));clientSupplySearch=null;
         }
+    }
+
+    /** 远程服没有集成服务端事件。客户端线程建立并维护独立的服务器/账号配置分区。 */
+    private void serviceRemoteClient(){
+        try{
+            Class<?> minecraftType;
+            try{minecraftType=Class.forName("net.minecraft.client.Minecraft");}
+            catch(ClassNotFoundException absent){return;}
+            Object mc=minecraftType.getMethod("getMinecraft").invoke(null);
+            boolean single=Boolean.TRUE.equals(call(mc,"isSingleplayer","func_71356_B"));
+            if(single){return;}
+            Object nextPlayer=field(mc,"thePlayer","field_71439_g"),nextWorld=field(mc,"theWorld","field_71441_e");
+            if(nextPlayer==null||nextWorld==null){stopRemoteContext("远程服务器连接已断开");return;}
+            Object data=call(mc,"getCurrentServerData","func_147104_D");
+            String address=data==null?null:String.valueOf(field(data,"serverIP","field_78845_b"));
+            String uuid=String.valueOf(call(nextPlayer,"getUniqueID","func_110124_au"));
+            if(address==null||address.trim().isEmpty()||"null".equalsIgnoreCase(address)){return;}
+            String key=RemoteContext.key(address,uuid);
+            if(server!=null||remoteServerKey!=null&&!remoteServerKey.equals(key)
+                    ||player!=null&&player!=nextPlayer||world!=null&&world!=nextWorld){
+                stopRemoteContext("远程服务器或账号已变化");
+            }
+            if(remoteServerKey==null){
+                Path folder=RemoteContext.directory(instance,key);
+                remoteServerKey=key;server=null;owner=Thread.currentThread();player=nextPlayer;world=nextWorld;
+                episode=UUID.randomUUID().toString();publishedEpisode=episode;
+                ready=new WorldFiles(instance,key,folder);
+                ready.bookmarks=SaveBookmarkIndex.load(folder.resolve("stations"));
+                hostState="READY";hostError="";blocked=false;closed=false;
+                remoteConfiguration=new RemoteConfiguration(mc);
+            }else{player=nextPlayer;world=nextWorld;}
+            if(serviceStopRequest()){
+                publish(player);return;
+            }
+            if(remoteRun!=null&&remoteRun.running()){
+                remoteRun.tick();
+            }
+            publish(player);
+        }catch(Exception|LinkageError error){
+            hostError=message(error);hostState="CONTEXT_RECOVERY";blocked=true;publish(player);
+        }
+    }
+
+    private void stopRemoteContext(String reason){
+        if(remoteServerKey==null){return;}
+        if(remoteRun!=null&&remoteRun.running()){remoteRun.stop(reason,true);}
+        if(remoteConfiguration!=null){remoteConfiguration.abandon();}
+        remoteRun=null;remoteConfiguration=null;remoteServerKey=null;
+        owner=null;player=null;world=null;ready=null;episode=null;publishedEpisode=null;hostState="WAITING_WORLD";hostError=reason;
+        configurationLease=null;configurationAcknowledged=null;nativeWindow=null;nativeWindowPending=null;
     }
     private void walkingClientTick() {
         WalkRequest request = walkRequest;
@@ -4163,15 +4285,19 @@ public final class TaskRuntimeHost implements AutoCloseable {
         state.put("completedCommandId",completedCommandId); state.put("commandError",commandError);state.put("cancelledCommandId",cancelledCommandId);
         state.put("savedTaskPresent",ready != null && ready.saved != null);
         state.put("serialRouteRunning",serialOwnsTask());
+        state.put("remote",remoteSession()||remoteRun!=null);
         state.put("serialRouteNeedsReview",ready!=null&&ready.serialNeedsReview);
         state.put("serialRouteReviews",ready==null?Collections.emptyList():ready.serialReviews);
         if(chain!=null){chain.publish(state);}
         else if(supplyRequest!=null){state.put("serialSupply",supplyRequest.view(supplyRequest.phase,""));}
         else if(!supplyTerminal.isEmpty()){state.put("serialSupply",supplyTerminal);}
         if(serialSupplyRunId!=null){state.put("serialSupplyRunId",serialSupplyRunId);}
-        if(serialRun!=null){
+        if(remoteRun!=null||serialRun!=null){
+            Map<String,Object> report;
+            if(remoteRun!=null){report=new LinkedHashMap<>(remoteRun.status());}
+            else{
             SupplyFrame frame=supplyFrames.peek();
-            Map<String,Object> report=new LinkedHashMap<>(supplyFailure.isEmpty()?(frame==null?serialRun:frame.run).status():supplyFailure);
+            report=new LinkedHashMap<>(supplyFailure.isEmpty()?(frame==null?serialRun:frame.run).status():supplyFailure);
             if(parallel!=null&&!parallel.servicingOwner){report=new LinkedHashMap<>(parallel.currentRun().status());}
             SerialRouteWorldPort reporting=parallel!=null&&!parallel.servicingOwner?parallel.currentPort():frame==null?serialPort:frame.port;
             if(supplyFailure.isEmpty()&&Boolean.TRUE.equals(report.get("running"))&&reporting!=null
@@ -4184,6 +4310,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
             if(!supplyFailure.isEmpty()){report.put("supplyFailure",true);}
             if(!serialFailure.isEmpty()){report.put("reason",serialFailure);}
             if(chain!=null){report.put("reason",chain.status());}
+            }
             state.put("serialRoute",Collections.unmodifiableMap(report));
         }
         state.put("serverObservationSequence",serverObservationSequence);
@@ -4270,6 +4397,8 @@ public final class TaskRuntimeHost implements AutoCloseable {
         return new SupplyUiView(state,Collections.unmodifiableMap(ui));
     }
     @Override public void close() { closed = true; walkRequest = null; publishedEpisode = null; commands.set(null);walkLock.lock();try{
+        if(remoteConfiguration!=null){remoteConfiguration.abandon();remoteConfiguration=null;}
+        remoteRun=null;remoteServerKey=null;
         if(serialRecipeSave!=null){
             if(serialRecipeSave.writing==null){serialRecipeSave.result.completeExceptionally(new IllegalStateException("世界已关闭，未保存绑定容量"));}
             serialRecipeSave=null;
