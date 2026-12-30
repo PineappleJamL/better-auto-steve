@@ -4,7 +4,7 @@ Better Auto Steve 是面向 GT New Horizons 2.9.1 单人世界的 Minecraft 1.7.
 
 ## 遇到问题
 
-先[搜索已有反馈](https://github.com/PineappleJamL/better-auto-steve/issues?q=is%3Aissue)。同样的问题可以补充到原帖，其他问题请[填写 Bug 反馈表](https://github.com/PineappleJamL/better-auto-steve/issues/new?template=bug_report.yml)。请写明助手和整合包版本、发生时间、操作步骤、预期和实际结果。日志只需贴出错前后约 30 秒，先移除个人信息。
+先[搜索已有反馈](https://github.com/PineappleJamL/better-auto-steve/issues?q=is%3Aissue)。同样的问题可以补充到原帖，其他问题请[填写 Bug 反馈表](https://github.com/PineappleJamL/better-auto-steve/issues/new?template=bug_report.yml)。请写明助手和整合包版本、发生时间、操作步骤、预期和实际结果。优先从 `logs/fml-client-latest.log` 或 `logs/latest.log` 截取出错前后约 30 秒。崩溃时可补充 `crash-reports` 中对应的异常和调用栈。涉及界面或槽位时请附截图。公开前请遮盖玩家名、UUID、聊天、服务器地址、本机路径和令牌。不要上传完整存档或启动器配置。
 
 如果已经投料、数量异常或结果待核实，按 Esc 暂停，先核对机器、背包和仓储。重新开始会按当前库存建立新任务，可能再次投料。请保留原记录，在世界副本中复测。
 
@@ -14,7 +14,7 @@ Better Auto Steve 是面向 GT New Horizons 2.9.1 单人世界的 Minecraft 1.7.
 2. 打开 NEI 合成树，选择目标和数量，通过“史蒂夫手动合成配置”配置需要执行的步骤。保存不会启动任务。
 3. 核对范围，点击“开始自动任务”。观察状态面板。按 Esc 中止自动操作。重新开始会按当前库存建立新任务，可能再次投料。
 
-手动升级时请移走旧版 `gtnh-walking-assistant-*.jar` 和 `better-auto-steve-0.1.0-probe.jar`。Forge ID 为 `betterautosteve`。为延续已有世界身份、任务记录和快捷键，保留 `config/gtnhwalking`、世界的 `data/gtnhwalking` 和原按键标识。不要手动改名这些目录。新旧 JAR 不可同时加载。
+手动升级时，请移走旧版 `better-auto-steve-*.jar` 和 `gtnh-walking-assistant-*.jar`，只保留新版 JAR。Forge ID 为 `betterautosteve`。为延续已有世界身份、任务记录和快捷键，保留 `config/gtnhwalking`、世界的 `data/gtnhwalking` 和原按键标识。不要手动改名这些目录。新旧 JAR 不可同时加载。
 
 首次加载旧世界时，Forge 可能在日志中报告缺少旧模组 ID `gtnhwalking`。请先用世界副本核对配置和机器绑定。如果提示缺失方块或物品，停止加载并检查其他模组，不要覆盖原存档。
 
@@ -29,8 +29,10 @@ $env:GTNH_PACK_ROOT = 'D:\Games\GTNH'
 .\build.ps1
 .\verify-local-api.ps1 -NativeModsDirectory "$env:GTNH_PACK_ROOT\.minecraft\versions\GT New Horizons 2.9.1\mods"
 .\src\test\powershell\ProductionPackageTest.ps1
+.\src\test\powershell\ProductionPackageTest.ps1 -BrandedProbe
+.\src\test\powershell\ProductionPackageTest.ps1 -PreviousRelease
 ```
 
-默认执行 Java 测试，输出 Java 8 字节码。产物位于 `build/libs/better-auto-steve-0.1.0.jar`。构建不会安装或启动游戏。离线测试不能证明所有机器或实际世界均兼容。
+默认执行 Java 测试，输出 Java 8 字节码。产物位于 `build/libs/better-auto-steve-0.1.1.jar`。构建不会安装或启动游戏。离线测试不能证明所有机器或实际世界均兼容。
 
 使用 HMCL 3.17.3 或 3.16.3 的独立游戏目录时，可运行 `.\prepare-production-entrypoints.ps1 -PackageDirectory .\build\libs`，生成本机安装和启动入口。生成的清单含本地路径，请勿上传。公开分发时仅使用 JAR。

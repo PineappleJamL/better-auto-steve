@@ -147,7 +147,7 @@ foreach ($check in $checks) {
         $memberCount++
     }
 }
-$artifact = Join-Path $PSScriptRoot 'build\libs\better-auto-steve-0.1.0.jar'
+$artifact = Join-Path $PSScriptRoot 'build\libs\better-auto-steve-0.1.1.jar'
 if (-not (Test-Path -LiteralPath $artifact)) { throw 'Build the project before verifying its jar.' }
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::OpenRead($artifact)

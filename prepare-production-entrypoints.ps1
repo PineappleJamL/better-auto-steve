@@ -7,8 +7,8 @@
 
 $ErrorActionPreference = 'Stop'
 $versionId = 'GT New Horizons 2.9.1'
-$jarName = 'better-auto-steve-0.1.0.jar'
-$supportedNames = @($jarName, 'gtnh-walking-assistant-0.1.0-probe.jar', 'better-auto-steve-0.1.0-probe.jar')
+$jarName = 'better-auto-steve-0.1.1.jar'
+$supportedNames = @($jarName, 'better-auto-steve-0.1.0.jar', 'gtnh-walking-assistant-0.1.0-probe.jar', 'better-auto-steve-0.1.0-probe.jar')
 
 function Get-RegularItem([string]$path, [bool]$directory = $false) {
     $item = Get-Item -LiteralPath $path -Force

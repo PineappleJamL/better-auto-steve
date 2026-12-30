@@ -3,7 +3,7 @@
     "modid": "betterautosteve",
     "name": "Better Auto Steve",
     "description": "Reads NEI crafting trees and runs player-configured walking, item and fluid logistics in single-player worlds.",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "mcversion": "1.7.10",
     "authorList": ["Better Auto Steve Contributors"],
     "dependencies": []

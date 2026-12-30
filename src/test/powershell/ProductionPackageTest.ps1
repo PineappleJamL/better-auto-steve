@@ -1,4 +1,4 @@
-﻿param([switch]$BrandedProbe)
+﻿param([switch]$BrandedProbe, [switch]$PreviousRelease)
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../../..')).Path
 $fixture = Join-Path $repo ('build/fixture-' + [Guid]::NewGuid().ToString('N').Substring(0,8))
@@ -7,8 +7,8 @@ $launcherRoot = Join-Path $fixture 'launcher with spaces'
 $instance = Join-Path $launcherRoot ".minecraft/versions/$version"
 $mods = Join-Path $instance 'mods'
 $package = Join-Path $fixture 'package with spaces'
-$jarName = 'better-auto-steve-0.1.0.jar'
-$legacyName = if ($BrandedProbe) { 'better-auto-steve-0.1.0-probe.jar' } else { 'gtnh-walking-assistant-0.1.0-probe.jar' }
+$jarName = 'better-auto-steve-0.1.1.jar'
+$legacyName = if ($PreviousRelease) { 'better-auto-steve-0.1.0.jar' } elseif ($BrandedProbe) { 'better-auto-steve-0.1.0-probe.jar' } else { 'gtnh-walking-assistant-0.1.0-probe.jar' }
 $legacy = Join-Path $mods $legacyName
 $source = Join-Path $package $jarName
 $target = Join-Path $mods $jarName

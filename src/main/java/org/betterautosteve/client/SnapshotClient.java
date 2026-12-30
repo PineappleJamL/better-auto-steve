@@ -146,7 +146,7 @@ public final class SnapshotClient {
             long started = System.nanoTime();
             final Map<String, Object> snapshot = new NeiSnapshotReader().capture(screen);
             final long captureNanos = System.nanoTime() - started;
-            snapshot.put("modVersion", "0.1.0");
+            snapshot.put("modVersion", "0.1.1");
             snapshot.put("neiVersion", BetterAutoSteveMod.SUPPORTED_NEI);
             snapshot.put("javaVersion", System.getProperty("java.version"));
             snapshot.put("executable", false);
