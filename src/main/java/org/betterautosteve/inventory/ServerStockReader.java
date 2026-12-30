@@ -17,6 +17,21 @@ public final class ServerStockReader {
         return items(new GenericInventoryPort(player,anchor.worldKey,true),anchor,slots,contents,new RemoteGtCarrier()::contents);
     }
 
+    /** 仅观察 GT 实体催化剂输入。不能将输入槽或其载液计入可提取库存。 */
+    public static Map<Integer,Stack> catalyst(Object player,Endpoint anchor,List<Integer> slots,Map<String,Contents> contents)throws Exception {
+        return catalyst(new GenericInventoryPort(player,anchor.worldKey,true),anchor,slots);
+    }
+
+    static Map<Integer,Stack> catalyst(GenericInventoryPort port,Endpoint anchor,List<Integer> slots)throws Exception {
+        if(slots==null||slots.isEmpty()||slots.size()>anchor.inventorySlots
+                ||anchor.doubleChestAxis!=0||anchor.hasDrawerSource()||anchor.side<0||anchor.side>5){
+            throw new IllegalArgumentException("未指定可核验的催化剂输入槽");
+        }
+        // 同一批端口的第一个槽可以是产物，催化剂子集必须以自身首槽核对侧面。
+        Endpoint first=anchor.inventorySlot(anchor.inventorySlots,slots.get(0),anchor.side);
+        return port.new RemoteOutputRead(first,true).finishCatalyst(slots);
+    }
+
     interface CarrierReader {Contents inspect(Object isolated)throws Exception;}
 
     static Map<Integer,Stack> items(GenericInventoryPort port,Endpoint anchor,List<Integer> slots,Map<String,Contents> contents,

@@ -23,6 +23,7 @@ public final class GenericInventoryLogisticsTest {
         remoteStockIsReadOnlyAndBounded();
         remoteOutputRequiresFreshPermission();
         serverConfiguredSlots();
+        serverCatalystSlots();
         temporaryStorage();
         projectedInventoryStopsBeforeMutation();
         nativeBarrelReceipt();
@@ -148,6 +149,51 @@ public final class GenericInventoryLogisticsTest {
             throw new AssertionError("跨世界端点不得走缺料fallback");}
         catch(InventoryLogisticsAdapter.RemoteStockUnavailableException incorrect){throw new AssertionError("配置上下文失效不能转成远端未知",incorrect);}
         catch(ReflectiveOperationException expected){checks++;}
+    }
+    private static void serverCatalystSlots()throws Exception {
+        Fake machine=new Fake(9){
+            @Override public GenericInventoryPort.CatalystInputs catalystInputs(Object inventory){
+                boolean replaced="replaced".equals(change)&&getters>0||"late".equals(change)&&getters>1;
+                return new GenericInventoryPort.CatalystInputs(replaced?new Object():store,5,7);
+            }
+            @Override public Object stack(Object inventory,int slot){
+                if(slot!=6){throw new AssertionError("不得提前读取未授权的非输入槽");}
+                if("deny".equals(change)){remoteAllowed=false;}
+                return super.stack(inventory,slot);
+            }
+        };
+        machine.store.raw[6]=new Raw("mold",1);machine.extract=false;
+        Endpoint anchor=Endpoint.inventory("world",0,1,4,1,9,6,3);
+        GenericInventoryPort port=new GenericInventoryPort(machine,"world",false,true);
+        List<Integer> slots=Collections.singletonList(6);
+        Map<String,GenericFluidTransfer.Contents> contents=new LinkedHashMap<>();
+        reject(()->ServerStockReader.items(port,anchor,slots,contents,subject->null));
+        check(machine.extractChecks==1,"取料仍须通过抽取许可");
+        Map<Integer,Stack> verified=ServerStockReader.catalyst(port,anchor,slots);
+        check(verified.get(6).count==1&&"mold".equals(verified.get(6).item),"已安装模具无需抽出即可确认");
+        check(verified.size()==1&&machine.extractChecks==1,"催化剂核验不可调用抽取判定或公布其它槽");
+        reject(()->ServerStockReader.items(port,anchor,slots,contents,subject->null));
+        Endpoint output=anchor.inventorySlot(9,7,3);
+        check(ServerStockReader.catalyst(port,output,slots).get(6).count==1,"产物和模具同批时只核实模具子集");
+        int reads=machine.getters;
+        reject(()->ServerStockReader.catalyst(port,anchor,Arrays.asList(6,7)));
+        reject(()->ServerStockReader.catalyst(port,anchor,Arrays.asList(6,4)));
+        reject(()->ServerStockReader.catalyst(port,anchor,Arrays.asList(6,6)));
+        reject(()->ServerStockReader.catalyst(new GenericInventoryPort(new Fake(9),"world",false,true),anchor,slots));
+        machine.visible=new int[]{5,7};
+        reject(()->ServerStockReader.catalyst(port,anchor,slots));
+        machine.visible=new int[]{5,6,7};machine.virtual=6;
+        reject(()->ServerStockReader.catalyst(port,anchor,slots));
+        check(reads==machine.getters,"侧面、虚拟、非输入或重复槽必须在读物品前整组拒绝");
+        machine.virtual=-1;machine.getters=0;machine.change="replaced";
+        reject(()->ServerStockReader.catalyst(port,anchor,slots));
+        machine.getters=0;machine.change="late";
+        reject(()->ServerStockReader.catalyst(port,anchor,slots));
+        machine.change="deny";
+        reject(()->ServerStockReader.catalyst(port,anchor,slots));
+        machine.change="";machine.remoteAllowed=true;machine.store.raw[6]=null;
+        check(ServerStockReader.catalyst(port,anchor,slots).get(6).count==0,"空的催化剂实体槽仍可核实");
+        check(machine.decrements==0&&machine.sets==0,"只读催化剂核实不移动物品");
     }
     private static void serverConfiguredSlots()throws Exception {
         Endpoint pair=Endpoint.doubleChest("world",0,1,4,1,1,0);

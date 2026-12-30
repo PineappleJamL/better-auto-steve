@@ -931,11 +931,23 @@ public final class GenericInventoryPort {
         /** 网络核验只读取本批已指定的物理槽。先核整组许可，再在同一端点上整组终读。 */
         Map<Integer,WorkbenchTransaction.Stack> finishConfigured(List<Integer> slots,Map<String,GenericFluidTransfer.Contents> contents,
                 ServerStockReader.CarrierReader carriers)throws Exception {
+            return finishConfigured(slots,contents,carriers,null);
+        }
+        Map<Integer,WorkbenchTransaction.Stack> finishCatalyst(List<Integer> slots)throws Exception {
+            CatalystInputs inputs=access.catalystInputs(inventory);
+            if(inputs==null||inputs.first<0||inputs.end<=inputs.first||inputs.end>point.inventorySlots||point.inventorySlots>256){
+                throw failure("催化剂输入范围无效");
+            }
+            return finishConfigured(slots,Collections.emptyMap(),null,inputs);
+        }
+        private Map<Integer,WorkbenchTransaction.Stack> finishConfigured(List<Integer> slots,Map<String,GenericFluidTransfer.Contents> contents,
+                ServerStockReader.CarrierReader carriers,CatalystInputs inputs)throws Exception {
             if(!permission){throw failure("缺少远端物品访问面许可");}
             begin();
             boolean[] requested=new boolean[point.inventorySlots];
             for(int slot:slots){
                 if(slot<0||slot>=requested.length||requested[slot]||!contains(visible,slot)){throw failure("远端槽位重复或不在许可面");}
+                if(inputs!=null&&(slot<inputs.first||slot>=inputs.end)){throw failure("催化剂必须是实体输入槽");}
                 requested[slot]=true;
             }
             verifySingleChest();
@@ -948,7 +960,7 @@ public final class GenericInventoryPort {
                 Value value=access.describe(raw[i],limit);
                 if(!stable(guards[i])){throw failure("远端库存描述改变原栈");}
                 result.put(slot,new WorkbenchTransaction.Stack(value.item,value.count,value.stackLimit,value.slotLimit));
-                if(value.count>0){
+                if(inputs==null&&value.count>0){
                     Endpoint target=point.inventorySlot(point.inventorySlots,slot,point.side);
                     Object isolated=copy(raw[i],1,value),guard=access.freeze(isolated);
                     if(!access.extractAllowed(inventory,target,isolated)||!stable(guard)){throw failure("远端槽位抽取许可无法核实");}
@@ -959,6 +971,7 @@ public final class GenericInventoryPort {
                 budget();
             }
             verifyLayout();verifySingleChest();
+            if(inputs!=null&&!inputs.matches(access.catalystInputs(inventory))){throw failure("催化剂机器或输入布局已改变");}
             for(int i=0;i<slots.size();i++){
                 Object current=access.stack(inventory,slots.get(i));last[i]=access.freeze(current);
                 if(!access.sameFrozenContents(guards[i],last[i])||!DeepStorageSlot.samePosition(raw[i],current)){
@@ -967,10 +980,11 @@ public final class GenericInventoryPort {
                 budget();
             }
             if(!passiveScope(inventory,point)){throw failure("远端库存发布前对象或权限变化");}
+            if(inputs!=null&&!inputs.matches(access.catalystInputs(inventory))){throw failure("催化剂终读时机器或输入布局已改变");}
             for(int i=0;i<slots.size();i++){
                 if(!stable(guards[i])||!stable(last[i])){throw failure("远端库存回调改变原始物品");}
             }
-            contents.putAll(observed);
+            if(inputs==null){contents.putAll(observed);}
             return Collections.unmodifiableMap(result);
         }
         private void verifySingleChest()throws ReflectiveOperationException {
@@ -1211,7 +1225,16 @@ public final class GenericInventoryPort {
         @Override public boolean equals(Object other){if(!(other instanceof Value)){return false;}Value value=(Value)other;return count==value.count&&stackLimit==value.stackLimit&&slotLimit==value.slotLimit&&java.util.Objects.equals(item,value.item)&&java.util.Objects.equals(virtualIdentity,value.virtualIdentity);}
         @Override public int hashCode(){return java.util.Objects.hash(item,count,stackLimit,slotLimit,virtualIdentity);}
     }
+    static final class CatalystInputs {
+        final Object meta;
+        final int first,end;
+        CatalystInputs(Object meta,int first,int end){this.meta=meta;this.first=first;this.end=end;}
+        boolean matches(CatalystInputs other){return other!=null&&meta==other.meta&&first==other.first&&end==other.end;}
+    }
     interface Access {
+        default CatalystInputs catalystInputs(Object inventory)throws ReflectiveOperationException {
+            throw failure("未核实 GT 基础机器输入布局");
+        }
         default boolean projectedInventory(Object inventory){return PROJECTED_INVENTORY.get(inventory.getClass());}
         default long nanoTime(){return System.nanoTime();}
         Object resolve(Endpoint endpoint)throws ReflectiveOperationException;
@@ -1456,6 +1479,19 @@ public final class GenericInventoryPort {
         @Override public Object stack(Object inventory,int slot)throws ReflectiveOperationException{
             requireContents();if(DeepStorageSlot.supported(inventory)){return DeepStorageSlot.read(inventory,slot,player,world,remote);}
             return call(inventory,new Class<?>[]{int.class},new Object[]{slot},"getStackInSlot","func_70301_a");
+        }
+        @Override public CatalystInputs catalystInputs(Object inventory)throws ReflectiveOperationException {
+            ClassLoader loader=inventory.getClass().getClassLoader();
+            Class<?> gt=Class.forName("gregtech.api.interfaces.tileentity.IGregTechTileEntity",false,loader);
+            Class<?> base=Class.forName("gregtech.api.metatileentity.implementations.MTEBasicMachine",false,loader);
+            if(!gt.isInstance(inventory)){throw failure("催化剂仅支持 GT 基础机器实体输入");}
+            Object meta=gt.getMethod("getMetaTileEntity").invoke(inventory);
+            if(!base.isInstance(meta)||call(meta,new Class<?>[0],new Object[0],"getBaseMetaTileEntity")!=inventory){
+                throw failure("未核实催化剂机器归属");
+            }
+            Method input=meta.getClass().getMethod("getInputSlot"),output=meta.getClass().getMethod("getOutputSlot");
+            if(input.getDeclaringClass()!=base||output.getDeclaringClass()!=base){throw failure("机器使用自定义输入槽");}
+            return new CatalystInputs(meta,integer(input.invoke(meta)),integer(output.invoke(meta)));
         }
         @Override public int virtualSlot(Object inventory)throws ReflectiveOperationException {
             if(inventory==bag){return -1;}
