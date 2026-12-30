@@ -33,6 +33,24 @@ function Assert-ServerPath([string]$path,[bool]$folder) {
     }
 }
 
+function Update-LegacyServer([string]$path) {
+    if (!(Test-Path -LiteralPath $backupRoot)) { $null=[IO.Directory]::CreateDirectory($backupRoot) }
+    Assert-ServerPath $backupRoot $true
+    $backup=Join-Path $backupRoot "server-$jarName.$($legacyHash.Substring(0,12)).$([guid]::NewGuid().ToString('N')).bak"
+    # 先核对新副本，再在同一卷上替换已知旧包。备份和暂存均不进入 mods。
+    $stage="$backup.tmp"
+    [IO.File]::Copy($package,$stage)
+    try{
+        Assert-ServerPath $path $false
+        if((Get-FileHash -LiteralPath $stage).Hash -cne $hash -or (Get-FileHash -LiteralPath $path).Hash -cne $legacyHash){
+            throw 'Package changed before replacement. No upgrade performed.'
+        }
+        [IO.File]::Replace($stage,$path,$backup)
+    }finally{
+        if(Test-Path -LiteralPath $stage){[IO.File]::Delete($stage)}
+    }
+}
+
 function New-ServerFiles {
     if(Get-ChildItem -LiteralPath $server -Force | Where-Object Name -ne 'source'){
         throw 'Existing server files preserved. Use a new, empty test directory.'
@@ -127,6 +145,8 @@ if($Action -eq 'Prepare'){return}
 
 $package=Join-Path $root "package\$jarName"
 $binding=Join-Path $root 'client\package.sha256'
+$legacyHash='CF15AD8FDBDA86CF50DD300C728007EDDD7B3985E6CE1F99DB1122C32EF28D80'
+$backupRoot=Join-Path $root 'package-backups'
 $active=Join-Path $mods $jarName
 $inactive=Join-Path $source "$jarName.disabled"
 foreach($folder in @('package','client')){Assert-ServerPath (Join-Path $root $folder) $true}
@@ -149,17 +169,20 @@ try{
     $installed=Test-Path -LiteralPath $active
     $parked=Test-Path -LiteralPath $inactive
     if($installed -and $parked){throw 'Two copies of the test mod found. No files changed.'}
-    foreach($file in @($active,$inactive)){
-        if(Test-Path -LiteralPath $file){
-            Assert-ServerPath $file $false
-            if((Get-FileHash -LiteralPath $file).Hash -cne $hash){throw "Unrecognized server copy: $file"}
-        }
+    $upgradeRequired=$false
+    if($installed -or $parked){
+        $existing=if($installed){$active}else{$inactive}
+        Assert-ServerPath $existing $false
+        $fileHash=(Get-FileHash -LiteralPath $existing).Hash
+        if($fileHash -cne $hash -and $fileHash -cne $legacyHash){throw "Unrecognized server copy: $existing"}
+        $upgradeRequired=$fileHash -cne $hash
     }
-    if($CheckOnly){Write-Output "$Action verified | installed=$installed | SHA256=$hash | no launch";return}
+    if($CheckOnly){Write-Output "$Action verified | installed=$installed | parked=$parked | upgradeRequired=$upgradeRequired | SHA256=$hash | no launch";return}
     if(!$accepted){
         throw "Read https://aka.ms/MinecraftEULA and edit $eula yourself if you agree. Then retry."
     }
     # 两种模式只切换本轮核验过的助手包，保留同一测试世界和配置。
+    if($upgradeRequired){Update-LegacyServer $existing}
     if($Action -eq 'Dual' -and !$installed){
         if($parked){[IO.File]::Move($inactive,$active)}else{[IO.File]::Copy($package,$active)}
     }elseif($Action -eq 'Legacy' -and $installed){

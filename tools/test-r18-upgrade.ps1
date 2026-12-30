@@ -1,0 +1,101 @@
+#Requires -Version 7.2
+# 在独立临时目录运行两个脚本的副本。依赖、旧包、新包和 Java 入口均为夹具。
+$ErrorActionPreference='Stop'
+$id=[guid]::NewGuid().ToString('N')
+$base=Join-Path ([IO.Path]::GetTempPath()) "bas-r18-$id"
+$root=Join-Path $base 'build\test-instance-r18'
+$tools=Join-Path $base 'tools'
+$client=Join-Path $root 'client'
+$server=Join-Path $root 'server'
+$name='better-auto-steve-0.1.1.jar'
+$target=Join-Path $client "mods\$name"
+$active=Join-Path $server "mods\$name"
+$parked=Join-Path $server "source\$name.disabled"
+$package=Join-Path $root "package\$name"
+$runner=Join-Path $base 'runner.ps1'
+$marker=Join-Path $base 'launched'
+function Assert-Case([bool]$ok,[string]$case){if(!$ok){throw "Failed: $case"}}
+function Test-Action([string]$mode,[string]$expect,[bool]$check=$false,[bool]$fail=$false){
+    $role=if($mode -in 'Install','Start'){'client'}else{'server'}
+    $opts=@('-NoProfile','-File',(Join-Path $tools "prepare-test-$role.ps1"),'-Action',$mode)
+    if($check){$opts+='-CheckOnly'}
+    $out=(& (Join-Path $PSHOME 'pwsh.exe') @opts 2>&1 | Out-String)
+    Assert-Case (($LASTEXITCODE -ne 0) -eq $fail -and $out -match $expect) "$mode $out"
+}
+try{
+    foreach($dir in $tools,"$client\mods","$server\mods","$server\source","$root\package"){
+        $null=[IO.Directory]::CreateDirectory($dir)
+    }
+    [IO.File]::WriteAllText($runner,'[IO.File]::WriteAllText((Join-Path $PSScriptRoot "launched"),"fake");exit 0')
+    [IO.File]::WriteAllText($target,'previous')
+    [IO.File]::WriteAllText($package,'current')
+    $old=(Get-FileHash $target).Hash
+    $new=(Get-FileHash $package).Hash
+    [IO.File]::WriteAllText("$client\package.sha256",$new)
+    foreach($role in 'client','server'){
+        $file="prepare-test-$role.ps1"
+        $script=[IO.File]::ReadAllText((Join-Path $PSScriptRoot $file))
+        $script=$script.Replace('CF15AD8FDBDA86CF50DD300C728007EDDD7B3985E6CE1F99DB1122C32EF28D80',$old)
+        $script=$script.Replace('ReviewClient-r18',"ReviewClient-$id").Replace('ReviewServer-r18',"ReviewServer-$id")
+        $script=$script.Replace('-contains 25585','-contains -1').Replace('Count -ne 1008','Count -ne 1').Replace('Count -ne 246','Count -ne 1')
+        [IO.File]::WriteAllText((Join-Path $tools $file),$script)
+    }
+    foreach($item in 'mods\NotEnoughItems-2.8.175-GTNH.jar','mods\gregtech-5.09.54.275.jar','falsepattern\it.unimi.dsi-fastutil-8.5.18.jar','runtime\classpath\lwjgl3ify-3.1.0-forgePatches.jar'){
+        $path=Join-Path $client $item
+        $null=[IO.Directory]::CreateDirectory((Split-Path $path -Parent))
+        [IO.File]::WriteAllText($path,'dependency')
+    }
+    [IO.File]::WriteAllText("$client\client.args",$client.Replace('\','/'))
+    @{instance=$client;java=$runner;classpath=@(1..66);files=@{'client.args'=(Get-FileHash "$client\client.args").Hash}} |
+        ConvertTo-Json -Depth 4 | Set-Content "$client\runtime.json"
+    $lines=[regex]::Matches($script,"'([\w-]+)'='([^']+)'") | ForEach-Object { $_.Groups[1].Value+'='+$_.Groups[2].Value }
+    [IO.File]::WriteAllLines("$server\server.properties",[string[]]$lines)
+    [IO.File]::WriteAllText("$server\whitelist.json",'[{"name":"BASReview","uuid":"2159d7fd-7902-3673-985e-d19435fc1200"}]')
+    [IO.File]::WriteAllText("$server\eula.txt",'eula=true')
+    @{instance=$server;java=$runner;releaseHash='DF20C7BB5423F1B5170047498D4278AD8342AEF7632B0BACF7352E100296CAE0'
+        files=@{'server.properties'=(Get-FileHash "$server\server.properties").Hash}}|ConvertTo-Json -Depth 4|Set-Content "$server\runtime.json"
+    Test-Action Install 'upgradeRequired=True' $true
+    Test-Action Start 'upgradeRequired=True' $true
+    Test-Action Start 'Install-Client' $false $true
+    Assert-Case (!(Test-Path "$root\package-backups")) 'no backups during client precheck'
+    Assert-Case (!(Test-Path $marker) -and (Get-FileHash $target).Hash -eq $old) 'client precheck'
+    Test-Action Install 'Installed in r18 client'
+    Test-Action Install 'Installed in r18 client'
+    Assert-Case ((Get-FileHash $target).Hash -eq $new) 'client upgrade'
+    Test-Action Start 'Client verified'
+    Assert-Case (Test-Path $marker) 'upgraded client starts'
+    [IO.File]::Delete($marker)
+    [IO.File]::WriteAllText($target,'unknown')
+    Test-Action Install 'Existing mod' $false $true
+    Assert-Case ([IO.File]::ReadAllText($target) -eq 'unknown') 'client bad hash preserved'
+    [IO.File]::WriteAllText($parked,'previous')
+    [IO.File]::WriteAllText("$server\eula.txt",'eula=false')
+    Test-Action Dual 'MinecraftEULA' $false $true
+    Assert-Case ((Get-FileHash $parked).Hash -eq $old -and !(Test-Path $marker)) 'no upgrade before agreement'
+    [IO.File]::Delete($parked)
+    [IO.File]::WriteAllText("$server\eula.txt",'eula=true')
+    foreach($mode in 'Dual','Legacy'){
+        foreach($location in $active,$parked){
+            [IO.File]::WriteAllText($location,'previous')
+            Test-Action $mode 'upgradeRequired=True' $true
+            Assert-Case ((Get-FileHash $location).Hash -eq $old -and !(Test-Path $marker)) 'server precheck'
+            Test-Action $mode 'Starting'
+            $expected=if($mode -eq 'Dual'){$active}else{$parked}
+            Assert-Case ((Get-FileHash $expected).Hash -eq $new -and (Test-Path $marker)) "$mode upgrade"
+            Assert-Case ((Test-Path $active) -ne (Test-Path $parked)) 'single server copy'
+            [IO.File]::Delete($expected)
+            [IO.File]::Delete($marker)
+        }
+    }
+    [IO.File]::WriteAllText($parked,'unknown')
+    Test-Action Dual 'Unrecognized server copy' $false $true
+    Assert-Case ([IO.File]::ReadAllText($parked) -eq 'unknown') 'unknown server copy preserved'
+    $backups=@(Get-ChildItem $root -File -Recurse -Filter '*.bak' | Where-Object {(Get-FileHash $_.FullName).Hash -eq $old})
+    Assert-Case ($backups.Count -eq 5 -and !($backups | Where-Object FullName -match '\\mods\\')) 'all previous versions backed up outside mods'
+    Write-Output 'r18 fixture passed'
+}finally{
+    if((Test-Path -LiteralPath $base) -and (Resolve-Path -LiteralPath $base).Path -ceq (Join-Path ([IO.Path]::GetTempPath()) "bas-r18-$id") -and
+       !(Get-Item -LiteralPath $base).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)){
+        Remove-Item -LiteralPath $base -Recurse -Force
+    }
+}

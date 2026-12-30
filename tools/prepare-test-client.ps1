@@ -17,11 +17,31 @@ $binding=Join-Path $client 'package.sha256'
 $launch=Join-Path $client 'client.args'
 $distribution='GT_New_Horizons_2.9.1_Java_17-26.zip'
 $releaseHash='998875D413ED5D9B16FED9992844B61DCB82E819A15EA56E4EB868F68EA98327'
+$legacyHash='CF15AD8FDBDA86CF50DD300C728007EDDD7B3985E6CE1F99DB1122C32EF28D80'
+$backupRoot=Join-Path $root 'package-backups'
 
 function Assert-LocalPath([string]$path,[bool]$folder) {
     $item=Get-Item -LiteralPath $path -Force
     if ($item.PSIsContainer -ne $folder -or $item.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
         throw "Unexpected file or junction at $path"
+    }
+}
+
+function Update-LegacyClient([string]$path) {
+    if (!(Test-Path -LiteralPath $backupRoot)) { $null=[IO.Directory]::CreateDirectory($backupRoot) }
+    Assert-LocalPath $backupRoot $true
+    $backup=Join-Path $backupRoot "client-$jarName.$($legacyHash.Substring(0,12)).$([guid]::NewGuid().ToString('N')).bak"
+    # 先核对新副本，再在同一卷上替换已知旧包。备份和暂存均不进入 mods。
+    $stage="$backup.tmp"
+    [IO.File]::Copy($package,$stage)
+    try{
+        Assert-LocalPath $path $false
+        if((Get-FileHash -LiteralPath $stage).Hash -cne $hash -or (Get-FileHash -LiteralPath $path).Hash -cne $legacyHash){
+            throw 'Package changed before replacement. No upgrade performed.'
+        }
+        [IO.File]::Replace($stage,$path,$backup)
+    }finally{
+        if(Test-Path -LiteralPath $stage){[IO.File]::Delete($stage)}
     }
 }
 
@@ -209,12 +229,16 @@ try{
     try{$owns=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$owns=$true}
     if(!$owns){throw 'The r18 client is already running.'}
     $installed=Test-Path -LiteralPath $target
+    $upgrade=$false
     if($installed){
         Assert-LocalPath $target $false
-        if((Get-FileHash -LiteralPath $target).Hash -cne $hash){throw 'Existing mod differs from this package. No changes made.'}
+        $installedHash=(Get-FileHash -LiteralPath $target).Hash
+        if($legacyHash -ne $hash -and $installedHash -eq $legacyHash){$upgrade=$true}
+        elseif($installedHash -ne $hash){throw 'Existing mod differs from this package and is not the known legacy r18 release. No changes made.'}
     }
-    if($CheckOnly){Write-Output "$Action verified | installed=$installed | SHA256=$hash | no launch";return}
+    if($CheckOnly){Write-Output "$Action verified | installed=$installed | upgradeRequired=$upgrade | SHA256=$hash | no launch";return}
     if($Action -eq 'Install'){
+        if($upgrade){Update-LegacyClient $target}
         if(!$installed){
             [IO.File]::Copy($package,$target)
             if((Get-FileHash -LiteralPath $target).Hash -cne $hash){throw 'Client installation checksum mismatch.'}
@@ -222,7 +246,7 @@ try{
         Write-Output 'Installed in r18 client. Use Start-Client.cmd.'
         return
     }
-    if(!$installed){throw 'Run Install-Client.cmd first.'}
+    if(!$installed -or $upgrade){throw 'Run Install-Client.cmd first.'}
     Set-Location -LiteralPath $client
     & $runtime.java ('@'+$launch)
     exit $LASTEXITCODE
