@@ -24,10 +24,12 @@ final class RemoteDispatch {
     private final IO io;
     private Future<?> pending;
     private RemoteOp.Result confirmed;
+    private boolean confirmedDurable;
     private boolean ended;
 
     RemoteDispatch(RemoteOp op,IO io){this.op=op;this.io=io;}
-    boolean uncertain(){return io.dispatched()&&confirmed==null;}
+    /** 已收到服务器结果但 CONFIRMED 记录尚未持久化时，动作仍是未知。 */
+    boolean uncertain(){return op.write()&&io.dispatched()&&!confirmedDurable;}
     RemoteOp.Result tick()throws Exception {
         if(ended){throw new IllegalStateException("联机动作已终止，禁止重发");}
         try{
@@ -35,7 +37,8 @@ final class RemoteDispatch {
             if(pending!=null){
                 if(!pending.isDone()){return null;}
                 pending.get();
-                if(confirmed!=null){ended=true;return confirmed;}
+                if(confirmed!=null){confirmedDurable=true;pending=null;ended=true;return confirmed;}
+                pending=null;
             }
             RemoteOp.Result result=io.poll();
             if(result==null){return null;}

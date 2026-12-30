@@ -28,6 +28,7 @@ $dependencies = @(
     '.minecraft\libraries\com\google\code\gson\gson\2.10.1\gson-2.10.1.jar',
     '.minecraft\libraries\com\google\guava\guava\17.0\guava-17.0.jar',
     '.minecraft\libraries\org\apache\logging\log4j\log4j-api\2.0-beta9-fixed\log4j-api-2.0-beta9-fixed.jar'
+    '.minecraft\libraries\io\netty\netty-all\4.0.10.Final\netty-all-4.0.10.Final.jar'
 ) | ForEach-Object { (Resolve-Path -LiteralPath (Join-Path $packDirectory $_)).Path }
 $dependencyClasspath = $dependencies -join [IO.Path]::PathSeparator
 $neiJar = Join-Path $packDirectory '.minecraft\versions\GT New Horizons 2.9.1\mods\NotEnoughItems-2.8.175-GTNH.jar'

@@ -1,15 +1,19 @@
 package org.betterautosteve.client;
 
 import org.betterautosteve.inventory.InteractionReach;
+import org.betterautosteve.inventory.GenericFluidPort;
+import org.betterautosteve.task.TaskConfiguration;
 import org.betterautosteve.task.TaskConfiguration.Endpoint;
 import java.nio.file.Path;
 import java.util.Collections;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
+import org.betterautosteve.task.WorkbenchTransaction;
 
 /** 机器可以并行加工，角色、步行输入和原生窗口在本轮始终只有一个所有者。 */
 final class RemoteRun {
@@ -56,20 +60,22 @@ final class RemoteRun {
         if(!running()){return;}
         if(schedule==null){
             if(!chain.tick()){return;}
-            schedule=new RemoteSchedule(chain.jobs(),chain.links(),chain.choices());
+            List<ChainPreflight.Job> jobs=chain.jobs();
+            schedule=new RemoteSchedule(jobs,chain.links(),chain.choices());
+            configureProtocol(jobs);
         }
         if(op==null){
             if(schedule.done()){phase="COMPLETED";reason="任务已完成 · 已确认 "+confirmed+" 次操作";return;}
             op=schedule.next();reason=schedule.status();
             if(op==null){return;}
-            if(op.kind!=RemoteOp.Kind.BAG&&(!worldKey.equals(op.item==null?op.fluid.worldKey:op.item.worldKey)
+                if(op.kind!=RemoteOp.Kind.BAG&&(!worldKey.equals(op.item==null?op.fluid.worldKey:op.item.worldKey)
                     ||op.dimension()!=dimension)){throw new IllegalStateException("端口不属于本次服务器或维度");}
         }
         RemoteOp.Result result;
         try{
             if(dispatch==null){
                 reason="正在靠近 · "+target()+schedule.status();
-                if(op.kind!=RemoteOp.Kind.BAG&&!arrived()){return;}
+                if(op.kind!=RemoteOp.Kind.BAG&&!serverReadAvailable()&&!arrived()){return;}
                 dispatch=begin(op,++sequence);actionTicks=0;
             }
             reason=target()+schedule.status();
@@ -87,6 +93,16 @@ final class RemoteRun {
         reason=schedule.status();
     }
     private RemoteDispatch begin(RemoteOp request,int serial)throws Exception {
+        if(request.kind==RemoteOp.Kind.READ){
+            final RemoteProtocolClient.Query query=request.item==null?RemoteProtocolClient.query(request.fluid):RemoteProtocolClient.query(request.item);
+            if(query!=null){
+                return new RemoteDispatch(request,new RemoteDispatch.IO(){
+                    public Future<?> record(String state,long moved){return files.submit(()->null);}
+                    public RemoteOp.Result poll()throws Exception{return serverRead(query,request);}
+                    public boolean dispatched(){return false;}
+                });
+            }
+        }
         RemoteActions actions=new RemoteActions(client,window);
         return new RemoteDispatch(request,new RemoteDispatch.IO(){
             public Future<?> record(String state,long moved){
@@ -96,6 +112,32 @@ final class RemoteRun {
             public RemoteOp.Result poll()throws Exception {return actions.poll(request);}
             public boolean dispatched(){return actions.dispatched();}
         });
+    }
+    private boolean serverReadAvailable(){
+        return op!=null&&op.kind==RemoteOp.Kind.READ&&RemoteProtocolClient.ready()
+                &&(op.item==null?RemoteProtocolClient.queryable(op.fluid):RemoteProtocolClient.queryable(op.item));
+    }
+    private RemoteOp.Result serverRead(RemoteProtocolClient.Query query,RemoteOp request){
+        RemoteProtocolClient.Snapshot snapshot=query.poll();
+        if(snapshot==null){return null;}
+        if(snapshot.status!=1){return new RemoteOp.Result(Collections.emptyList(),Collections.emptyMap(),Collections.emptyMap(),Collections.emptyMap(),0,snapshot.reason);}
+        Map<Integer,WorkbenchTransaction.Stack> slots=new LinkedHashMap<>();
+        for(RemoteProtocolClient.Row row:snapshot.slots.values()){
+            slots.put(row.slot,new WorkbenchTransaction.Stack(row.item,row.count,row.stackLimit,row.slotLimit));
+        }
+        Map<String,Long> fluids=new LinkedHashMap<>();GenericFluidPort.Tank tank=null;
+        for(RemoteProtocolClient.FluidRow row:snapshot.fluids){if(row.identity!=null){fluids.put(row.identity,(long)row.amount);}if(tank==null){tank=GenericFluidPort.Tank.fromIdentity(row.identity,row.amount,row.capacity);}}
+        return new RemoteOp.Result(Collections.emptyList(),slots,fluids,Collections.emptyMap(),0,null,tank);
+    }
+    private static void configureProtocol(List<ChainPreflight.Job> jobs){
+        List<TaskConfiguration.Endpoint> items=new ArrayList<>();List<GenericFluidPort.Address> fluids=new ArrayList<>();
+        for(ChainPreflight.Job job:jobs){
+            StationBindings station=job.stations;
+            if(station!=null){items.addAll(station.storageContainers);items.addAll(station.workbenches.values());items.addAll(station.furnaces.values());items.addAll(station.genericMachines.values());for(TaskConfiguration.Binding binding:station.bindings){items.add(binding.endpoint);}fluids.addAll(station.fluidStores());for(TaskConfiguration.FluidBinding binding:station.fluidBindings){fluids.add(binding.address);}}
+            for(org.betterautosteve.task.SerialRoute.Node node:job.route.nodes){if(node.item!=null){items.add(node.item);}if(node.fluid!=null){fluids.add(node.fluid);}if(node.collection!=null){items.addAll(node.collection.itemSlots);fluids.addAll(node.collection.fluidPorts);}}
+            if(job.route.receiver!=null){items.add(job.route.receiver);}
+        }
+        RemoteProtocolClient.configure(items,fluids);
     }
     private boolean arrived()throws Exception {
         if(walk==null){

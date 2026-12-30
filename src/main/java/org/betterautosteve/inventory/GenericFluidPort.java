@@ -90,6 +90,16 @@ public final class GenericFluidPort {
             this.registryName=registryName;this.nbt=nbt;this.amountMb=amountMb;this.capacityMb=capacityMb;
             identity=registryName==null?null:registryName.length()+":"+registryName+":"+nbt;
         }
+        /** 协议只读回执重建完整流体身份，不授予任何搬运权限。 */
+        public static Tank fromIdentity(String identity,int amountMb,int capacityMb){
+            if(identity==null){return new Tank(null,null,0,capacityMb);}
+            int colon=identity.indexOf(':');
+            if(colon<1){throw new IllegalArgumentException("流体身份缺少长度前缀");}
+            int length=Integer.parseInt(identity.substring(0,colon));
+            int start=colon+1,end=start+length;
+            if(length<1||end>=identity.length()||identity.charAt(end)!=':'){throw new IllegalArgumentException("流体身份长度前缀错误");}
+            return new Tank(identity.substring(start,end),identity.substring(end+1),amountMb,capacityMb);
+        }
         /** 仅从实际观察扣除已预留量，不改变原始身份与物理容量。 */
         public Tank available(int amount){
             if(amount<1||amount>amountMb){throw new IllegalArgumentException("可用流体量须在实际库存范围内");}

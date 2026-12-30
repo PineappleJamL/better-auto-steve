@@ -31,6 +31,7 @@ public final class RemoteDispatchTest {
         assert d.tick()==null&&d.tick()==null&&f.calls==0;
         f.pending.complete(null);
         assert d.tick()==null&&d.tick()==null&&f.calls==1;
+        assert d.uncertain();
         f.pending.complete(null);
         assert d.tick().moved==2;
         try{d.tick();throw new AssertionError();}catch(IllegalStateException expected){assert f.calls==1;}

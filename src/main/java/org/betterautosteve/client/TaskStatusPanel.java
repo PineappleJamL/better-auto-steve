@@ -44,6 +44,7 @@ public final class TaskStatusPanel {
     private Map<?,?> lastRuntime;
     private String lastMovementWait;
     private String lastHostError;
+    private String lastProtocol;
     private List<String> content=Collections.emptyList(),lines=Collections.emptyList();
     private boolean visible,disabled,reported,pauseQueued;
     private int pauseAttempts,retryTicks,fontHeight=9,titleColor=MonitorStyle.BLUE,width=-1,height=-1,left,top,panelWidth,panelHeight;
@@ -103,9 +104,10 @@ public final class TaskStatusPanel {
             String reason=text(runtime,"reason");
             String hostError=text(source,"commandError");if(hostError.isEmpty()){hostError=text(source,"hostError");}
             String movement=hostError.isEmpty()?text(source,"movementWait"):"";
-            if(!runtime.equals(lastRuntime)||!movement.equals(lastMovementWait)||!Objects.equals(reason,lastReason)||!Objects.equals(hostError,lastHostError)) {
+            String protocol=RemoteProtocolClient.status();
+            if(!runtime.equals(lastRuntime)||!movement.equals(lastMovementWait)||!Objects.equals(reason,lastReason)||!Objects.equals(hostError,lastHostError)||!Objects.equals(protocol,lastProtocol)) {
                 lastMovementWait=movement;
-                lastRuntime=runtime;lastReason=reason;lastHostError=hostError;content=serial?describeSerial(runtime,hostError):describe(runtime,hostError);width=-1;
+                lastRuntime=runtime;lastReason=reason;lastHostError=hostError;lastProtocol=protocol;content=serial?describeSerial(runtime,hostError):describe(runtime,hostError);width=-1;
                 if(!movement.isEmpty()&&content.size()>1){
                     List<String> waiting=new ArrayList<>(content);
                     if(serial){waiting.remove(waiting.size()-1);waiting.add(1,movement);}
@@ -173,9 +175,9 @@ public final class TaskStatusPanel {
         String phase=text(runtime,"phase"),status;
         titleColor=statusColor(phase,hostError);
         if("IDLE".equals(phase) || (runtime.get("taskId")==null && !"COMPLETED".equals(phase))){
-            if(!hostError.isEmpty()){return Collections.unmodifiableList(Arrays.asList("Better Auto Steve · 入口暂不可用","原因："+reason(hostError)));}
+            if(!hostError.isEmpty()){List<String> idle=new ArrayList<>();idle.add("Better Auto Steve · 入口暂不可用");addProtocol(idle);idle.add("原因："+reason(hostError));return Collections.unmodifiableList(idle);}
             titleColor=MonitorStyle.BLUE;
-            return Collections.singletonList("Better Auto Steve · 待命");
+            List<String> idle=new ArrayList<>();idle.add("Better Auto Steve · 待命");addProtocol(idle);return Collections.unmodifiableList(idle);
         }
         if("BLOCKED".equals(phase)){status="已停止";}
         else if("PAUSED".equals(phase)){status="已暂停";}
@@ -191,6 +193,7 @@ public final class TaskStatusPanel {
         String action=text(runtime,"currentAction");
         if("WRITE_CHECKPOINT".equals(phase) || "WRITE_PENDING".equals(phase) || "WRITE_CONFIRMED".equals(phase)){action=action+"（等待保存确认）";}
         result.add("当前："+(action.isEmpty()?status:clean(action)));
+        addProtocol(result);
         String target=text(runtime,"currentTarget");if(!target.isEmpty()){result.add("目标："+clean(target));}
         // 回执数与预计量不能证明确认写成功；只展示协调器明确发布的确认结果。
         String confirmed=text(runtime,"lastConfirmedResult");result.add("最近："+(confirmed.isEmpty()?"尚无已确认结果":clean(confirmed)));
@@ -212,7 +215,7 @@ public final class TaskStatusPanel {
         String phase=text(route,"phase");
         titleColor=statusColor(phase,hostError);
         List<String> result=new ArrayList<String>();
-        result.add("Better Auto Steve · 操作路线");result.add("已完成 "+route.get("rounds")+" 轮");
+        result.add("Better Auto Steve · 操作路线");addProtocol(result);result.add("已完成 "+route.get("rounds")+" 轮");
         if(hostError.isEmpty()){
             for(String detail:SerialRouteStatus.lines(route)){result.add(detail.startsWith("缺料 ")?clean(detail):reason(detail));}
         }else{result.add(reason(hostError));}
@@ -284,7 +287,8 @@ public final class TaskStatusPanel {
                 .replace("WAL","确认记录").replace("运行停止：", ""));
     }
     private static String text(Map<?,?> source,String key){Object value=source==null?null:source.get(key);return value instanceof String?(String)value:"";}
-    private void clear(){visible=false;content=Collections.emptyList();lines=Collections.emptyList();lastRuntime=null;lastReason=null;lastHostError=null;width=-1;}
+    private static void addProtocol(List<String> lines){if(RemoteProtocolClient.state()!=0){lines.add("协议："+clean(RemoteProtocolClient.status()));}}
+    private void clear(){visible=false;content=Collections.emptyList();lines=Collections.emptyList();lastRuntime=null;lastReason=null;lastHostError=null;lastProtocol=null;width=-1;}
     private void disable(Throwable error){boolean first=!disabled&&!reported;disabled=true;retryTicks=0;clear();if(first&&log!=null){log.error("Better Auto Steve小面板已停用；将在客户端tick通知并请求暂停。",error);}}
     private void reportFailure(){
         if(!reported){reported=true;try{access.notice("Better Auto Steve小面板不可用，正在请求暂停任务；请核对任务状态。");}catch(Exception | LinkageError ignored){/* 通知失败不递归，原错误仅记录一次。 */}}

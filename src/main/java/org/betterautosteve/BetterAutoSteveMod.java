@@ -22,6 +22,8 @@ import java.nio.file.Files;
 import java.io.IOException;
 import org.apache.logging.log4j.Logger;
 import net.minecraftforge.common.MinecraftForge;
+import org.betterautosteve.network.RemoteProtocol;
+import org.betterautosteve.client.RemoteProtocolClient;
 
 @Mod(modid = "betterautosteve", name = "Better Auto Steve",
         version = "0.1.1", acceptedMinecraftVersions = "[1.7.10]",
@@ -38,11 +40,13 @@ public final class BetterAutoSteveMod {
     public void preInit(FMLPreInitializationEvent event) {
         log = event.getModLog();
         directory = event.getModConfigurationDirectory().toPath().resolve("gtnhwalking").resolve("snapshots");
+        RemoteProtocol.initialize();
     }
 
     @EventHandler
     public void init(FMLInitializationEvent event) {
         if (!event.getSide().isClient()) { return; }
+        RemoteProtocolClient.initialize();
         ModContainer nei = Loader.instance().getIndexedModList().get("NotEnoughItems");
         String unavailableReason = null;
         if (nei == null || !SUPPORTED_NEI.equals(nei.getVersion())) {

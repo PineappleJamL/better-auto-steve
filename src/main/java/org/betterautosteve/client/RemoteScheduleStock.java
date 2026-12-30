@@ -39,11 +39,12 @@ final class RemoteScheduleStock {
         Set<String> whole=new LinkedHashSet<>();
         for(StationBindings saved:stations){
             for(Address at:saved.fluidStores()){
-                whole.add(at.physicalOwnerId());tanks.putIfAbsent(at.physicalOwnerId(),at);
+                String key=fluidKey(at);
+                whole.add(key);tanks.putIfAbsent(key,at);
             }
         }
         storage.fluids.values().forEach(binding->{
-            String key=binding.address.physicalOwnerId();
+            String key=fluidKey(binding.address);
             tanks.putIfAbsent(key,binding.address);
             if(!whole.contains(key)){restricted.computeIfAbsent(key,k->new LinkedHashSet<>()).add(binding.fluidIdentity);}
         });
@@ -53,7 +54,7 @@ final class RemoteScheduleStock {
                 if(n.kind==SerialRoute.Kind.ITEM_OUTPUT){authorize(n.item,true);}
                 if(n.kind==SerialRoute.Kind.FLUID_OUTPUT){output(n.fluid,n.identity);}
                 if(n.kind==SerialRoute.Kind.FLUID_INPUT){
-                    readInputs.putIfAbsent(n.fluid.physicalOwnerId(),new RemoteOp(Kind.READ,null,n.fluid,n.identity,1,null));
+                    readInputs.putIfAbsent(fluidKey(n.fluid),new RemoteOp(Kind.READ,null,n.fluid,n.identity,1,null));
                 }
                 if(n.collection!=null){
                     n.collection.itemSlots.forEach(e->authorize(e,true));
@@ -74,8 +75,10 @@ final class RemoteScheduleStock {
         visits.add(new RemoteOp(Kind.BAG,null,null,null,0,null));
     }
 
+    static String fluidKey(Address at){return at.physicalOwnerId()+":"+at.side;}
+
     private void output(Address at,String id){
-        String key=at.physicalOwnerId();
+        String key=fluidKey(at);
         if(tanks.putIfAbsent(key,at)==null||restricted.containsKey(key)){
             restricted.computeIfAbsent(key,k->new LinkedHashSet<>()).add(id);
         }
@@ -112,7 +115,7 @@ final class RemoteScheduleStock {
                 }
             }
         }else if(op.fluid!=null){
-            String key=op.fluid.physicalOwnerId();
+            String key=fluidKey(op.fluid);
             if(op.kind==Kind.FLUID_FEED||op.kind==Kind.READ&&op.amount==1){
                 if(op.kind==Kind.READ&&result.tank!=null){inputs.put(key,result.tank);}
                 else{inputs.remove(key);}
@@ -127,7 +130,7 @@ final class RemoteScheduleStock {
     }
 
     Stack at(Endpoint at){return observed.get(at.stockSlotId());}
-    Map<String,Long> at(Address at){return liquids.getOrDefault(at.physicalOwnerId(),Collections.emptyMap());}
+    Map<String,Long> at(Address at){return liquids.getOrDefault(fluidKey(at),Collections.emptyMap());}
     Map<String,Long> carried(){
         Map<String,Long> items=new LinkedHashMap<>();
         for(Stack stack:bag){if(stack.count>0){items.merge(stack.item,(long)stack.count,Math::addExact);}}

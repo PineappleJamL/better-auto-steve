@@ -53,7 +53,7 @@ final class RemoteSchedulePlan {
             for(SerialRoute.Node node:job.route.nodes){
                 long used=result.inputFluidCredits.getOrDefault(node.id,0L);
                 if(used>0){
-                    String key=node.fluid.physicalOwnerId();
+                    String key=RemoteScheduleStock.fluidKey(node.fluid);
                     Tank current=inputs.get(key);
                     if(current==null||used>current.amountMb){throw new IllegalStateException("输入罐预留超出实际余量");}
                     if(used==current.amountMb){inputs.remove(key);}
@@ -173,7 +173,7 @@ final class RemoteSchedulePlan {
             this.job=job;this.budget=budget;
             for(WorkbenchSelection selection:choices.getOrDefault(job.scope,Collections.emptyList())){benches.put(selection.nodeId,selection);}
         }
-        @Override public Tank inputTank(SerialRoute.Node node){return budget.inputs.get(node.fluid.physicalOwnerId());}
+        @Override public Tank inputTank(SerialRoute.Node node){return budget.inputs.get(RemoteScheduleStock.fluidKey(node.fluid));}
         @Override public Map<String,Long> borrowedCatalysts(ExecutionPlan.Node recipe){
             if(recipe.catalysts.isEmpty()){return Collections.emptyMap();}
             Map<String,Long> borrowed=new LinkedHashMap<>(recipe.catalysts);

@@ -3188,17 +3188,22 @@ public final class TaskRuntimeHost implements AutoCloseable {
             catch(ClassNotFoundException absent){return;}
             Object mc=minecraftType.getMethod("getMinecraft").invoke(null);
             boolean single=Boolean.TRUE.equals(call(mc,"isSingleplayer","func_71356_B"));
-            if(single){return;}
+            if(single){
+                if(hasRemoteContext()){stopRemoteContext("已切换到单人世界");publish(null);}
+                return;
+            }
             Object nextPlayer=field(mc,"thePlayer","field_71439_g"),nextWorld=field(mc,"theWorld","field_71441_e");
-            if(nextPlayer==null||nextWorld==null){stopRemoteContext("远程服务器连接已断开");return;}
+            if(nextPlayer==null||nextWorld==null){stopContext("远程服务器连接已断开",server!=null);publish(null);return;}
             Object data=call(mc,"getCurrentServerData","func_147104_D");
             String address=data==null?null:String.valueOf(field(data,"serverIP","field_78845_b"));
             String uuid=String.valueOf(call(nextPlayer,"getUniqueID","func_110124_au"));
-            if(address==null||address.trim().isEmpty()||"null".equalsIgnoreCase(address)){return;}
+            if(address==null||address.trim().isEmpty()||"null".equalsIgnoreCase(address)){
+                stopContext("远程服务器地址暂不可用",server!=null);publish(null);return;
+            }
             String key=RemoteContext.key(address,uuid);
             if(server!=null||remoteServerKey!=null&&!remoteServerKey.equals(key)
                     ||player!=null&&player!=nextPlayer||world!=null&&world!=nextWorld){
-                stopRemoteContext("远程服务器或账号已变化");
+                stopContext("远程服务器或账号已变化",server!=null&&!hasRemoteContext());
             }
             if(remoteServerKey==null){
                 Path folder=RemoteContext.directory(instance,key);
@@ -3221,13 +3226,36 @@ public final class TaskRuntimeHost implements AutoCloseable {
         }
     }
 
+    private boolean hasRemoteContext(){
+        return remoteServerKey!=null||remoteRun!=null||remoteConfiguration!=null;
+    }
     private void stopRemoteContext(String reason){
-        if(remoteServerKey==null){return;}
+        stopContext(reason,false);
+    }
+    private void stopContext(String reason,boolean allowIntegrated){
+        if(!hasRemoteContext()&&!(allowIntegrated&&server!=null)){return;}
         if(remoteRun!=null&&remoteRun.running()){remoteRun.stop(reason,true);}
         if(remoteConfiguration!=null){remoteConfiguration.abandon();}
+        revokeContextAuthority(reason);
+        if(serialRecipeSave!=null){
+            if(serialRecipeSave.writing==null){serialRecipeSave.result.completeExceptionally(new IllegalStateException(reason));}
+            else if(!serialRecipeSave.writing.isDone()){serialRecipeSave.writing.cancel(false);}
+            serialRecipeSave=null;
+        }
         remoteRun=null;remoteConfiguration=null;remoteServerKey=null;
-        owner=null;player=null;world=null;ready=null;episode=null;publishedEpisode=null;hostState="WAITING_WORLD";hostError=reason;
-        configurationLease=null;configurationAcknowledged=null;nativeWindow=null;nativeWindowPending=null;
+        serialRun=null;serialPort=null;serialMode=false;serialInputEpisode=null;serialFailure="";monitor=null;
+        clearSupplyState();clearBindingReview();
+        treeCloseStatus=Collections.emptyMap();
+        adapter=null;workbench=null;passiveFurnace=null;furnaceFeed=null;logisticsInventory=null;fluidTransfer=null;
+        workspaceOrigin=null;walkFeedback=null;clientWalkId=null;navigator=null;serverObservationSequence=0;
+        recoveryCachedEnvelope=null;recoveryCachedSummary=Collections.emptyMap();recoveryPlanCache=null;persistedPlanCache=null;recoveryPlanData=Collections.emptyMap();
+        nativeWindow=null;nativeWindowPending=null;nativeWindowTicket=null;nativeWindowClosing=false;nativeWindowSave=false;
+        nativeCollectionSlots=Collections.emptyList();nativeCatalystSelection=-1;nativeWindowFailure="";
+        catalystTransfer=null;
+        if(loading!=null&&!loading.isDone()){loading.cancel(false);}
+        server=null;owner=null;player=null;world=null;ready=null;episode=null;publishedEpisode=null;loading=null;
+        replacementDurable=false;runtimeTaskPresent=false;replacementPlayer=null;replacementWorld=null;blocked=false;contextRecovery=false;contextReloadRequired=false;contextRetryTicks=0;
+        runtime=createRuntime();hostState="WAITING_WORLD";hostError=reason;published=Collections.emptyMap();publishedSupplyUi=null;
     }
     private void walkingClientTick() {
         WalkRequest request = walkRequest;

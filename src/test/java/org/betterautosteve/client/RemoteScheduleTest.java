@@ -4,6 +4,7 @@ import org.betterautosteve.client.ChainPreflight.Job;
 import org.betterautosteve.client.RemoteOp.Kind;
 import org.betterautosteve.plan.ExecutionPlan;
 import org.betterautosteve.inventory.GenericFluidPort.Address;
+import org.betterautosteve.inventory.GenericFluidPort.Tank;
 import org.betterautosteve.inventory.GenericFluidTransfer.Contents;
 import org.betterautosteve.task.CatalystRouteBindings;
 import org.betterautosteve.task.SerialRecipeConfiguration.Capacity;
@@ -18,6 +19,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.lang.reflect.Constructor;
 
 /** 由窗口回执逐步驱动，不连接游戏。 */
 public final class RemoteScheduleTest {
@@ -229,6 +231,42 @@ public final class RemoteScheduleTest {
         schedule.accept(ok(1,stack("empty",1),stack("plate",1)));
         check(schedule.next()==null&&schedule.done(),"流体配方已收齐");
     }
+    private static void fluidSides()throws Exception{
+        String water="5:water:null",oil="3:oil:null";
+        Address left=new Address("world",0,4,4,1,0),right=new Address("world",0,4,4,1,1);
+        Endpoint output=at(4,1);
+        Map<String,Long> fluids=new LinkedHashMap<>();fluids.put(water,1000L);fluids.put(oil,500L);
+        ExecutionPlan.Node recipe=new ExecutionPlan.Node(0,"dual-fluid","plate",1,1,Collections.emptyMap(),Collections.emptyMap(),
+                fluids,Collections.emptyList(),true);
+        Map<String,Capacity> limits=new LinkedHashMap<>();
+        limits.put(SerialRecipeConfiguration.fluidKey(left,water),Capacity.fluid(4000));
+        limits.put(SerialRecipeConfiguration.fluidKey(right,oil),Capacity.fluid(4000));
+        limits.put(SerialRecipeConfiguration.itemKey(output,"plate"),Capacity.item(64,64));
+        Job job=machine(recipe,Arrays.asList(
+                new SerialRoute.Node("water",SerialRoute.Kind.FLUID_INPUT,water,1000,null,left),
+                new SerialRoute.Node("oil",SerialRoute.Kind.FLUID_INPUT,oil,500,null,right),
+                new SerialRoute.Node("out",SerialRoute.Kind.ITEM_OUTPUT,"plate",1,output,null)),limits);
+        RemoteScheduleStock stock=new RemoteScheduleStock(Collections.singletonList(job));
+        RemoteOp first=null,second=null;
+        while(!stock.visits.isEmpty()){
+            RemoteOp visit=stock.visits.removeFirst();
+            if(visit.fluid!=null){if(first==null){first=visit;}else{second=visit;break;}}
+        }
+        check(first.kind==Kind.READ&&second.kind==Kind.READ,"同坐标不同 side 都必须生成独立 READ");
+        check(first.fluid.side==0&&second.fluid.side==1,"READ 必须保留各自 side");
+        stock.update(first,new RemoteOp.Result(Collections.emptyList(),Collections.emptyMap(),Collections.emptyMap(),Collections.emptyMap(),
+                0,null,tank(water,1000)));
+        stock.update(second,new RemoteOp.Result(Collections.emptyList(),Collections.emptyMap(),Collections.emptyMap(),Collections.emptyMap(),
+                0,null,tank(oil,500)));
+        check(stock.inputs.size()==2,"同坐标不同 side 的输入罐不得覆盖");
+        check(stock.inputs.get(RemoteScheduleStock.fluidKey(left)).amountMb==1000
+                &&stock.inputs.get(RemoteScheduleStock.fluidKey(right)).amountMb==500,"两个 side 分别保存服务端回执");
+    }
+    private static Tank tank(String identity,int amount)throws Exception{
+        int split=identity.indexOf(':');String name=identity.substring(split+1,identity.indexOf(':',split+1));
+        Constructor<Tank> constructor=Tank.class.getDeclaredConstructor(String.class,String.class,int.class,int.class);
+        constructor.setAccessible(true);return constructor.newInstance(name,"null",amount,4000);
+    }
     private static void catalyst(){
         Endpoint slot=Endpoint.inventory("world",0,8,4,0,3,0,1),input=slot.inventorySlot(3,1,1),out=slot.inventorySlot(3,2,1);
         Endpoint circuit=Endpoint.block("world",0,8,4,0,"gt-virtual-circuit",1,0,-1);
@@ -296,7 +334,7 @@ public final class RemoteScheduleTest {
     }
     public static void main(String[] args)throws Exception{
         unavailable(true,false);unavailable(false,false);unavailable(false,true);
-        parallel(false);parallel(true);supply();workbench();fluid(false);fluid(true);catalyst();candidatePool();
+        parallel(false);parallel(true);supply();workbench();fluid(false);fluid(true);fluidSides();catalyst();candidatePool();
         System.out.println("RemoteScheduleTest passed");
     }
 }
