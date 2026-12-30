@@ -122,6 +122,19 @@ final class RemoteWindow {
         return Collections.unmodifiableList(values);
     }
 
+    /** 只核对实际可触及的半箱，整箱授权、槽序和运动目标始终沿用原来的双箱端点。 */
+    static Endpoint visibleChestHalf(Object game,Object actor,Endpoint pair){
+        if(pair.doubleChestAxis==0){return null;}
+        for(int half=0;half<2;half++){
+            int px=pair.x+(pair.doubleChestAxis==1?half:0);
+            int pz=pair.z+(pair.doubleChestAxis==2?half:0);
+            if(InteractionReach.canReachClient(game,actor,px,pair.y,pz)){
+                return Endpoint.inventory(pair.worldKey,pair.dimension,px,pair.y,pz,27,0,-1);
+            }
+        }
+        return null;
+    }
+
     Frame open(RemoteOp request)throws Exception {
         if(request==null||(request.item==null)==(request.fluid==null)){
             throw new IllegalArgumentException("联机窗口缺少唯一物品或流体端点");
@@ -407,7 +420,9 @@ final class RemoteWindow {
             if(!chest){
                 throw new IllegalStateException("双箱授权端点不是当前箱子");
             }
-            VanillaDoubleChest current=VanillaDoubleChest.find(world,tile,expectedItem);
+            if(!expectedItem.includesBlock(x,y,z)){throw new IllegalStateException("开窗方块不属于授权双箱");}
+            Endpoint clicked=Endpoint.inventory(expectedItem.worldKey,expectedItem.dimension,x,y,z,27,0,-1);
+            VanillaDoubleChest current=VanillaDoubleChest.find(world,tile,clicked);
             if(current==null||current.anchor.doubleChestAxis!=expectedItem.doubleChestAxis
                     ||!current.anchor.physicalInventoryId().equals(expectedItem.physicalInventoryId())){
                 throw new IllegalStateException("原版双箱连接或方向已变化");

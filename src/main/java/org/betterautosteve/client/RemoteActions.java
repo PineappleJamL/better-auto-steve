@@ -10,7 +10,6 @@ import org.betterautosteve.client.RemoteOp.Kind;
 import org.betterautosteve.client.RemoteOp.Result;
 import org.betterautosteve.client.RemoteWindow.Cell;
 import org.betterautosteve.client.RemoteWindow.Frame;
-import org.betterautosteve.inventory.GenericFluidPort.Tank;
 import org.betterautosteve.inventory.GenericFluidTransfer.Contents;
 import org.betterautosteve.inventory.RemoteGtCarrier;
 import org.betterautosteve.task.WorkbenchTransaction;
@@ -18,7 +17,7 @@ import org.betterautosteve.task.WorkbenchTransaction.Stack;
 
 /** 每个实例仅承接一条已到站动作。第一个点击发出前锁定，不对未知结果再次派发。 */
 final class RemoteActions {
-    private enum Stage { START, FINISH, CIRCUIT_WAIT, CARRIER, LIQUID_WAIT, EMPTY_GRID, PLACE, CRAFTED, RETURNS }
+    private enum Stage { START, FINISH, CIRCUIT_WAIT, EMPTY_GRID, PLACE, CRAFTED, RETURNS }
     private final RemoteWindow window;
     private final ArrayDeque<Click> queue=new ArrayDeque<>();
     private Stage stage=Stage.START;
@@ -30,28 +29,23 @@ final class RemoteActions {
     private int wait,previousCircuit,nextCircuit;
     private Object widget;
     private RemoteGtCarrier carriers;
-    private Tank before;
-    private Stack filled,carrier;
     private final Stack[] expectedGrid=new Stack[9];
     private List<Integer> sources;
     private final String[] materials=new String[9];
     private int nextCell;
 
-    RemoteActions(Object minecraft,RemoteWindow window){this.window=window;}
+    RemoteActions(RemoteWindow window){this.window=window;}
     boolean dispatched(){return dispatched;}
 
     Result poll(RemoteOp action)throws Exception {
         if(failed||op!=null&&action!=op){throw new IllegalStateException("联机动作已中断或被替换，禁止重发");}
+        if(action.kind!=Kind.CRAFT&&action.kind!=Kind.CIRCUIT&&action.kind!=Kind.INSTALL&&action.kind!=Kind.RETURN){throw new IllegalStateException("普通物流必须由服务器核验并执行");}
         op=action;
         try{return advance();}
         catch(Exception|LinkageError error){failed=true;throw error;}
     }
     private Result advance()throws Exception {
         if(finished!=null){return close();}
-        if(op.kind==Kind.BAG){
-            finished=snapshot(null,null,null);
-            return finished;
-        }
         Frame frame;
         if(!opened){
             frame=window.open(op);
@@ -67,15 +61,11 @@ final class RemoteActions {
         if(queue.isEmpty()){
             switch(stage){
                 case START:
-                    if(op.kind==Kind.READ){return complete(frame,null);}
                     if(op.kind==Kind.CIRCUIT){return circuit(frame);}
                     if(op.kind==Kind.CRAFT){return prepareCraft(frame);}
-                    if(op.fluid!=null){return liquid(frame);}
                     return item(frame);
                 case FINISH:return complete(frame,null);
                 case CIRCUIT_WAIT:return circuit(frame);
-                case CARRIER:return pressLiquid(frame);
-                case LIQUID_WAIT:return confirmLiquid(frame);
                 case EMPTY_GRID:case RETURNS:return emptyGrid(frame);
                 case PLACE:return place(frame);
                 case CRAFTED:return crafted(frame);
@@ -95,7 +85,7 @@ final class RemoteActions {
     private Result complete(Frame frame,String reason)throws Exception {
         require(frame.cursor.count==0,"操作结束时光标仍有物品");
         if(reason!=null&&dispatched){throw new IllegalStateException(reason);}
-        finished=snapshot(frame,before,reason);
+        finished=snapshot(frame,reason);
         return close();
     }
     private RemoteGtCarrier carriers()throws Exception {
@@ -107,31 +97,22 @@ final class RemoteActions {
         Contents liquid=carriers().contents(raw);
         if(liquid!=null){liquid.record(contents,stack.item);}
     }
-    private Result snapshot(Frame frame,Tank tank,String reason)throws Exception {
+    private Result snapshot(Frame frame,String reason)throws Exception {
         Map<Integer,Stack> slots=new LinkedHashMap<>();
         Map<String,Long> fluids=new LinkedHashMap<>();
         Map<String,Contents> contents=new LinkedHashMap<>();
-        List<Stack> bag=frame==null?window.bag():frame.bag;
+        List<Stack> bag=frame.bag;
         List<Object> raw=window.rawBag();
         require(bag.size()==36&&raw.size()==36,"未同步完整主背包");
         for(int n=0;n<36;n++){content(contents,bag.get(n),raw.get(n));}
-        if(frame!=null&&op.fluid!=null&&reason==null){
-            if(op.kind==Kind.READ){
-                boolean input=op.amount==1;
-                RemoteGt.Liquid liquid=RemoteGt.liquid(frame,input);
-                if(liquid==null||!liquid.allowed){reason="未同步可用的原生液格或方向未开放";}
-                else{tank=liquid.snapshot(op.fluid,op.identity,input).tanks.get(0);}
-            }
-            if(tank!=null&&tank.amountMb>0){fluids.put(tank.identity,(long)tank.amountMb);}
-        }else if(frame!=null&&op.item!=null&&op.kind!=Kind.CRAFT&&op.kind!=Kind.CIRCUIT){
+        if(op.kind==Kind.INSTALL||op.kind==Kind.RETURN){
             for(Cell cell:frame.cells){
                 if(cell.player||cell.phantom||!cell.enabled||cell.index<0||frame.machine(cell.index)!=cell){continue;}
-                if(cell.stack.count>0&&!cell.canTake()&&op.kind==Kind.READ){continue;}
                 slots.put(cell.index,cell.stack);
                 content(contents,cell.stack,cell.raw);
             }
         }
-        return new Result(bag,slots,fluids,contents,moved,reason,tank);
+        return new Result(bag,slots,fluids,contents,moved,reason);
     }
     private static void require(boolean ok,String message){
         if(!ok){throw new IllegalStateException(message);}
@@ -221,7 +202,7 @@ final class RemoteActions {
     private Result item(Frame frame)throws Exception {
         Cell machine=frame.machine(op.item.slot);
         if(machine==null){return complete(frame,"服务器未提供已绑定槽 "+op.item.slot);}
-        boolean input=op.kind==Kind.FEED||op.kind==Kind.INSTALL;
+        boolean input=op.kind==Kind.INSTALL;
         Cell source=null,target=machine;
         if(input){
             for(int i=0;i<36;i++){
@@ -258,69 +239,6 @@ final class RemoteActions {
         RemoteGt.press(widget,button);
         return null;
     }
-    static boolean fluidAmount(int n,int available,long request){return n>0&&n<=available&&n<=request;}
-    private Result liquid(Frame frame)throws Exception {
-        boolean input=op.kind==Kind.FLUID_FEED;
-        RemoteGt.Liquid liquid=RemoteGt.liquid(frame,input);
-        if(liquid==null||!liquid.allowed){return complete(frame,"原生窗口未开放对应液格");}
-        if(!liquid.modern){return complete(frame,"旧版液格采用本地预测，无法核实服务端装液回执");}
-        before=liquid.snapshot(op.fluid,op.identity,input).tanks.get(0);
-        if(!input&&!op.identity.equals(before.identity)){return complete(frame,null);}
-        if(input&&before.amountMb>0&&!op.identity.equals(before.identity)){return complete(frame,"输入罐内已有其它流体");}
-        int available=input?before.capacityMb-before.amountMb:before.amountMb;
-        if(available==0){return complete(frame,input?"输入罐已满":null);}
-        Cell source=null;
-        boolean space=false;
-        for(int i=0;i<36;i++){
-            Cell cell=frame.bag(i);
-            if(cell==null||cell.stack.count==0||!cell.canTake()){continue;}
-            RemoteGtCarrier.Change change=carriers().exchange(cell.raw,liquid.sample,op.identity,input,(int)Math.min((long)available,op.amount));
-            if(change==null||!fluidAmount(change.amount,available,op.amount)||change.amount<=moved){continue;}
-            Stack result=RemoteWindow.describe(change.after,64);
-            if(result.count!=1||result.item.equals(cell.stack.item)){continue;}
-            if(cell.stack.count>1&&(destination(frame,result,1)==null||!cell.accepts(cell.raw))){space=true;continue;}
-            source=cell;carrier=cell.stack;filled=result;moved=change.amount;
-        }
-        if(source==null){return complete(frame,space?"背包没有放置交换后容器的空间":"没有能按本次用量安全操作的流体容器");}
-        // 先在背包里拆出恰好一件，禁止原生控件把多件的返还物塞入满背包。
-        int count=carrier.count,half=(count+1)/2;
-        queue.add(new Click(source,count==1?0:1,carrier.item,count,count-half,0,half));
-        for(int k=0;k<half-1;k++){
-            queue.add(new Click(source,1,carrier.item,count-half+k,count-half+k+1,half-k,half-k-1));
-        }
-        stage=Stage.CARRIER;widget=liquid.widget;
-        return null;
-    }
-    private Result pressLiquid(Frame frame)throws Exception {
-        boolean input=op.kind==Kind.FLUID_FEED;
-        RemoteGt.Liquid liquid=RemoteGt.liquid(frame,input);
-        require(liquid!=null&&liquid.widget==widget&&liquid.allowed&&matches(frame.cursor,carrier.item,1)
-                &&destination(frame,filled,1)!=null,"液格、容器或背包余位发生变化");
-        Tank current=liquid.snapshot(op.fluid,op.identity,input).tanks.get(0);
-        require(current.capacityMb==before.capacityMb&&current.amountMb==before.amountMb
-                &&java.util.Objects.equals(current.identity,before.identity),"交换前罐内液体已变化");
-        RemoteGt.press(widget,1);
-        stage=Stage.LIQUID_WAIT;wait=0;
-        return null;
-    }
-    private Result confirmLiquid(Frame frame)throws Exception {
-        boolean input=op.kind==Kind.FLUID_FEED;
-        RemoteGt.Liquid liquid=RemoteGt.liquid(frame,input);
-        require(liquid!=null&&liquid.widget==widget,"原生液格在交换后变化");
-        Tank current=liquid.snapshot(op.fluid,op.identity,input).tanks.get(0);
-        long amount=before.amountMb+(input?moved:-moved);
-        boolean old=matches(frame.cursor,carrier.item,1),updated=matches(frame.cursor,filled.item,1);
-        require((old||updated)&&current.capacityMb==before.capacityMb
-                &&(current.amountMb==0||op.identity.equals(current.identity))
-                &&(current.amountMb==amount||current.amountMb==before.amountMb),"液格或光标同步结果与目标不符");
-        if(old||current.amountMb!=amount){require(++wait<=200,"未收到容器与罐内液量的完整回执");return null;}
-        Cell destination=destination(frame,filled,1);
-        require(destination!=null,"容器交换后背包可用位置变化");
-        queue.add(new Click(destination,0,filled.item,destination.stack.count,destination.stack.count+1,1,0));
-        before=current;stage=Stage.FINISH;
-        return null;
-    }
-
     private Result prepareCraft(Frame frame)throws Exception {
         Cell[] grid=RemoteGt.grid(frame);
         if(grid==null||op.recipe==null){return complete(frame,"无法核实工作台九宫格或结果槽");}

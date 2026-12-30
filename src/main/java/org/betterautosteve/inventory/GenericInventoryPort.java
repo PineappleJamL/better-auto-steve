@@ -909,7 +909,8 @@ public final class GenericInventoryPort {
         private final int[] visible;
         RemoteOutputRead(Endpoint point,boolean permission)throws ReflectiveOperationException {
             begin();check(point);requireContents();
-            if(!remoteStock||!endpoint(point)||point.inventorySlots<1||point.hasDrawerSource()){
+            // 服务端到站复核可使用普通端口，此时 resolveStation 逐次核对真实距离与本地使用权限。
+            if(!endpoint(point)||point.inventorySlots<1||point.hasDrawerSource()){
                 throw new RemoteUnavailableException("远端输出缺少精确物理槽");
             }
             this.point=point;this.permission=permission;

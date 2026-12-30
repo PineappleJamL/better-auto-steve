@@ -17,7 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** 每轮只接纳本次访问的原生窗口。库存去重按物理槽，实际操作仍带原绑定。 */
+/** 每轮只接纳本次核验的库存回执。库存去重按物理槽，实际操作仍带原绑定。 */
 final class RemoteScheduleStock {
     final ArrayDeque<RemoteOp> visits=new ArrayDeque<>();
     private final Map<String,Map<Integer,Endpoint>> views=new LinkedHashMap<>();
@@ -49,6 +49,7 @@ final class RemoteScheduleStock {
             if(!whole.contains(key)){restricted.computeIfAbsent(key,k->new LinkedHashSet<>()).add(binding.fluidIdentity);}
         });
         Map<String,RemoteOp> readInputs=new LinkedHashMap<>();
+        Set<String> catalysts=new LinkedHashSet<>();
         for(Job job:jobs){
             for(SerialRoute.Node n:job.route.nodes){
                 if(n.kind==SerialRoute.Kind.ITEM_OUTPUT){authorize(n.item,true);}
@@ -63,10 +64,12 @@ final class RemoteScheduleStock {
                     }
                 }
             }
-            job.route.catalystBindings.forEach(binding->binding.catalystSlots.values().forEach(e->authorize(e,false)));
+            job.route.catalystBindings.forEach(binding->binding.catalystSlots.values().forEach(e->{authorize(e,false);catalysts.add(e.stockSlotId());}));
         }
+        // 即使另一条链接误把模具输入槽也标作来源，只读模具证据也不能转为提取授权。
+        catalysts.forEach(sources::remove);
         for(Map<Integer,Endpoint> group:views.values()){
-            visits.add(new RemoteOp(group));
+            visits.add(new RemoteOp(group,catalysts));
         }
         for(Address at:tanks.values()){
             visits.add(new RemoteOp(Kind.READ,null,at,null,0,null));

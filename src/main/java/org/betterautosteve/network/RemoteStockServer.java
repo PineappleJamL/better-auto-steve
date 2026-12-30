@@ -18,6 +18,9 @@ import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 import org.betterautosteve.inventory.GenericFluidPort.Tank;
 import org.betterautosteve.inventory.GenericFluidTransfer.Contents;
 import org.betterautosteve.inventory.ServerStockReader;
+import org.betterautosteve.inventory.InteractionReach;
+import org.betterautosteve.inventory.ServerItemTransfer;
+import org.betterautosteve.inventory.ServerFluidTransfer;
 import org.betterautosteve.network.RemoteProtocol.*;
 import org.betterautosteve.task.WorkbenchTransaction.Stack;
 import static org.betterautosteve.network.RemoteProtocol.field;
@@ -27,17 +30,36 @@ public final class RemoteStockServer {
     private final ArrayBlockingQueue<Request> inbox=new ArrayBlockingQueue<>(128);
     private final Map<Object,Session> sessions=new IdentityHashMap<>();
     private final Map<Object,Visit> visits=new IdentityHashMap<>();
+    private boolean checkingPermission;
     private static final Class<?>[] XYZ={int.class,int.class,int.class};
     private static final class Request {
         final Object handler;
         final IMessage message;
         Request(Object handler,IMessage message){this.handler=handler;this.message=message;}
     }
-    private static final class Session {
+    static final class Session {
         final long id;
         long last;
+        final Object player,world;
+        Permit permit;
+        boolean accept(long session,long request){
+            if(session!=id||request<=last){return false;}
+            last=request;return true;
+        }
         final Map<String,WeakReference<Object>> tiles=new LinkedHashMap<>();
-        Session(long id){this.id=id;}
+        Session(long id,Object player,Object world){this.id=id;this.player=player;this.world=world;}
+    }
+    /** 许可仅在一次往返内有效。方块、任一半箱子或玩家改变时须重新发起任务。 */
+    static final class Permit {
+        final Move request;
+        final Object first,second;
+        final long start;
+        Permit(Move request,Object first,Object second,long start){
+            this.request=request;this.first=first;this.second=second;this.start=start;
+        }
+        boolean accepts(Move commit,Object tile,Object other,long now){
+            return commit.valid()&&commit.commits(request)&&tile==first&&other==second&&now-start<=10000000000L;
+        }
     }
     private static final class Visit {
         final Object player,world,tile,previous;
@@ -50,7 +72,18 @@ public final class RemoteStockServer {
         RemoteStockServer service=new RemoteStockServer();
         FMLCommonHandler.instance().bus().register(service);
         MinecraftForge.EVENT_BUS.register(service);
-        RemoteProtocol.server((handler,message)->service.inbox.offer(new Request(handler,message)));
+        RemoteProtocol.server(service::offer);
+    }
+    private void offer(Object handler,IMessage message){
+        // 撤销尚在队列中的旧提交。已进入主线程的写入只能按实际回执结算。
+        if(message instanceof Cancel||message instanceof Hello){
+            inbox.removeIf(r->r.handler==handler&&r.message instanceof Move
+                    &&(message instanceof Hello||cancelled((Cancel)message,(Move)r.message)));
+        }
+        inbox.offer(new Request(handler,message));
+    }
+    static boolean cancelled(Cancel cancel,Move move){
+        return cancel.session==move.target.session&&cancel.through>=move.target.requestId;
     }
     @SubscribeEvent public void logout(PlayerEvent.PlayerLoggedOutEvent event){
         try{
@@ -63,7 +96,7 @@ public final class RemoteStockServer {
     // 原生右键未被拒绝、近距、同一玩家从默认容器实际切换窗口才留下本连接的现场证据。
     @SubscribeEvent(priority=EventPriority.LOWEST)
     public void interact(PlayerInteractEvent event){
-        if(event.action!=PlayerInteractEvent.Action.RIGHT_CLICK_BLOCK||event.useBlock==Event.Result.DENY){return;}
+        if(checkingPermission||event.action!=PlayerInteractEvent.Action.RIGHT_CLICK_BLOCK||event.useBlock==Event.Result.DENY){return;}
         try{
             Object player=field(event,"entityPlayer"),handler=field(player,"playerNetServerHandler","field_71135_a");
             if(!sessions.containsKey(handler)){return;}
@@ -90,6 +123,10 @@ public final class RemoteStockServer {
                     ||field(handler,"playerEntity","field_147369_b")!=visit.player
                     ||field(visit.player,"worldObj","field_70170_p")!=visit.world
                     ||!loaded(visit.world,event.x,event.y,event.z)||tile(visit.world,event.x,event.y,event.z)!=visit.tile){return;}
+            if(session.player!=visit.player||session.world!=visit.world
+                    ||!org.betterautosteve.client.ServerWindowIdentity.matches(current,field(visit.player,"inventory","field_71071_by"),
+                            visit.world,visit.tile,event.x,event.y,event.z)
+                    ||field(visit.player,"openContainer","field_71070_bA")!=current){return;}
             if(session.tiles.size()>=4096){session.tiles.remove(session.tiles.keySet().iterator().next());}
             session.tiles.put(key(dimension(visit.player),event.x,event.y,event.z),new WeakReference<>(visit.tile));
         }catch(Exception|LinkageError ignored){/* 不保留任何推测的授权。 */}
@@ -114,49 +151,170 @@ public final class RemoteStockServer {
         if(message instanceof Hello){
             Hello hello=(Hello)message;
             sessions.remove(handler);
-            if(hello.version==RemoteProtocol.VERSION){sessions.put(handler,new Session(hello.session));}
+            if(hello.version==RemoteProtocol.VERSION){sessions.put(handler,new Session(hello.session,player,field(player,"worldObj","field_70170_p")));}
             reply=new HelloReply(hello.session);
         }else{
-            Query query=(Query)message;
             Session session=sessions.get(handler);
-            if(session==null||query.session!=session.id||query.requestId<=session.last){return;}
-            session.last=query.requestId;
-            reply=read(query,player,session.tiles);
-            if(!RemoteProtocol.fits(reply)){reply=new Snapshot(query,0,"库存回执超过协议容量");}
+            if(session==null||session.player!=player||session.world!=field(player,"worldObj","field_70170_p")){return;}
+            if(message instanceof Cancel){
+                Cancel cancel=(Cancel)message;
+                if(session.id==cancel.session&&cancel.through>=session.last){
+                    session.permit=null;session.last=cancel.through;
+                }
+                return;
+            }
+            Move move=message instanceof Move?(Move)message:null;
+            Query query=move==null?(Query)message:move.target;
+            if(!session.accept(query.session,query.requestId)){return;}
+            Permit prior=session.permit;session.permit=null;
+            if(move==null){
+                reply=query.onSite?nearby(query,session):read(query,player,session.tiles);
+                if(!RemoteProtocol.fits(reply)){reply=new Snapshot(query,0,"库存回执超过协议容量");}
+            }else{
+                reply=transfer(session,move,prior);
+                if(!RemoteProtocol.fits(reply)){reply=new Moved(move,0,"搬运回执超过协议容量，禁止重发");}
+            }
         }
         RemoteProtocol.network().getClass().getMethod("sendTo",IMessage.class,Class.forName("net.minecraft.entity.player.EntityPlayerMP"))
                 .invoke(RemoteProtocol.network(),reply,player);
     }
 
+    /** 领地监听器可能在上次开窗之后撤权。只发权限事件，不调用方块激活方法。 */
+    private boolean allowed(Session session,Port p,Object first,Object second)throws Exception {
+        Object player=session.player,world=session.world;
+        int otherX=p.x+(p.axis==1?1:0),otherZ=p.z+(p.axis==2?1:0);
+        int x=p.x,z=p.z;
+        InteractionReach.Hit hit=InteractionReach.serverHit(player,x,p.y,z);
+        if(hit==null&&second!=null){x=otherX;z=otherZ;hit=InteractionReach.serverHit(player,x,p.y,z);}
+        if(hit==null){return false;}
+        Class<?> type=Class.forName("net.minecraft.entity.player.EntityPlayer");
+        Class<?> action=PlayerInteractEvent.Action.class;
+        PlayerInteractEvent event;
+        checkingPermission=true;
+        try{
+            event=(PlayerInteractEvent)Class.forName("net.minecraftforge.event.ForgeEventFactory").getMethod("onPlayerInteract",
+                    type,action,int.class,int.class,int.class,int.class,Class.forName("net.minecraft.world.World"))
+                    .invoke(null,player,PlayerInteractEvent.Action.RIGHT_CLICK_BLOCK,x,p.y,z,hit.side,world);
+        }finally{checkingPermission=false;}
+        return !event.isCanceled()&&event.useBlock!=Event.Result.DENY
+                &&field(player,"worldObj","field_70170_p")==world&&dimension(player)==p.dimension
+                &&!Boolean.TRUE.equals(field(player,"isDead","field_70128_L"))
+                &&field(player,"inventoryContainer","field_71069_bz")==field(player,"openContainer","field_71070_bA")
+                &&field(field(player,"inventory","field_71071_by"),"itemStack","field_70457_g")==null
+                &&loaded(world,p.x,p.y,p.z)&&tile(world,p.x,p.y,p.z)==first
+                &&(second==null||loaded(world,otherX,p.y,otherZ)&&tile(world,otherX,p.y,otherZ)==second)
+                &&hit.sameHit(InteractionReach.serverHit(player,x,p.y,z));
+    }
+    private Moved transfer(Session session,Move move,Permit prior){
+        Object player=session.player,world=session.world;
+        Port p=move.target.port;
+        try{
+            if(!move.valid()||dimension(player)!=p.dimension){return new Moved(move,0,"搬运端口或维度无效");}
+            int x=p.x+(p.axis==1?1:0),z=p.z+(p.axis==2?1:0);
+            if(!loaded(world,p.x,p.y,p.z)||p.axis!=0&&!loaded(world,x,p.y,z)){
+                return new Moved(move,0,"搬运端口区块未加载");
+            }
+            Object first=tile(world,p.x,p.y,p.z),second=p.axis==0?null:tile(world,x,p.y,z);
+            if(first==null||p.axis!=0&&second==null||field(player,"openContainer","field_71070_bA")
+                    !=field(player,"inventoryContainer","field_71069_bz")
+                    ||field(field(player,"inventory","field_71071_by"),"itemStack","field_70457_g")!=null
+                    ||Boolean.TRUE.equals(field(player,"isDead","field_70128_L"))
+                    ||!(move.target.kind==0?InteractionReach.canReach(player,p.endpoint()):InteractionReach.canReach(player,p.x,p.y,p.z))){
+                return new Moved(move,0,"玩家、光标、默认容器或原生触及范围不符");
+            }
+            // 提交时必须重新获得当前 Forge 交互许可，不把历史开窗当成写入权限。
+            if(move.permit==0){
+                session.permit=new Permit(move,first,second,System.nanoTime());
+                return new Moved(move,2,"");
+            }
+            if(prior==null||!prior.accepts(move,first,second,System.nanoTime())){
+                return new Moved(move,0,"一次性搬运许可失效");
+            }
+            if(!allowed(session,p,first,second)){return new Moved(move,4,"服务器拒绝交互或目标在核验时变化");}
+            // 客户端已经持久记录本动作。服务端同样在提交前保留可独立核对的玩家与端口证据。
+            Moved reply=new Moved(move,1,"");
+            ServerMoveJournal log=new ServerMoveJournal(field(player,"entityUniqueID","field_96093_i"),move);
+            reply.moved=move.target.kind==0
+                    ?ServerItemTransfer.move(player,p.endpoint(),move.identity,move.amount,move.deposit,move.acceptedTargetItems)
+                    :ServerFluidTransfer.move(player,p.address(),move.identity,move.amount,move.deposit);
+            if(reply.moved<0||reply.moved>move.amount){throw new IllegalStateException("搬运数量异常");}
+            log.confirm(reply.moved);
+            TransferObservation.capture(player,move,reply);
+            return reply;
+        }catch(ServerItemTransfer.Blocked|ServerFluidTransfer.Blocked blocked){
+            return new Moved(move,4,blocked.getMessage());
+        }catch(Exception|LinkageError error){
+            String reason=error.getMessage();
+            return new Moved(move,0,reason==null?"服务端无法核实搬运结果":reason.substring(0,Math.min(180,reason.length())));
+        }
+    }
+
+    private Snapshot nearby(Query q,Session session){
+        try{
+            Port p=q.port;
+            if(!q.valid()||q.kind==2||!q.onSite||dimension(session.player)!=p.dimension){
+                return new Snapshot(q,0,"现场端口或维度无效");
+            }
+            int x=p.x+(p.axis==1?1:0),z=p.z+(p.axis==2?1:0);
+            Object world=session.world;
+            if(!loaded(world,p.x,p.y,p.z)||p.axis!=0&&!loaded(world,x,p.y,z)
+                    ||!(q.kind==0?InteractionReach.canReach(session.player,p.endpoint())
+                        :InteractionReach.canReach(session.player,p.x,p.y,p.z))){
+                return new Snapshot(q,0,"现场端口未加载或角色尚不可触及");
+            }
+            Object first=tile(world,p.x,p.y,p.z),second=p.axis==0?null:tile(world,x,p.y,z);
+            if(first==null||p.axis!=0&&second==null||!allowed(session,p,first,second)){
+                return new Snapshot(q,0,"现场交互权限或目标已变化");
+            }
+            return observe(q,session.player);
+        }catch(Exception|LinkageError error){return new Snapshot(q,0,"现场库存、接口或访问权限未确认");}
+    }
     static Snapshot read(Query q,Object player,Map<String,WeakReference<Object>> evidence){
         try{
             Port p=q.port;
-            if(!q.valid()||dimension(player)!=p.dimension){return new Snapshot(q,0,"端口或玩家维度已变化");}
+            if(q.onSite||!q.valid()||dimension(player)!=p.dimension){return new Snapshot(q,0,"端口或玩家维度已变化");}
+            if(q.kind==2){
+                Snapshot bag=new Snapshot(q,1,"");
+                TransferObservation.readBag(player,p,bag.rows);
+                return bag;
+            }
             Object world=field(player,"worldObj","field_70170_p");
             int x=p.x+(p.axis==1?1:0),z=p.z+(p.axis==2?1:0);
             if(!loaded(world,p.x,p.y,p.z)||p.axis!=0&&!loaded(world,x,p.y,z)){
                 return new Snapshot(q,0,"端口区块当前未加载");
             }
             if(!matches(evidence,world,p,p.x,p.z)&&(p.axis==0||!matches(evidence,world,p,x,z))){
-                return new Snapshot(q,3,"本连接须先通过原生窗口核实");
+                return new Snapshot(q,3,"本连接须先到站核实");
             }
-            Snapshot result=new Snapshot(q,1,"");
-            if(q.kind==0){
-                Map<String,Contents> contents=new LinkedHashMap<>();
-                Map<Integer,Stack> stacks=ServerStockReader.items(player,p.endpoint(),q.slots,contents);
-                for(int slot:q.slots){
-                    Stack stack=stacks.get(slot);
-                    Row row=new Row(slot,stack.item,stack.count,stack.stackLimit,stack.slotLimit);
-                    row.contents=contents.get(stack.item);
-                    result.rows.add(row);
-                }
-            }else{
-                for(Tank tank:ServerStockReader.fluids(player,p.address(),q.input)){
-                    result.fluids.add(new FluidRow(tank.identity,tank.amountMb,tank.capacityMb));
-                }
-            }
-            return result;
+            return observe(q,player);
+        }catch(org.betterautosteve.inventory.InventoryLogisticsAdapter.RemoteStockUnavailableException local){
+            return new Snapshot(q,3,"该接口须到站核实");
         }catch(Exception|LinkageError failed){return new Snapshot(q,0,"无法确认库存、布局或访问权限");}
+    }
+    private static Snapshot observe(Query q,Object player)throws Exception {
+        Port p=q.port;
+        Snapshot result=new Snapshot(q,1,"");
+        if(q.kind==0){
+            Map<String,Contents> contents=new LinkedHashMap<>();
+            Map<Integer,Stack> stacks=new LinkedHashMap<>();
+            java.util.List<Integer> outputs=new java.util.ArrayList<>(q.slots);
+            if(!q.catalysts.isEmpty()){
+                outputs.removeAll(new java.util.HashSet<>(q.catalysts));
+                stacks.putAll(ServerStockReader.catalyst(player,p.endpoint(),q.catalysts,q.onSite));
+            }
+            if(!outputs.isEmpty()){stacks.putAll(ServerStockReader.items(player,p.endpoint(),outputs,contents,q.onSite));}
+            for(int slot:q.slots){
+                Stack stack=stacks.get(slot);
+                Row row=new Row(slot,stack.item,stack.count,stack.stackLimit,stack.slotLimit);
+                row.contents=contents.get(stack.item);
+                result.rows.add(row);
+            }
+        }else{
+            for(Tank tank:ServerStockReader.fluids(player,p.address(),q.input,q.onSite)){
+                result.fluids.add(new FluidRow(tank.identity,tank.amountMb,tank.capacityMb));
+            }
+        }
+        return result;
     }
     private static int dimension(Object player)throws ReflectiveOperationException {
         return ((Number)field(player,"dimension","field_71093_bK")).intValue();

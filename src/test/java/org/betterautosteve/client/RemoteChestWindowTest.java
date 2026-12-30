@@ -43,7 +43,26 @@ public final class RemoteChestWindowTest {
         public Object getBlock(int x,int y,int z){return block;}
         public Object getTileEntity(int x,int y,int z){return x==0?first:second;}
     }
+    private static void visibleHalf()throws Exception {
+        org.betterautosteve.inventory.InteractionReachTest.Game game=new org.betterautosteve.inventory.InteractionReachTest.Game();
+        game.theWorld.isRemote=true;game.thePlayer.posY=65.625;
+        Endpoint pair=Endpoint.doubleChest("world",0,4,65,0,1,53);
+        Endpoint second=RemoteWindow.visibleChestHalf(game,game.thePlayer,pair);
+        if(second==null||second.x!=5||second.z!=0){throw new AssertionError("第二半可见，不应继续寻路");}
+        Endpoint alongZ=Endpoint.doubleChest("world",0,5,65,-1,2,53);
+        Endpoint south=RemoteWindow.visibleChestHalf(game,game.thePlayer,alongZ);
+        if(south==null||south.x!=5||south.z!=0){throw new AssertionError("纵向双箱应允许第二半");}
+        Endpoint hidden=Endpoint.doubleChest("world",0,2,65,0,1,0);
+        if(RemoteWindow.visibleChestHalf(game,game.thePlayer,hidden)!=null){throw new AssertionError("两半不可见时不得开窗");}
+        if(RemoteWindow.visibleChestHalf(game,game.thePlayer,Endpoint.inventory("world",0,4,65,0,27,0,-1))!=null){
+            throw new AssertionError("单箱不借用相邻箱子的授权");
+        }
+        // 双端到站只发服务端核验。客户端应保留整箱授权和原始物理槽，不把可见半箱改成新的绑定。
+        RemoteOp read=new RemoteOp(RemoteOp.Kind.READ,pair,null,null,0,null);
+        if(read.item!=pair||read.readSlots.get(0)!=53||read.x()!=4){throw new AssertionError("到站只能改变站位");}
+    }
     public static void main(String[] args)throws Exception {
+        visibleHalf();
         Path root=Files.createTempDirectory(Paths.get("build"),"remote-chest-");
         List<String> sources=new ArrayList<>();
         Collections.addAll(sources,"--release","8","-Xlint:-options","-proc:none","-d",root.toString());
@@ -68,9 +87,12 @@ public final class RemoteChestWindowTest {
             RemoteWindow window=new RemoteWindow(null);
             put(window,"tile",scene.first);put(window,"world",scene);put(window,"container",container);put(window,"bag",bag);
             Endpoint endpoint=Endpoint.doubleChest("world",0,0,64,0,1,0);
-            put(window,"expectedItem",endpoint);
+            put(window,"expectedItem",endpoint);put(window,"y",64);
             Method verify=RemoteWindow.class.getDeclaredMethod("verifyChestBinding");verify.setAccessible(true);
             verify.invoke(window);
+            put(window,"x",1);put(window,"tile",scene.second);verify.invoke(window);
+            put(window,"x",2);reject(()->verify.invoke(window));
+            put(window,"x",0);put(window,"tile",scene.first);verify.invoke(window);
             List<Slot> slots=new ArrayList<>();
             for(int n=0;n<90;n++){
                 Slot slot=(Slot)create(loader,INV+"Slot");slot.slotNumber=n;

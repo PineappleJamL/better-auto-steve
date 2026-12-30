@@ -39,6 +39,10 @@ public final class RemoteProtocolTest {
         check(RemoteStockServer.read(second,player,java.util.Collections.emptyMap()).status==0,"后半区块未加载必须先返回未知");
         player.field_70170_p.loadedThrough=16;
         check(RemoteStockServer.read(second,player,java.util.Collections.emptyMap()).status==3,"客户端声明不能授予读取权限");
+        second.onSite=true;
+        check(RemoteStockServer.read(second,player,java.util.Collections.emptyMap()).status==0,
+                "客户端自称到站不得替代专服现场权限核验");
+        second.onSite=false;
         player.field_71093_bK=1;
         check(RemoteStockServer.read(second,player,java.util.Collections.emptyMap()).status==0&&player.field_70170_p.reads==0,
                 "异维度禁止访问");
@@ -47,7 +51,7 @@ public final class RemoteProtocolTest {
         check(copySnapshot.rows.get(0).contents.partial&&copySnapshot.rows.get(0).contents.amountMb==1000,"携液内容往返");
         snapshot.reason=new String(new char[31000]);
         check(!RemoteProtocol.fits(snapshot),"超长回执不能发送或截断");
-        System.out.println("RemoteProtocolTest: 12 checks passed");
+        System.out.println("RemoteProtocolTest: 13 checks passed");
     }
     private static void roundTrip(cpw.mods.fml.common.network.simpleimpl.IMessage from,cpw.mods.fml.common.network.simpleimpl.IMessage to){ByteBuf buffer=Unpooled.buffer();from.toBytes(buffer);to.fromBytes(buffer);}
     private static void check(boolean value,String message){if(!value){throw new AssertionError(message);}}

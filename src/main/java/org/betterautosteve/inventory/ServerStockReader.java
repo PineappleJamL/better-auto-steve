@@ -14,12 +14,19 @@ public final class ServerStockReader {
     private ServerStockReader(){}
 
     public static Map<Integer,Stack> items(Object player,Endpoint anchor,List<Integer> slots,Map<String,Contents> contents)throws Exception {
-        return items(new GenericInventoryPort(player,anchor.worldKey,true),anchor,slots,contents,new RemoteGtCarrier()::contents);
+        return items(player,anchor,slots,contents,false);
+    }
+    public static Map<Integer,Stack> items(Object player,Endpoint anchor,List<Integer> slots,Map<String,Contents> contents,
+            boolean onSite)throws Exception {
+        return items(new GenericInventoryPort(player,anchor.worldKey,!onSite),anchor,slots,contents,new RemoteGtCarrier()::contents);
     }
 
     /** 仅观察 GT 实体催化剂输入。不能将输入槽或其载液计入可提取库存。 */
     public static Map<Integer,Stack> catalyst(Object player,Endpoint anchor,List<Integer> slots,Map<String,Contents> contents)throws Exception {
-        return catalyst(new GenericInventoryPort(player,anchor.worldKey,true),anchor,slots);
+        return catalyst(player,anchor,slots,false);
+    }
+    public static Map<Integer,Stack> catalyst(Object player,Endpoint anchor,List<Integer> slots,boolean onSite)throws Exception {
+        return catalyst(new GenericInventoryPort(player,anchor.worldKey,!onSite),anchor,slots);
     }
 
     static Map<Integer,Stack> catalyst(GenericInventoryPort port,Endpoint anchor,List<Integer> slots)throws Exception {
@@ -44,7 +51,12 @@ public final class ServerStockReader {
     }
 
     public static List<Tank> fluids(Object player,Address address,String inputIdentity)throws ReflectiveOperationException {
-        return fluids(GenericFluidPort.forRemoteConfiguredSourceRead(player,address.worldKey),address,inputIdentity);
+        return fluids(player,address,inputIdentity,false);
+    }
+    public static List<Tank> fluids(Object player,Address address,String inputIdentity,boolean onSite)throws ReflectiveOperationException {
+        GenericFluidPort port=onSite?new GenericFluidPort(player,address.worldKey)
+                :GenericFluidPort.forRemoteConfiguredSourceRead(player,address.worldKey);
+        return fluids(port,address,inputIdentity);
     }
 
     static List<Tank> fluids(GenericFluidPort port,Address address,String inputIdentity)throws ReflectiveOperationException {

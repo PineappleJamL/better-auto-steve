@@ -38,8 +38,27 @@ public final class RemoteReceiptTest {
         try{RemoteRun.serverRead(reply,op);throw new AssertionError("未知、错槽或错罐回执不能进入库存");}
         catch(IllegalStateException expected){/* 由 RemoteRun 暂停整轮。 */}
     }
+    private static void rejectMove(RemoteProtocol.Moved reply,RemoteOp op){
+        try{RemoteMove.receipt(op,reply);throw new AssertionError("无效搬运回执不能推进本轮");}
+        catch(IllegalStateException expected){/* 现场不明时不得重发。 */}
+    }
+    private static void checkTransfer(Endpoint endpoint){
+        RemoteOp take=new RemoteOp(RemoteOp.Kind.TAKE,endpoint,null,"iron",2,null);
+        RemoteProtocol.Moved reply=new RemoteProtocol.Moved();
+        reply.state=receipt(6,0);reply.moved=2;
+        for(int i=0;i<36;i++){reply.bag.add(receipt(i,0).rows.get(0));}
+        assert RemoteMove.receipt(take,reply).slots.get(6).count==2;
+        reply.moved=3;rejectMove(reply,take);
+        reply.moved=-1;rejectMove(reply,take);
+        reply.moved=2;reply.state=receipt(5,0);rejectMove(reply,take);
+        reply.state=receipt(6,0);
+        java.util.Collections.swap(reply.bag,0,35);rejectMove(reply,take);
+        java.util.Collections.swap(reply.bag,0,35);
+        reply.bag.remove(35);rejectMove(reply,take);
+    }
     public static void main(String[] args)throws Exception {
         RemoteOp item=new RemoteOp(RemoteOp.Kind.READ,Endpoint.inventory("world",0,1,2,3,27,6,-1),null,null,0,null);
+        checkTransfer(item.item);
         assert RemoteRun.serverRead(receipt(6,0),item).slots.get(6).count==2;
         rejected(receipt(0,0),item);
         RemoteProtocol.Snapshot unknown=receipt(6,0);unknown.status=0;rejected(unknown,item);
@@ -63,7 +82,9 @@ public final class RemoteReceiptTest {
         receive.invoke(null,mc.handler,reply);RemoteProtocolClient.connect(mc,"second");assert RemoteProtocolClient.waiting();
         for(int i=0;i<101;i++){RemoteProtocolClient.connect(mc,"second");}
         reply.session=session.getLong(null);receive.invoke(null,mc.handler,reply);RemoteProtocolClient.connect(mc,"second");
-        assert !RemoteProtocolClient.ready()&&RemoteProtocolClient.status().contains("仅客户端");
+        assert !RemoteProtocolClient.ready()&&RemoteProtocolClient.status().contains("服务端")
+                &&RemoteProtocolClient.status().contains("无法启动")&&!RemoteProtocolClient.status().contains("原生窗口");
+        assert RemoteProtocol.VERSION>2&&!RemoteProtocol.CHANNEL.equals("bas-stock-v2");
         RemoteProtocolClient.disconnect();assert RemoteProtocolClient.status().isEmpty()&&RemoteProtocolClient.state()==0;
         System.out.println("RemoteReceiptTest OK");
     }

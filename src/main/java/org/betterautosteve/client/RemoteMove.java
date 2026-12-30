@@ -1,0 +1,77 @@
+package org.betterautosteve.client;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import org.betterautosteve.inventory.GenericFluidTransfer.Contents;
+import org.betterautosteve.network.RemoteProtocol.Moved;
+import org.betterautosteve.network.RemoteProtocol.Row;
+import org.betterautosteve.task.WorkbenchTransaction.Stack;
+
+/** 写前记录由 RemoteDispatch 负责。服务端逐次核验近距权限，绝不点击搬运或重发提交。 */
+final class RemoteMove {
+    private final RemoteOp op;
+    private RemoteProtocolClient.Query pending;
+    private boolean committed,denied;
+    RemoteMove(RemoteOp op){
+        if(!op.serverMove()||op.identity==null||op.identity.isEmpty()||op.amount<=0){
+            throw new IllegalArgumentException("缺少明确的联机搬运目标");
+        }
+        this.op=op;
+    }
+    boolean dispatched(){return committed&&!denied;}
+    RemoteOp.Result poll()throws Exception {
+        if(pending==null){
+            if(committed){throw new IllegalStateException("搬运请求已经发出");}
+            pending=RemoteProtocolClient.move(op,0);return null;
+        }
+        Moved reply=pending.pollMove();
+        if(reply==null){return null;}
+        long permit=pending.id;pending=null;
+        if(!committed){
+            if(reply.state.status!=2){throw new IllegalStateException(reply.state.reason);}
+            committed=true;
+            pending=RemoteProtocolClient.move(op,permit);
+            return null;
+        }
+        denied=reply.state.status==4;
+        return receipt(op,reply);
+    }
+    static List<Stack> bag(List<Row> rows,Map<String,Contents> contents){
+        if(rows.size()!=36){throw new IllegalStateException("主背包布局未确认");}
+        List<Stack> bag=new ArrayList<>(36);
+        for(Row row:rows){
+            if(row.slot!=bag.size()){throw new IllegalStateException("服务端背包槽号未确认");}
+            Stack stack=new Stack(row.item,row.count,row.stackLimit,row.slotLimit);
+            if(row.contents!=null){
+                if(stack.item==null){throw new IllegalStateException("空槽不能携液");}
+                row.contents.record(contents,row.item);
+            }
+            bag.add(stack);
+        }
+        return bag;
+    }
+    static RemoteOp.Result receipt(RemoteOp op,Moved reply){
+        if(reply.state.status!=1){throw new IllegalStateException(reply.state.reason);}
+        if(!op.serverMove()||reply.moved<0||reply.moved>op.amount||reply.bag.size()!=36){
+            throw new IllegalStateException("服务端搬运数量或背包布局未确认");
+        }
+        Map<String,Contents> contents=new LinkedHashMap<>();
+        List<Stack> bag=bag(reply.bag,contents);
+        Map<Integer,Stack> slots=Collections.emptyMap();
+        Map<String,Long> fluids=Collections.emptyMap();
+        if(op.deposit()){
+            if(!reply.state.rows.isEmpty()||!reply.state.fluids.isEmpty()){
+                throw new IllegalStateException("投入回执含额外库存");
+            }
+        }else{
+            RemoteOp read=new RemoteOp(RemoteOp.Kind.READ,op.item,op.fluid,null,0,null);
+            RemoteOp.Result stock=RemoteRun.serverRead(reply.state,read);
+            stock.contents.forEach((item,liquid)->liquid.record(contents,item));
+            slots=stock.slots;fluids=stock.fluids;
+        }
+        return new RemoteOp.Result(bag,slots,fluids,contents,reply.moved,null);
+    }
+}

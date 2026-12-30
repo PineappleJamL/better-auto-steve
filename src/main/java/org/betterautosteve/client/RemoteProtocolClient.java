@@ -14,7 +14,7 @@ import org.betterautosteve.network.RemoteProtocol.Snapshot;
 /** 按连接与世界轮次握手。旧服不发自定义请求；握手成功后，失败的读取不能降级成空库存。 */
 public final class RemoteProtocolClient {
     private static final RemoteProtocolClient INSTANCE=new RemoteProtocolClient();
-    private static final int DISABLED=0,READY=1,FALLBACK=2,HANDSHAKING=4;
+    private static final int DISABLED=0,READY=1,BLOCKED=2,HANDSHAKING=4;
     private static volatile WeakReference<Object> advertised=new WeakReference<>(null);
     private static volatile int state;
     private static volatile String reason="";
@@ -37,8 +37,13 @@ public final class RemoteProtocolClient {
         try{
             Object handler=event.getClass().getField("handler").get(event);
             if("REGISTER".equals(event.operation)){advertised=new WeakReference<>(handler);}
-            else if(handler==advertised.get()){advertised.clear();}
-        }catch(ReflectiveOperationException ignored){/* 未核实通道时保留原生窗口。 */}
+            else if(handler==advertised.get()){
+                synchronized(RemoteProtocolClient.class){
+                    advertised.clear();
+                    if(handler==connection){block("服务端已撤销协议");}
+                }
+            }
+        }catch(ReflectiveOperationException ignored){/* 未核实通道时不允许执行。 */}
     }
     static synchronized void connect(Object mc,String next){
         try{
@@ -51,20 +56,22 @@ public final class RemoteProtocolClient {
             }
             if(state!=HANDSHAKING){return;}
             if(handshake!=null){
-                if(handshake.version==RemoteProtocol.VERSION){state=READY;reason="双端 · 仅已加载配置端口";}
-                else{fallback("协议不兼容");}
+                if(handshake.version==RemoteProtocol.VERSION){state=READY;reason="双端 · 服务端核验和搬运";}
+                else{block("协议不兼容");}
                 handshake=null;
-            }else if(++ticks>100){fallback(sent?"握手超时":"服务端未提供协议");}
+            }else if(++ticks>100){block(sent?"握手超时":"服务端未提供协议");}
             else if(!sent&&advertised.get()==handler){
                 sent=true;
                 RemoteProtocol.network().sendToServer(new RemoteProtocol.Hello(session));
             }
-        }catch(Exception|LinkageError error){fallback("握手不可用");}
+        }catch(Exception|LinkageError error){block("握手不可用");}
     }
-    private static void fallback(String cause){
-        state=FALLBACK;reason="仅客户端 · 原生窗口（"+cause+"）";
+    private static void block(String cause){
+        pending=null;handshake=null;
+        state=BLOCKED;reason="联机无法启动 · "+cause+"，请在服务端和客户端安装同一版本";
     }
     static synchronized void disconnect(){
+        cancel();
         connection=null;episode=null;handshake=null;pending=null;sent=false;ticks=0;
         state=DISABLED;reason="";
     }
@@ -72,13 +79,36 @@ public final class RemoteProtocolClient {
     public static String status(){return reason;}
     static boolean ready(){return state==READY;}
     static boolean waiting(){return state==HANDSHAKING;}
-    static synchronized void cancel(){pending=null;}
-    static synchronized Query query(RemoteOp op){
-        if(!ready()||op.kind!=RemoteOp.Kind.READ){throw new IllegalStateException("未取得只读核验能力");}
+    static synchronized void cancel(){
+        if(pending==null){return;}
+        pending=null;
+        if(ready()){
+            try{RemoteProtocol.network().sendToServer(new RemoteProtocol.Cancel(session,serial));}
+            catch(RuntimeException|LinkageError unavailable){block("无法撤销旧请求");}
+        }
+    }
+    static synchronized Query move(RemoteOp op,long permit){
+        if(!ready()||pending!=null||!op.serverMove()){throw new IllegalStateException("没有有效的双端搬运会话");}
         Port port=op.item==null?Port.fluid(op.fluid):Port.item(op.item);
-        RemoteProtocol.Query request=new RemoteProtocol.Query(session,++serial,port,op.readSlots,op.fluid==null?null:op.identity);
+        RemoteProtocol.Move request=new RemoteProtocol.Move(session,++serial,port,op.identity,op.amount,op.deposit(),permit);
+        request.acceptedTargetItems.clear();request.acceptedTargetItems.addAll(op.acceptedTargetItems);
+        if(!RemoteProtocol.fits(request)){throw new IllegalStateException("搬运请求超过协议容量");}
+        pending=new Query(serial,true);
+        RemoteProtocol.network().sendToServer(request);
+        return pending;
+    }
+    static synchronized Query query(RemoteOp op,String world,int dimension,boolean onSite){
+        if(!ready()||pending!=null||op.write()){throw new IllegalStateException("未取得只读核验能力");}
+        RemoteProtocol.Query request;
+        if(op.kind==RemoteOp.Kind.BAG){
+            request=RemoteProtocol.Query.bag(session,++serial,world,dimension);
+        }else{
+            Port port=op.item==null?Port.fluid(op.fluid):Port.item(op.item);
+            request=new RemoteProtocol.Query(session,++serial,port,op.readSlots,op.fluid==null?null:op.identity);
+            request.onSite=onSite;request.catalysts.addAll(op.catalystSlots);
+        }
         if(!RemoteProtocol.fits(request)){throw new IllegalStateException("库存请求超过协议容量");}
-        pending=new Query(serial);
+        pending=new Query(serial,false);
         RemoteProtocol.network().sendToServer(request);
         return pending;
     }
@@ -87,9 +117,15 @@ public final class RemoteProtocolClient {
         if(message instanceof HelloReply){
             HelloReply reply=(HelloReply)message;
             if(state==HANDSHAKING&&sent&&reply.session==session&&handshake==null){handshake=reply;}
+        }else if(message instanceof RemoteProtocol.Moved){
+            RemoteProtocol.Moved result=(RemoteProtocol.Moved)message;
+            if(ready()&&pending!=null&&pending.move&&result.state.session==session
+                    &&pending.id==result.state.requestId&&pending.reply==null){
+                pending.moved=result;pending.reply=result.state;
+            }
         }else if(message instanceof Snapshot){
             Snapshot result=(Snapshot)message;
-            if(ready()&&pending!=null&&result.session==session&&pending.id==result.requestId&&pending.reply==null){
+            if(ready()&&pending!=null&&!pending.move&&result.session==session&&pending.id==result.requestId&&pending.reply==null){
                 pending.reply=result;
             }
         }
@@ -98,13 +134,16 @@ public final class RemoteProtocolClient {
         final long id;
         private Snapshot reply;
         private int waited;
-        Query(long id){this.id=id;}
+        private final boolean move;
+        private RemoteProtocol.Moved moved;
+        Query(long id,boolean move){this.id=id;this.move=move;}
+        RemoteProtocol.Moved pollMove(){return poll()==null?null:moved;}
         Snapshot poll(){
             synchronized(RemoteProtocolClient.class){
                 if(pending!=this||!ready()){throw new IllegalStateException("库存会话已失效");}
                 if(reply==null&&++waited<=200){return null;}
                 pending=null;
-                if(reply==null){throw new IllegalStateException("库存核验超时");}
+                if(reply==null){throw new IllegalStateException("服务端回执超时");}
                 return reply;
             }
         }

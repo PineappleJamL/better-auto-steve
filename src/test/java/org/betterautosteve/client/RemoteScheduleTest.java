@@ -291,7 +291,9 @@ public final class RemoteScheduleTest {
                 0,"solidifier",Collections.singletonMap("mold",slot),"setup")));
         RemoteSchedule schedule=start(new Job(base.scope,base.plan,route,null,base.stations,null));
         Map<Integer,Stack> empty=new LinkedHashMap<>();empty.put(0,stack(null,0));empty.put(2,stack(null,0));
-        check(next(schedule).kind==Kind.READ,"模具槽与输出合并核实");schedule.accept(answer(0,empty,null));
+        RemoteOp inspection=next(schedule);
+        check(inspection.kind==Kind.READ&&inspection.catalystSlots.equals(Collections.singletonList(0))
+                &&inspection.readSlots.contains(2),"模具输入和产物合并核实，只有模具槽走只读输入权限");schedule.accept(answer(0,empty,null));
         check(next(schedule).kind==Kind.BAG,"核实模具来源");schedule.accept(ok(0,stack("alternate",1),stack("raw",1)));
         RemoteOp setting=next(schedule);
         check(setting.kind==Kind.CIRCUIT&&setting.amount==5,"按配置顺序先设置电路");
@@ -334,6 +336,8 @@ public final class RemoteScheduleTest {
             schedule.accept(empty(candidate));candidate=next(schedule);
         }
         check(candidate.kind==Kind.COLLECT&&!firstId.equals(candidate.identity),"候选池缺第一身份后检查其它身份");
+        schedule.accept(empty(candidate));candidate=next(schedule);
+        check(candidate.item.slot==second.slot&&firstId.equals(candidate.identity),"第一槽全部候选缺失后必须检查第二个物理槽");
         schedule.accept(ok(1,stack(candidate.identity,1)));
         check(schedule.next()==null&&schedule.done(),"候选产物合计满足后停止");
     }

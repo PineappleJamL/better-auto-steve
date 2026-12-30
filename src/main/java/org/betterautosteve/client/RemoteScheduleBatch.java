@@ -48,16 +48,15 @@ final class RemoteScheduleBatch {
             if(items.isEmpty()&&fluids.isEmpty()){throw new IllegalStateException("共用收货没有可用端口");}
         }
         RemoteOp next(){
-            int endpoints=items.size()+fluids.size();
-            int index=cursor%endpoints;
-            String identity=identities.get(cursor/endpoints);
+            int index=cursor/identities.size();
+            String identity=identities.get(cursor%identities.size());
             if(!items.isEmpty()){return new RemoteOp(Kind.COLLECT,items.get(index),null,identity,Math.max(64,remaining),null);}
             return new RemoteOp(Kind.FLUID_COLLECT,null,fluids.get(index),identity,remaining,null);
         }
         boolean advance(){
             int endpoints=items.size()+fluids.size(),total=endpoints*identities.size();
             // 候选产物先换身份，再在下一轮换接口。否则第一个槽位的缺料会重复检查同一身份。
-            cursor=(cursor+endpoints)%total;
+            cursor=(cursor+1)%total;
             return cursor==0;
         }
     }
@@ -104,7 +103,8 @@ final class RemoteScheduleBatch {
                 long amount=n.amount-credit;
                 if(amount==0){continue;}
                 (n.kind.fluid()?fluids:items).merge(n.identity,amount,Math::addExact);
-                feed.add(new RemoteOp(n.kind.fluid()?Kind.FLUID_FEED:Kind.FEED,n.item,n.fluid,n.identity,amount,null));
+                feed.add(n.kind.fluid()?new RemoteOp(Kind.FLUID_FEED,null,n.fluid,n.identity,amount,null):
+                        itemFeed(n,amount,batch.recipeNodeId,job.route.recipes));
             }else if(n.kind.craft()){
                 if(bench==null||!recipe.recipeKey.equals(bench.recipeKey)){throw new IllegalStateException("工作台配方原生九格未核实");}
                 SerialCraftIngredients.Allocation allocation=SerialCraftIngredients.allocate(bench,1,available,stock.carried());
@@ -147,6 +147,25 @@ final class RemoteScheduleBatch {
             }
         }
         if(!setups.isEmpty()){throw new IllegalStateException("模具安装步骤不在本次投料范围");}
+    }
+
+    /** 与单人投料一致，仅冻结当前树、路线节点和物理输入槽中等用量的消耗候选。 */
+    static RemoteOp itemFeed(Node node,long amount,int recipeId,SerialRecipeConfiguration config){
+        if(config!=null){
+            for(SerialRecipeConfiguration.SlotCandidates slot:config.slotCandidates){
+                if(slot.recipeNodeId!=recipeId||!slot.input||slot.fluid||!slot.routeNodeId.equals(node.id)
+                        ||!slot.item.sameInventorySlot(node.item)){continue;}
+                for(SerialRecipeConfiguration.Candidate selected:slot.candidates){
+                    if(!selected.consumed||!selected.identity.equals(node.identity)){continue;}
+                    List<String> permitted=new ArrayList<>();
+                    for(SerialRecipeConfiguration.Candidate other:slot.candidates){
+                        if(other.consumed&&other.amount==selected.amount){permitted.add(other.identity);}
+                    }
+                    return new RemoteOp(node.item,node.identity,amount,permitted);
+                }
+            }
+        }
+        return new RemoteOp(Kind.FEED,node.item,null,node.identity,amount,null);
     }
 
     private long required(SerialRecipePlan.Batch batch,Node n,String identity,long count){
@@ -211,7 +230,7 @@ final class RemoteScheduleBatch {
         ArrayDeque<RemoteOp> queue=op.kind==Kind.RETURN?returns:feed;
         if(queue.removeFirst()!=op){throw new IllegalStateException("回执与当前批次动作不符");}
         if(op.kind!=Kind.CIRCUIT&&op.kind!=Kind.CRAFT&&result.moved<op.amount){
-            queue.addFirst(new RemoteOp(op.kind,op.item,op.fluid,op.identity,op.amount-result.moved,op.recipe));
+            queue.addFirst(op.withAmount(op.amount-result.moved));
         }
         if(feed.isEmpty()){collecting=true;}
     }

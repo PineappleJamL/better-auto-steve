@@ -10,7 +10,7 @@ public final class RemoteActionsTest {
     private RemoteActionsTest(){ }
     private static Stack stack(String id,int count){return new Stack(id,count,64,64);}
     private static void check(boolean condition){if(!condition){throw new AssertionError();}}
-    public static void main(String[] args){
+    public static void main(String[] args)throws Exception {
         Stack empty=stack(null,0),ore=stack("ore",20),tin=stack("tin",1);
         check(RemoteActions.room(ore,stack("ore",60))==4);
         check(RemoteActions.room(ore,tin)==0);
@@ -35,10 +35,15 @@ public final class RemoteActionsTest {
                 }
             }
         }
-        check(RemoteActions.fluidAmount(1000,1000,500)==false);
-        check(RemoteActions.fluidAmount(1000,1000,1000));
-        check(!RemoteActions.fluidAmount(1000,500,1000));
-        check(!RemoteActions.fluidAmount(0,500,1000));
+        for(RemoteOp.Kind kind:RemoteOp.Kind.values()){
+            if(kind==RemoteOp.Kind.CIRCUIT||kind==RemoteOp.Kind.CRAFT||kind==RemoteOp.Kind.INSTALL||kind==RemoteOp.Kind.RETURN){continue;}
+            boolean fluid=kind.name().startsWith("FLUID");
+            RemoteOp op=new RemoteOp(kind,fluid||kind==RemoteOp.Kind.BAG?null:
+                    org.betterautosteve.task.TaskConfiguration.Endpoint.inventory("w",0,0,64,0,27,0,-1),
+                    fluid?new org.betterautosteve.inventory.GenericFluidPort.Address("w",0,0,64,0,1):null,"ore",1,null);
+            try{new RemoteActions(null).poll(op);throw new AssertionError("普通物流不得降级到窗口");}
+            catch(IllegalStateException blocked){check(blocked.getMessage().contains("服务器"));}
+        }
         System.out.println("RemoteActionsTest OK");
     }
 }

@@ -45,7 +45,7 @@ public final class BetterAutoSteveMod {
             if(event.getSide().isServer()){org.betterautosteve.network.RemoteStockServer.initialize();}
             else{RemoteProtocolClient.initialize();}
         } catch (RuntimeException | LinkageError error) {
-            log.warn("服务端库存协议不可用，保留单人及原生窗口路径", error);
+            log.warn("双端协议不可用，联机任务已禁用，单人模式保留", error);
         }
     }
 

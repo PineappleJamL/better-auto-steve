@@ -30,7 +30,7 @@ final class RemoteRun {
     private RemoteDispatch dispatch;
     private BoundedWalkingNavigator walk;
     private String phase="NODE",reason="正在核对主任务和补料链接";
-    private boolean unknown,nativeProof;
+    private boolean unknown,onSite;
     private RemoteProtocolClient.Query query;
     private int sequence,confirmed,actionTicks;
 
@@ -47,7 +47,7 @@ final class RemoteRun {
     void releasePulse(){if(walk!=null){walk.releaseElevatorPulse();}}
     void stop(String cause,boolean failed){
         if(!running()){return;}
-        if(query!=null){RemoteProtocolClient.cancel();query=null;}
+        RemoteProtocolClient.cancel();query=null;
         boolean uncertain=dispatch!=null&&dispatch.uncertain();
         unknown=unknown||uncertain;
         phase=failed||unknown?"BLOCKED":"PAUSED";
@@ -61,6 +61,7 @@ final class RemoteRun {
     }
     void tick()throws Exception {
         if(!running()){return;}
+        if(!RemoteProtocolClient.ready()){stop(RemoteProtocolClient.status(),false);return;}
         if(schedule==null){
             if(!chain.tick()){return;}
             List<ChainPreflight.Job> jobs=chain.jobs();
@@ -71,59 +72,49 @@ final class RemoteRun {
             if(schedule.done()){phase="COMPLETED";reason="任务已完成 · 已确认 "+confirmed+" 次操作";return;}
             op=schedule.next();reason=schedule.status();
             if(op==null){return;}
-                if(op.kind!=RemoteOp.Kind.BAG&&(!worldKey.equals(op.item==null?op.fluid.worldKey:op.item.worldKey)
+            if(op.kind!=RemoteOp.Kind.BAG&&(!worldKey.equals(op.item==null?op.fluid.worldKey:op.item.worldKey)
                     ||op.dimension()!=dimension)){throw new IllegalStateException("端口不属于本次服务器或维度");}
         }
         RemoteOp.Result result;
-        boolean direct=op.kind==RemoteOp.Kind.READ&&(query!=null||nativeProof||RemoteProtocolClient.ready());
-        try{
-            if(op.kind==RemoteOp.Kind.READ&&RemoteProtocolClient.waiting()){reason=RemoteProtocolClient.status();return;}
-            if(direct&&!nativeProof){
-                reason=target()+"服务端只读核验";
-                if(query==null){query=RemoteProtocolClient.query(op);}
-                RemoteProtocol.Snapshot snapshot=query.poll();
-                if(snapshot==null){return;}
-                query=null;
-                if(snapshot.status!=3){
-                    schedule.accept(serverRead(snapshot,op));op=null;reason=schedule.status();return;
-                }
-                // 只有已加载但本连接尚无现场证据，才按原有流程走近并打开窗口。
-                nativeProof=true;
+        if(!op.write()){
+            if(onSite&&query==null){
+                reason=target()+"正在靠近 · 服务端现场核验";
+                if(!arrived()){return;}
             }
+            reason=target()+"服务端核验库存";
+            if(query==null){query=RemoteProtocolClient.query(op,worldKey,dimension,onSite);}
+            RemoteProtocol.Snapshot snapshot=query.poll();
+            if(snapshot==null){return;}
+            query=null;
+            if(snapshot.status==3&&op.kind==RemoteOp.Kind.READ&&!onSite){onSite=true;return;}
+            // 现场核验和远距核验均由服务端读取。客户端不能把同步显示槽充作真实库存。
+            try{result=serverRead(snapshot,op);}
+            catch(RuntimeException invalid){unknown=true;stop("UNKNOWN · "+detail(invalid),true);return;}
+        }else{
             if(dispatch==null){
-                reason=(nativeProof?"首次核实原生窗口 · ":"正在靠近 · ")+target()+schedule.status();
-                if(op.kind!=RemoteOp.Kind.BAG&&!arrived()){return;}
+                reason="正在靠近 · "+target()+schedule.status();
+                if(!arrived()){return;}
                 dispatch=begin(op,++sequence);actionTicks=0;
             }
             reason=target()+schedule.status();
             if(++actionTicks>2400){throw new IllegalStateException("等待服务器同步或记录写入超时");}
             result=dispatch.tick();
             if(result==null){return;}
-            if(nativeProof&&(result.unavailable!=null||!result.slots.keySet().containsAll(op.readSlots))){
-                throw new IllegalStateException(result.unavailable==null?"原生窗口未同步授权槽":result.unavailable);
-            }
-        }catch(Exception|LinkageError failure){
-            if(direct){
-                unknown=true;stop("UNKNOWN · "+detail(failure),true);return;
-            }
-            if(op.kind!=RemoteOp.Kind.READ||window.active()||dispatch!=null&&dispatch.uncertain()){throw failure;}
-            releaseWalk();
-            result=new RemoteOp.Result(Collections.emptyList(),Collections.emptyMap(),Collections.emptyMap(),
-                    Collections.emptyMap(),0,detail(failure));
         }
-        if(op.write()){confirmed++;}
-        schedule.accept(result);op=null;dispatch=null;nativeProof=false;
+        if(op.write()&&result.moved>0){confirmed++;}
+        schedule.accept(result);op=null;dispatch=null;onSite=false;
         reason=schedule.status();
     }
     private RemoteDispatch begin(RemoteOp request,int serial)throws Exception {
-        RemoteActions actions=new RemoteActions(client,window);
+        RemoteActions actions=request.serverMove()?null:new RemoteActions(window);
+        RemoteMove move=request.serverMove()?new RemoteMove(request):null;
         return new RemoteDispatch(request,new RemoteDispatch.IO(){
             public Future<?> record(String state,long moved){
                 Path destination=journal;
                 return files.submit(()->{RemoteDispatch.append(destination,request,serial,state,moved);return null;});
             }
-            public RemoteOp.Result poll()throws Exception {return actions.poll(request);}
-            public boolean dispatched(){return actions.dispatched();}
+            public RemoteOp.Result poll()throws Exception {return move==null?actions.poll(request):move.poll();}
+            public boolean dispatched(){return move==null?actions.dispatched():move.dispatched();}
         });
     }
     static RemoteOp.Result serverRead(RemoteProtocol.Snapshot snapshot,RemoteOp request){
@@ -132,6 +123,10 @@ final class RemoteRun {
         Map<String,Contents> contents=new LinkedHashMap<>();
         Map<String,Long> fluids=new LinkedHashMap<>();
         GenericFluidPort.Tank tank=null;
+        if(request.kind==RemoteOp.Kind.BAG){
+            if(!snapshot.fluids.isEmpty()){throw new IllegalStateException("背包回执混入液罐库存");}
+            return new RemoteOp.Result(RemoteMove.bag(snapshot.rows,contents),slots,fluids,contents,0,null);
+        }
         if(request.item!=null){
             if(!snapshot.fluids.isEmpty()||snapshot.rows.size()!=request.readSlots.size()){
                 throw new IllegalStateException("库存回执的槽位数量不符");
@@ -168,7 +163,9 @@ final class RemoteRun {
             double x=number(player,"posX","field_70165_t"),feet=number(box,"minY","field_72338_b"),z=number(player,"posZ","field_70161_v");
             double eyes=number(player,"posY","field_70163_u")-feet+scalar(player,"getEyeHeight","func_70047_e");
             double reach=scalar(field(client,"playerController","field_71442_b"),"getBlockReachDistance","func_78757_d");
-            if(InteractionReach.canReachFrom(world,x,feet+eyes,z,reach,op.x(),op.y(),op.z())){return true;}
+            if(op.item!=null&&op.item.doubleChestAxis!=0
+                    ?RemoteWindow.visibleChestHalf(client,player,op.item)!=null
+                    :InteractionReach.canReachFrom(world,x,feet+eyes,z,reach,op.x(),op.y(),op.z())){return true;}
             Endpoint destination=op.item!=null?op.item:Endpoint.inventory(worldKey,dimension,op.x(),op.y(),op.z(),1,0,op.fluid.side);
             List<Endpoint> targets=Collections.singletonList(destination);
             List<int[]> goals=CommonWorkspace.candidates(targets,dimension,x,feet,z,reach,eyes,false);

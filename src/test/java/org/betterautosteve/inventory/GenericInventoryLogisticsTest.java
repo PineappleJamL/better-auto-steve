@@ -220,6 +220,9 @@ public final class GenericInventoryLogisticsTest {
         contents.clear();
         f.remoteAllowed=false;
         reject(()->ServerStockReader.items(port,pair,slots,contents,subject->null));
+        GenericInventoryPort local=new GenericInventoryPort(f,"world");
+        check(ServerStockReader.items(local,pair,slots,contents,subject->null).get(30).count==3,
+                "远距不能授权的容器在现场只核实指定的物理槽");
         f.remoteAllowed=true;f.visible=new int[]{4};
         reject(()->ServerStockReader.items(port,pair,slots,contents,subject->null));
         f.visible=new int[]{4,30};f.virtual=30;
