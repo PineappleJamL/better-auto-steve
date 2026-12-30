@@ -1,0 +1,90 @@
+package org.betterautosteve.inventory;
+
+import java.lang.reflect.Proxy;
+import org.betterautosteve.inventory.GenericInventoryPort.Value;
+import org.betterautosteve.task.TaskConfiguration.Endpoint;
+
+/** 专服只接收经握手校验的单槽动作，写入仍须经过单人的双端即时核对。 */
+public final class ServerItemTransferTest {
+    private static final String PLAYER="00000000-0000-0000-0000-000000000001";
+    private static final Endpoint LAST=Endpoint.doubleChest("world",180,5,63,6,1,53);
+    private static final Endpoint INPUT=Endpoint.inventory("world",180,5,63,6,54,4,3);
+    private static int checks;
+    private ServerItemTransferTest(){}
+    public static void main(String[] args)throws Exception {
+        Access a=new Access();
+        a.machine[53]=ore(25);a.bag[34]=ore(62);a.bag[35]=other();
+        check(a.move(LAST,7,false)==2&&a.machine[53].count==23&&a.bag[34].count==64
+                &&a.bag[0]==null&&a.bag[35].item.equals("private"),"双箱后半最后一槽优先合堆并按实际数量回执");
+        check(a.move(LAST,7,false)==7&&a.machine[53].count==16&&a.bag[0].count==7,"只扣本次需要的数量");
+        a.machine[4]=ore(61);
+        check(a.move(INPUT,6,true)==3&&a.machine[4].count==64&&a.bag[0].count==4,"按真实机器余量投料");
+        reject(a,INPUT,true);
+        a.machine[4]=other();
+        reject(a,INPUT,true);
+        check(a.move(INPUT,1,false)==0&&a.writes==3,"异种物品不覆盖、不提取");
+        a.machine[4]=null;a.denyInsert=true;
+        reject(a,INPUT,true);a.denyInsert=false;
+        a.denyExtract=true;reject(a,LAST,false);a.denyExtract=false;
+        a.hide=true;reject(a,LAST,false);a.hide=false;
+        Access hiddenEmpty=new Access();hiddenEmpty.hide=true;reject(hiddenEmpty,LAST,false);
+        check(hiddenEmpty.takes==0,"无权读取的空槽不能被当成允许等待的输出");
+        a.denied=true;reject(a,LAST,false);a.denied=false;
+        a.virtual=true;reject(a,INPUT,true);a.virtual=false;
+        check(a.writes==3&&a.takes==3,"拒绝访问、错误方向、不可见或虚拟槽均不得写");
+        a.mutate=true;reject(a,LAST,false);
+        check(a.takes==4&&a.writes==3,"原生拆栈回调改写其他槽后结果不明，不能继续写或再扣一次");
+        Access full=new Access();
+        java.util.Arrays.fill(full.bag,other());full.machine[53]=ore(2);
+        reject(full,LAST,false);
+        reject(full,INPUT,true);
+        check(full.takes==0,"背包满或材料不足必须明确停止，不得先扣物品");
+        System.out.println("ServerItemTransferTest: "+checks+" checks passed");
+    }
+    private static void reject(Access a,Endpoint point,boolean input)throws Exception {
+        try{a.move(point,1,input);throw new AssertionError("应当在未确认操作前失败");}
+        catch(ReflectiveOperationException expected){checks++;}
+    }
+    private static void check(boolean value,String reason){if(!value){throw new AssertionError(reason);}checks++;}
+    private static Value ore(int n){return new Value("ore",n,64,64);}
+    private static Value other(){return new Value("private",1,1,64);}
+    private static final class Access implements GenericInventoryPort.Access {
+        final Value[] machine=new Value[54],bag=new Value[36];
+        int takes,writes;
+        boolean denied,denyInsert,denyExtract,hide,virtual,mutate;
+        long move(Endpoint point,long count,boolean input)throws Exception {
+            GenericInventoryPort port=new GenericInventoryPort(this,"world");
+            InventoryLogisticsAdapter.Access unsupported=(InventoryLogisticsAdapter.Access)Proxy.newProxyInstance(
+                    getClass().getClassLoader(),new Class<?>[]{InventoryLogisticsAdapter.Access.class},
+                    (proxy,method,args)->{throw new AssertionError("不得退回旧库存分支");});
+            return ServerItemTransfer.move(port,new InventoryLogisticsAdapter(unsupported,"world",port),PLAYER,point,"ore",count,input);
+        }
+        public Object resolve(Endpoint e)throws ReflectiveOperationException {
+            if(denied||e.dimension!=180||e.playerUuid!=null&&!PLAYER.equals(e.playerUuid)){throw new ReflectiveOperationException("已拒绝");}
+            return e.playerUuid==null?machine:bag;
+        }
+        public int size(Object inventory){return ((Value[])inventory).length;}
+        public int limit(Object inventory){return 64;}
+        public int[] accessible(Object inventory,int side,int size){
+            return java.util.stream.IntStream.range(0,hide&&inventory==machine?53:size).toArray();
+        }
+        public Object stack(Object inventory,int slot){return ((Value[])inventory)[slot];}
+        public Value describe(Object raw,int limit){return raw==null?new Value(null,0,64,limit):(Value)raw;}
+        public int virtualSlot(Object inventory){return virtual&&inventory==machine?4:-1;}
+        public Value describeVirtual(Object raw,int limit){return Value.virtual("circuit",limit);}
+        public Object freeze(Object raw){return raw;}
+        public boolean stable(Object guard){return true;}
+        public Object copy(Object raw,int count){return ((Value)raw).withCount(count);}
+        public boolean extractAllowed(Object inventory,Endpoint e,Object raw){return !denyExtract;}
+        public boolean insertAllowed(Object inventory,Endpoint e,Object raw){return !denyInsert;}
+        public Object decr(Object inventory,int slot,int count){
+            Value[] values=(Value[])inventory;
+            Value from=values[slot];takes++;
+            values[slot]=from.count==count?null:from.withCount(from.count-count);
+            if(mutate){bag[35]=null;}
+            return from.withCount(count);
+        }
+        public void put(Object inventory,int slot,Object raw){writes++;((Value[])inventory)[slot]=(Value)raw;}
+        public void dirty(Object inventory){}
+    }
+}
