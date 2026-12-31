@@ -44,7 +44,9 @@ try{
     $v6=(Get-FileHash $target).Hash
     [IO.File]::WriteAllText($target,'shortage')
     $shortage=(Get-FileHash $target).Hash
-    $versions=[ordered]@{v4=$v4;v5=$v5;v6=$v6;shortage=$shortage}
+    [IO.File]::WriteAllText($target,'v7')
+    $v7=(Get-FileHash $target).Hash
+    $versions=[ordered]@{v4=$v4;v5=$v5;v6=$v6;shortage=$shortage;v7=$v7}
     [IO.File]::WriteAllText($target,'mui-fix')
     $new=(Get-FileHash $package).Hash
     [IO.File]::WriteAllText("$client\package.sha256",$new)
@@ -59,6 +61,7 @@ try{
         $script=$script.Replace('D638A0A928214BF79143B2E7BD3FB0507096AC87576B61010F30BF747D9EDEFC',$v5)
         $script=$script.Replace('1362D91AC280E8EEC8FF07D9B553E3C5D064035576AFD7D4ECAF2B97B3E6013F',$v6)
         $script=$script.Replace('5989146D79FF20725A178E01FE4DAFBD9309AF8A797006F8A18EC7467552F2F9',$shortage)
+        $script=$script.Replace('F8E81FA6B53163BFE886BB2B3C2A7A813AFB7A698E67AD8368F600EBF0283AA4',$v7)
         $script=$script.Replace('ReviewClient-r18',"ReviewClient-$id").Replace('ReviewServer-r18',"ReviewServer-$id")
         $script=$script.Replace('-contains 25585','-contains -1').Replace('Count -ne 1008','Count -ne 1').Replace('Count -ne 246','Count -ne 1')
         [IO.File]::WriteAllText((Join-Path $tools $file),$script)
@@ -103,6 +106,15 @@ try{
         'org.betterautosteve.client.SerialFreshStartHostTest',
         'org.betterautosteve.client.LegacyElevatorInputTest',
         'org.betterautosteve.client.RemoteWalkingTest',
+        'org.betterautosteve.inventory.InteractionReachTest',
+        'org.betterautosteve.client.BoundedWalkingNavigatorTest',
+        'org.betterautosteve.client.TaskRuntimeHostTest',
+        'org.betterautosteve.client.SerialRouteWorldPortTest',
+        'org.betterautosteve.client.SegmentedWalkingTest',
+        'org.betterautosteve.client.NativeConfigurationWindowTest',
+        'org.betterautosteve.client.RemoteChestWindowTest',
+        'org.betterautosteve.client.RemoteWindowTest',
+        'org.betterautosteve.inventory.ServerFluidTransferTest',
         'org.betterautosteve.inventory.ServerItemTransferTest')
     foreach($bad in @('skipped','hash')+$tests){
         $passed=@($tests -cne $bad)

@@ -26,6 +26,7 @@ $legacyHashes=@(
     'D638A0A928214BF79143B2E7BD3FB0507096AC87576B61010F30BF747D9EDEFC'
     '1362D91AC280E8EEC8FF07D9B553E3C5D064035576AFD7D4ECAF2B97B3E6013F'
     '5989146D79FF20725A178E01FE4DAFBD9309AF8A797006F8A18EC7467552F2F9'
+    'F8E81FA6B53163BFE886BB2B3C2A7A813AFB7A698E67AD8368F600EBF0283AA4'
 )
 $backupRoot=Join-Path $root 'package-backups'
 
@@ -256,6 +257,15 @@ if($Action -eq 'Bind'){
         'org.betterautosteve.client.SerialFreshStartHostTest',
         'org.betterautosteve.client.LegacyElevatorInputTest',
         'org.betterautosteve.client.RemoteWalkingTest',
+        'org.betterautosteve.inventory.InteractionReachTest',
+        'org.betterautosteve.client.BoundedWalkingNavigatorTest',
+        'org.betterautosteve.client.TaskRuntimeHostTest',
+        'org.betterautosteve.client.SerialRouteWorldPortTest',
+        'org.betterautosteve.client.SegmentedWalkingTest',
+        'org.betterautosteve.client.NativeConfigurationWindowTest',
+        'org.betterautosteve.client.RemoteChestWindowTest',
+        'org.betterautosteve.client.RemoteWindowTest',
+        'org.betterautosteve.inventory.ServerFluidTransferTest',
         'org.betterautosteve.inventory.ServerItemTransferTest')){
         if($build.passedTests -cnotcontains $required){throw "Missing regression test: $required"}
     }

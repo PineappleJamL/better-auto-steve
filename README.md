@@ -2,6 +2,8 @@
 
 Better Auto Steve 是面向 GT New Horizons 2.9.1 的 Minecraft 1.7.10 Forge 模组。它读取当前 NEI 合成树，按玩家配置的仓储、机器和槽位，让角色步行取料、投料和收货。任务保留原配方路线与目标数量。单人世界沿用内置服务端路径，联机自动任务要求客户端和独立服务端安装同一 JAR 并完成握手。当前双端实现待玩家实机验收。
 
+自动任务在原生触及距离内可以隔着方块操作已配置目标。超距时角色会步行靠近，保留碰撞、门和电梯规则，视角由玩家控制。手动选点和开窗仍需视线。机器封面、箱盖、领地、槽位和容量仍可能限制操作。双端请同时升级至协议 v8。
+
 ## 遇到问题
 
 先[搜索已有反馈](https://github.com/PineappleJamL/better-auto-steve/issues?q=is%3Aissue)。同样的问题可以补充到原帖，其他问题请[填写 Bug 反馈表](https://github.com/PineappleJamL/better-auto-steve/issues/new?template=bug_report.yml)。请写明助手和整合包版本、发生时间、操作步骤、预期和实际结果。优先从 `logs/fml-client-latest.log` 或 `logs/latest.log` 截取出错前后约 30 秒。崩溃时可补充 `crash-reports` 中对应的异常和调用栈。涉及界面或槽位时请附截图。公开前请遮盖玩家名、UUID、聊天、服务器地址、本机路径和令牌。不要上传完整存档或启动器配置。

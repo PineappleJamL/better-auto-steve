@@ -2,6 +2,16 @@
 
 适用 GTNH 2.9.1。单人沿用内置服务端，联机自动任务要求客户端和独立服务端均安装兼容版本。无服务端助手只用于验证拒绝启动。下表依据原工程 `CONTINUITY.md`、`docs/next-session.md` 的故障记录和 r18 联机反馈整理。表中的测试名供定位和复跑，不能据此认定每个问题已在两种模式下解决。
 
+## 2026-12-31　r18 协议 v8 与隔墙操作
+
+旧包 `F8E81FA6` 在维度 180 的 `(8,66,19)` 槽 12 取料时停在合成 4/12。执行记录 `remote-1911c952-6409-4950-b01e-ffb4730f8d97.jsonl` 有 14 次确认，没有下一次取料的写前记录。旧提示不能区分遮挡和超距。再次启动前先按[现场说明](local-multiplayer-r18.md)核对投入、待收和背包。
+
+- `InteractionReachTest`、`ConfigurationClientTest`、`TaskRuntimeHostTest` 区分自动距离、手动射线，覆盖超距、目标卸载、回调移位及权限面。
+- `BoundedWalkingNavigatorTest`、`SegmentedWalkingTest`、`ElevatorNavigationTest` 覆盖入距松键、安全落脚、允许开窗的远面、门和电梯收尾。移动仍遵守碰撞。
+- `RemoteOpeningTest`、`RemoteWindowTest`、`RemoteChestWindowTest`、`NativeConfigurationWindowTest` 覆盖开窗用途、双箱和原生权限。两端 v8 配套，未授权不得开窗。
+- `RemoteScheduleTest` 核对等价物品、流体、收货端口就近选择。`SerialRouteWorldPortTest` 核对已知模具来源和无提示时的仓储顺序。位置提示仅排序，到站重新核验。保留同轮写前记录、未知不重发和新任务隔离。
+- 以上均为离线覆盖范围。实机由玩家验收，尚未测量步行距离或耗时改善。
+
 ## 2026-12-31　r18 双端协议 v7 与单人流程对照
 
 ### 中断现场
