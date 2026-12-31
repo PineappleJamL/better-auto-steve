@@ -34,6 +34,9 @@ try{
     $reach=(Get-FileHash $target).Hash
     [IO.File]::WriteAllText($target,'mui-fix')
     $mui=(Get-FileHash $target).Hash
+    [IO.File]::WriteAllText($target,'v3')
+    $v3=(Get-FileHash $target).Hash
+    [IO.File]::WriteAllText($target,'mui-fix')
     $new=(Get-FileHash $package).Hash
     [IO.File]::WriteAllText("$client\package.sha256",$new)
     foreach($role in 'client','server'){
@@ -42,6 +45,7 @@ try{
         $script=$script.Replace('CF15AD8FDBDA86CF50DD300C728007EDDD7B3985E6CE1F99DB1122C32EF28D80',$old)
         $script=$script.Replace('D59CDEB8730F8E70F2FD56D78DBA6EC44597E632C31AC0E0D24F90BEE4427401',$reach)
         $script=$script.Replace('97EDDBC6F204A10D44160CAB525715AA84A96C0B0642A67679D948DE6ED2091E',$mui)
+        $script=$script.Replace('94FDC61E7769C451B0E76AD11416FF5442D555CBF7D311EC29A14C5742D2E1AE',$v3)
         $script=$script.Replace('ReviewClient-r18',"ReviewClient-$id").Replace('ReviewServer-r18',"ReviewServer-$id")
         $script=$script.Replace('-contains 25585','-contains -1').Replace('Count -ne 1008','Count -ne 1').Replace('Count -ne 246','Count -ne 1')
         [IO.File]::WriteAllText((Join-Path $tools $file),$script)
@@ -83,6 +87,10 @@ try{
     [IO.File]::WriteAllText($target,'mui-fix')
     Test-Action Install 'Start-Dual\.cmd.*Start-Client\.cmd'
     Assert-Case ((Get-FileHash $target).Hash -eq $new) 'MUI client upgrade'
+    [IO.File]::WriteAllText($target,'v3')
+    Test-Action Install 'upgradeRequired=True' $true
+    Test-Action Install 'Installed in r18 client'
+    Assert-Case ((Get-FileHash $target).Hash -eq $new) 'v3 client upgrade'
     [IO.File]::WriteAllText($target,'unknown')
     Test-Action Install 'Existing mod' $false $true
     Assert-Case ([IO.File]::ReadAllText($target) -eq 'unknown') 'client bad hash preserved'
@@ -122,6 +130,13 @@ try{
         [IO.File]::Delete($active)
         [IO.File]::Delete($marker)
     }
+    [IO.File]::WriteAllText($active,'v3')
+    Test-Action Dual 'upgradeRequired=True' $true
+    Test-Action Dual 'Starting Dual'
+    Assert-Case ((Get-FileHash $active).Hash -eq $new -and (Test-Path $marker)) 'v3 server upgrade'
+    [IO.File]::Delete($active)
+    [IO.File]::Delete($marker)
+    Assert-Case (@(Get-ChildItem "$root\package-backups" -File | Where-Object {(Get-FileHash $_.FullName).Hash -eq $v3}).Count -eq 2) 'v3 backups'
     [IO.File]::WriteAllText($parked,'unknown')
     Test-Action Dual 'Unrecognized server copy' $false $true
     Assert-Case ([IO.File]::ReadAllText($parked) -eq 'unknown') 'unknown server copy preserved'
