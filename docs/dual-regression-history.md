@@ -51,6 +51,18 @@
 
 对比编译结果，原有 1094 个类完全相同，无删除。变化仅在联机相关类、专服适配器及共享的 `TaskRuntimeHost` 和内部类。使用 `javap -p -c` 归一化常量池引用编号后，运行器及内部类的 613 个方法中仅 `startRemoteRoute`、`prepareLegacyElevatorInput`、`clientTick`、`stopRemoteContext` 有变化。单人配方计算、原生库存和流体事务、导航器本身及路线执行器未改。比较范围不包含运行时模组交互。报告位于 `build/parity-{baseline,final,native,tree,edge,upgrade}.log`、`build/parity-bytecode.json` 和 `build/parity-host.json`。
 
+## 2026-12-31　原树补料与普通仓储中的储液设备
+
+在 `1A09C802` 上，双端启动把任务日志所在的目录传给补料读取器，三条链接全部查无配置。对相同文件使用单人的 `stationDirectory(worldKey)` 后，三条均有匹配且无配置错误。实际接线由 `TaskRuntimeHostRemoteLifecycleTest` 检查，日志仍写原目录。无需复制配置、放宽身份校验或删除旧记录。
+
+`RemoteSupplyParityTest` 每次从 `src/test/fixtures/r18-supply` 载入脱敏的 4 棵树和共享仓储。核对全部 16 个配方、3 条补料链接、主树 18 个节点和 5 处模具。使用保存的书签选材与离线库存回执。原配置的超级缸登记在普通容器中，旧联机只查显式储液清单，实测该夹具误报缺 144 mB 熔融橡胶。现在按单人的流体需求判断、仓储登记和机器排除规则探测。授权的超级缸回报 40464 mB 时只算一次，其他材料足量可推进到首个待写动作。仅有 1 个 Electrum 锭且无替代品时，预检报告缺 7 个，未发起写操作。夹具不模拟 NEI 界面、全部替代品、实际机器加工或联网搬运。
+
+协议 v5 标记普通仓储的可选流体探测。已核准的普通箱没有流体能力时可跳过，明确储罐和机器仍须核实。区块未加载时先走近核验，不能当作空库存或主动加载。测试包括 `RemoteProtocolTest`、`ServerStockReaderTest` 和 `ServerMoveTest`。旧客户端或旧专服须一起升级。
+
+开发者发布 r18 时，完整构建记录包 SHA256 和逐项成功的入口。`tools/prepare-test-client.ps1 -Action Bind` 核对本包与构建记录，拒绝跳过测试、哈希不符、缺少单人或双端必测入口。定向测试不能代替完整构建。玩家安装与启动仍只依赖已绑定的包和隔离运行环境。`tools/test-r18-upgrade.ps1` 在临时目录验证拒绝路径、旧包升级、备份及未知包保护。
+
+最终包 SHA256 为 `D638A0A928214BF79143B2E7BD3FB0507096AC87576B61010F30BF747D9EDEFC`。与 `fbc95fc` 相比，1195 个类中 1174 个完全相同，无增删。归一化反汇编对比 `TaskRuntimeHost` 和内部类的 613 个方法，仅 `startRemoteRoute` 变化。另把 `ChainStorageSearch` 原有的流体需求判断提取为两种模式共用的方法，单人仍传入原访问集合。两种模式共 512 个离线入口通过，289895 行语料完成 484 项检查，发行版 API 303 项，Java 8 字节码。Windows 上 7 处符号链接子检查因权限未运行。报告位于 `build/supply-final.log`、`build/supply-native.log`、`build/supply-folder-final.log`、`build/supply-upgrade-final.log`、`build/supply-bytecode.json` 和 `build/supply-host.json`。实机结果待玩家确认。
+
 ## 验收边界
 
 - 在仓库根目录给 `GTNH_PACK_ROOT` 设置本地整合包根目录，使用 PowerShell 7 运行 `./build.ps1`。定向复跑示例为 `./build.ps1 -TestName RemoteChainTest,RemoteChestWindowTest,RemoteDispatchTest`。离线夹具覆盖的对象、模拟输入和原生版本各有限定。
