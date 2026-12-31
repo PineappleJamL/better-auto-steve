@@ -196,8 +196,9 @@ final class ChainStorageSearch {
     void excludeMachines(ChainStorage storage){
         for(Job job:visited.values()){storage.excludeMachines(job.route);}
     }
-    boolean requiresCarriers(){
-        for(Job job:visited.values()){
+    boolean requiresCarriers(){return requiresCarriers(visited.values());}
+    static boolean requiresCarriers(Iterable<Job> jobs){
+        for(Job job:jobs){
             if(job.plan.treeSteps.stream().anyMatch(step->!step.node.fluidInputsMbPerRun.isEmpty()
                     ||step.node.outputKind==ExecutionPlan.OutputKind.FLUID_MB)){return true;}
         }

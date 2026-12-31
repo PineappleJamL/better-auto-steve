@@ -308,6 +308,7 @@ public final class RemoteScheduleTest {
                 new SerialRoute.Node("oil",SerialRoute.Kind.FLUID_INPUT,oil,500,null,right),
                 new SerialRoute.Node("out",SerialRoute.Kind.ITEM_OUTPUT,"plate",1,output,null)),limits);
         RemoteScheduleStock stock=new RemoteScheduleStock(Collections.singletonList(job));
+        coexistence(job,water,oil);
         RemoteOp first=null,second=null;
         while(!stock.visits.isEmpty()){
             RemoteOp visit=stock.visits.removeFirst();
@@ -327,6 +328,28 @@ public final class RemoteScheduleTest {
         check(stock.inputs.size()==2,"同坐标不同 side 的输入罐不得覆盖");
         check(stock.inputs.get(RemoteScheduleStock.fluidKey(left)).amountMb==1000
                 &&stock.inputs.get(RemoteScheduleStock.fluidKey(right)).amountMb==500,"两个 side 分别保存服务端回执");
+    }
+    private static void coexistence(Job job,String water,String oil){
+        Address at=new Address("world",0,8,4,1,3);
+        StationBindings legacy=job.stations.putFluidPort(0,org.betterautosteve.task.TaskConfiguration.Role.SOURCE,water,at);
+        for(boolean shared:new boolean[]{false,true}){
+            StationBindings saved=shared?legacy.putStorageContainer(at(8,0),2,Collections.singletonList(0)):legacy;
+            saved=saved.putStorageContainer(at(4,0),2,Collections.singletonList(0));
+            Job bound=new Job(job.scope,job.plan,job.route,null,saved,null);
+            RemoteScheduleStock stock=new RemoteScheduleStock(Collections.singletonList(bound));
+            int reads=0;
+            for(RemoteOp visit:stock.visits){
+                if(visit.fluid==null||visit.identity!=null){continue;}
+                check(visit.x()==8,"不能探测同址机器的其它液格");
+                check(stock.survey(visit)==(shared?5:0),"整仓与旧液种同址时仍需严格核实流体接口");
+                reads++;
+                stock.update(visit,new RemoteOp.Result(Collections.emptyList(),Collections.emptyMap(),
+                        Collections.singletonMap(oil,500L),Collections.emptyMap(),0,null));
+            }
+            check(reads==1,"同一储液方块只盘点一次");
+            check(stock.fluids(Collections.emptyMap(),false).getOrDefault(oil,0L)==(shared?500L:0L),
+                    "有整仓授权可使用当前液种，仅旧绑定不能扩大液种");
+        }
     }
     private static Tank tank(String identity,int amount)throws Exception{
         int split=identity.indexOf(':');String name=identity.substring(split+1,identity.indexOf(':',split+1));

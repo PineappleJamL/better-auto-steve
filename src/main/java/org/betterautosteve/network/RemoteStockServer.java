@@ -318,7 +318,7 @@ public final class RemoteStockServer {
             Object world=field(player,"worldObj","field_70170_p");
             int x=p.x+(p.axis==1?1:0),z=p.z+(p.axis==2?1:0);
             if(!loaded(world,p.x,p.y,p.z)||p.axis!=0&&!loaded(world,x,p.y,z)){
-                return new Snapshot(q,0,"端口区块当前未加载");
+                return new Snapshot(q,3,"端口区块当前未加载，须到站核实");
             }
             if(!matches(evidence,world,p,p.x,p.z)&&(p.axis==0||!matches(evidence,world,p,x,z))){
                 return new Snapshot(q,3,"本连接须先到站核实");
@@ -352,6 +352,14 @@ public final class RemoteStockServer {
                 result.rows.add(row);
             }
         }else{
+            if((q.survey&Query.OPTIONAL_FLUID)!=0){
+                Object world=field(player,"worldObj","field_70170_p");
+                if(!loaded(world,p.x,p.y,p.z)){return new Snapshot(q,0,"仓储区块已卸载");}
+                Object owner=tile(world,p.x,p.y,p.z);
+                if(owner==null){return new Snapshot(q,0,"仓储方块已变化");}
+                // 只有已核准访问的普通容器可以没有流体接口。已登记的储罐和机器仍须完整核验。
+                if(!Class.forName("net.minecraftforge.fluids.IFluidHandler").isInstance(owner)){return result;}
+            }
             for(Tank tank:ServerStockReader.fluids(player,p.address(),q.input,q.onSite,survey)){
                 result.fluids.add(new FluidRow(tank.identity,tank.amountMb,tank.capacityMb));
             }

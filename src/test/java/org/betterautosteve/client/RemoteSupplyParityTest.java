@@ -20,7 +20,6 @@ import java.util.Map;
 import org.betterautosteve.client.ChainPreflight.Job;
 import org.betterautosteve.client.NeiPlanAdapter.RouteSelections;
 import org.betterautosteve.inventory.GenericFluidPort.Tank;
-import org.betterautosteve.inventory.GenericFluidTransfer.Contents;
 import org.betterautosteve.plan.ExecutionPlan;
 import org.betterautosteve.task.SerialRoute;
 import org.betterautosteve.task.SerialRouteStore;
@@ -129,11 +128,17 @@ public final class RemoteSupplyParityTest {
             }
         }
         assert recipes==16;
-        preflight(chain);
+        preflight(chain,32);
+        try{
+            preflight(chain,1);
+            throw new AssertionError("实物不足不能开始搬运");
+        }catch(IllegalStateException missing){
+            assert missing.getMessage().contains("11303:null × 7"):missing;
+        }
         for(Map.Entry<Path,byte[]> file:originals.entrySet()){assert Arrays.equals(file.getValue(),Files.readAllBytes(file.getKey()));}
         System.out.println("RemoteSupplyParityTest OK trees=4 recipes=16 links=3");
     }
-    private void preflight(RemoteChain chain){
+    private void preflight(RemoteChain chain,int available){
         RemoteSchedule schedule=new RemoteSchedule(chain.jobs(),chain.links(),benches);
         List<Stack> bag=new ArrayList<>();
         for(Job job:chain.jobs()){
@@ -141,31 +146,41 @@ public final class RemoteSupplyParityTest {
                 for(String mold:step.node.catalysts.keySet()){bag.add(new Stack(mold,1,64,64));}
             }
         }
-        for(String id:Arrays.asList("11303","11305","11306","11054")){bag.add(new Stack("23:gregtech:gt.metaitem.01:"+id+":null",32,64,64));}
+        for(String id:Arrays.asList("11303","11305","11306","11054")){bag.add(new Stack("23:gregtech:gt.metaitem.01:"+id+":null","11303".equals(id)?available:32,64,64));}
         bag.add(new Stack("20:minecraft:gold_ingot:0:null",4,64,64));
         bag.add(new Stack("23:gregtech:gt.metatool.01:152:null",1,1,64));
         bag.add(new Stack("23:gregtech:gt.metatool.01:122:null",1,1,64));
         bag.add(new Stack("carrier",1,1,64));
         while(bag.size()<36){bag.add(new Stack(null,0,64,64));}
-        int stores=0;
+        int stores=0,tanks=0;
         for(int i=0;i<128;i++){
             RemoteOp op=schedule.next();
             if(op==null){continue;}
             if(op.write()){
-                assert stores>0&&op.kind==RemoteOp.Kind.INSTALL||stores>0&&op.kind==RemoteOp.Kind.FEED;
+                assert stores>0&&tanks==1:"必须读到共享超级缸，且只能算一次";
+                assert op.kind==RemoteOp.Kind.INSTALL||op.kind==RemoteOp.Kind.FEED||op.kind==RemoteOp.Kind.FLUID_TAKE;
                 return;
             }
             Map<Integer,Stack> slots=new LinkedHashMap<>();
             for(int slot:op.readSlots){slots.put(slot,new Stack(null,0,64,64));}
             if(op.item!=null&&op.item.doubleChestAxis!=0){stores++;}
+            boolean rubber=op.fluid!=null&&op.x()==5&&op.y()==66&&op.z()==19;
+            if(rubber){tanks++;assert (schedule.survey()&org.betterautosteve.network.RemoteProtocol.Query.OPTIONAL_FLUID)!=0;}
+            if(op.fluid!=null&&op.x()==19&&op.y()==64&&op.z()==20){assert schedule.survey()==0;}
             schedule.accept(new RemoteOp.Result(op.kind==RemoteOp.Kind.BAG?bag:Collections.emptyList(),slots,
-                    Collections.emptyMap(),Collections.singletonMap("carrier",new Contents(RUBBER,1000,true)),0,null,
+                    rubber?Collections.singletonMap(RUBBER,40464L):Collections.emptyMap(),Collections.emptyMap(),0,null,
                     op.fluid==null?null:Tank.fromIdentity(null,0,16000)));
         }
         throw new AssertionError("完整补料树没有可启动批次");
     }
     public static void main(String[] args)throws Exception {
         Path dir=Files.createTempDirectory(Paths.get("build"),"r18-supply-");
-        new RemoteSupplyParityTest(dir).exercise();
+        RemoteSupplyParityTest test=new RemoteSupplyParityTest(dir);
+        try{test.exercise();}
+        finally{
+            for(Path file:test.originals.keySet()){Files.deleteIfExists(file);}
+            Files.delete(test.stations);
+            Files.delete(dir);
+        }
     }
 }

@@ -5,6 +5,7 @@ import org.betterautosteve.client.RemoteOp.Kind;
 import org.betterautosteve.inventory.GenericFluidPort.Address;
 import org.betterautosteve.inventory.GenericFluidPort.Tank;
 import org.betterautosteve.inventory.GenericFluidTransfer.Contents;
+import org.betterautosteve.network.RemoteProtocol;
 import org.betterautosteve.task.SerialRoute;
 import org.betterautosteve.task.TaskConfiguration.Endpoint;
 import org.betterautosteve.task.WorkbenchTransaction.Stack;
@@ -37,19 +38,29 @@ final class RemoteScheduleStock {
     RemoteScheduleStock(List<Job> jobs){
         List<StationBindings> stations=new ArrayList<>();
         for(Job job:jobs){if(job.stations!=null){stations.add(job.stations);}}
-        ChainStorage storage=new ChainStorage(stations);
+        ChainStorage storage=new ChainStorage(stations,ChainStorageSearch.requiresCarriers(jobs));
+        for(Job job:jobs){storage.excludeMachines(job.route);}
         for(List<Endpoint> group:storage.items){for(Endpoint e:group){authorize(e,true);}}
-        Set<String> whole=new LinkedHashSet<>();
+        // 整仓按方块去重。旧绑定本身仅授权指定液种，不能遮住同址另有的整仓授权。
+        Map<String,Address> stores=new LinkedHashMap<>();
         for(StationBindings saved:stations){
-            for(Address at:saved.fluidStores()){
-                String key=fluidKey(at);
-                whole.add(key);tanks.putIfAbsent(key,at);
+            for(Address at:saved.fluidStores()){stores.putIfAbsent(at.physicalOwnerId(),at);}
+        }
+        Set<String> required=new LinkedHashSet<>(stores.keySet());
+        if(storage.inspectCarriers){
+            for(StationBindings saved:stations){
+                for(Endpoint container:saved.storageContainers){
+                    Address at=storage.pendingAt(container);
+                    if(at!=null){stores.putIfAbsent(at.physicalOwnerId(),at);}
+                }
             }
         }
+        Set<String> whole=new LinkedHashSet<>();
+        for(Address at:stores.values()){tanks.put(fluidKey(at),at);whole.add(fluidKey(at));}
         storage.fluids.values().forEach(binding->{
-            String key=fluidKey(binding.address);
-            tanks.putIfAbsent(key,binding.address);
-            if(!whole.contains(key)){restricted.computeIfAbsent(key,k->new LinkedHashSet<>()).add(binding.fluidIdentity);}
+            String owner=binding.address.physicalOwnerId();
+            required.add(owner);
+            if(!stores.containsKey(owner)){output(binding.address,binding.fluidIdentity);}
         });
         Map<String,RemoteOp> readInputs=new LinkedHashMap<>();
         Set<String> catalysts=new LinkedHashSet<>();
@@ -71,26 +82,30 @@ final class RemoteScheduleStock {
         }
         // 即使另一条链接误把模具输入槽也标作来源，只读模具证据也不能转为提取授权。
         catalysts.forEach(sources::remove);
+        // 同址连续核实，避免为探测普通容器再走一圈。整轮使用同一个实体罐去重表。
         for(Map<Integer,Endpoint> group:views.values()){
             Map<Integer,Endpoint> fixed=new LinkedHashMap<>(),automatic=new LinkedHashMap<>();
             group.forEach((slot,e)->(machineSlots.contains(e.stockSlotId())||catalysts.contains(e.stockSlotId())
                     ?automatic:fixed).put(slot,e));
             if(!fixed.isEmpty()){visits.add(new RemoteOp(fixed,catalysts));}
             if(!automatic.isEmpty()){visits.add(new RemoteOp(automatic,catalysts,true));}
+            Address pending=storage.pendingAt(group.values().iterator().next());
+            Address at=pending==null?null:stores.remove(pending.physicalOwnerId());
+            if(at!=null){survey(at,whole.size(),!required.contains(at.physicalOwnerId()));}
         }
-        // 整罐仓储先查。限定液种的机器输出不参与整罐去重，避免未授权液种占用额度。
-        int index=0;
-        for(String key:whole){
-            RemoteOp op=new RemoteOp(Kind.READ,null,tanks.get(key),null,0,null);
-            visits.add(op);
-            index++;
-            surveys.put(op,(index==1?1:2)|(index==whole.size()?4:0));
-        }
+        for(Address at:stores.values()){survey(at,whole.size(),!required.contains(at.physicalOwnerId()));}
         tanks.forEach((key,at)->{
             if(!whole.contains(key)){visits.add(new RemoteOp(Kind.READ,null,at,null,0,null));}
         });
         visits.addAll(readInputs.values());
         visits.add(new RemoteOp(Kind.BAG,null,null,null,0,null));
+    }
+
+    private void survey(Address at,int count,boolean optional){
+        RemoteOp op=new RemoteOp(Kind.READ,null,at,null,0,null);
+        visits.add(op);
+        int flags=(surveys.isEmpty()?1:2)|(surveys.size()+1==count?4:0);
+        surveys.put(op,optional?flags|RemoteProtocol.Query.OPTIONAL_FLUID:flags);
     }
 
     static String fluidKey(Address at){return at.physicalOwnerId()+":"+at.side;}

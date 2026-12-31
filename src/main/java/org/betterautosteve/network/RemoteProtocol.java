@@ -17,8 +17,8 @@ import java.nio.charset.StandardCharsets;
 
 /** 双端库存与近距物流。准备只核实目标，提交仅消费同一会话的一次许可。 */
 public final class RemoteProtocol {
-    public static final int VERSION=4;
-    public static final String CHANNEL="bas-stock-v4";
+    public static final int VERSION=5;
+    public static final String CHANNEL="bas-stock-v5";
     private static final class Channel { static final SimpleNetworkWrapper VALUE=NetworkRegistry.INSTANCE.newSimpleChannel(CHANNEL); }
     public static SimpleNetworkWrapper network(){return Channel.VALUE;}
     public interface Receiver {void accept(Object handler,IMessage message);}
@@ -88,6 +88,7 @@ public final class RemoteProtocol {
         public int kind;
         public boolean onSite,automaticItemSide;
         // 仅整罐盘点使用。1 开始，2 继续，4 在本次回执后结束。
+        public static final int OPTIONAL_FLUID=8;
         public int survey;
         public final List<Integer> slots=new ArrayList<>(),catalysts=new ArrayList<>();
         public String input;
@@ -122,7 +123,8 @@ public final class RemoteProtocol {
             if(port==null||port.worldKey.isEmpty()||port.worldKey.length()>1024||port.adapterVersion!=1
                     ||port.y<0||port.y>255||Math.abs((long)port.x)>29999984||Math.abs((long)port.z)>29999984
                     ||port.side< -1||port.side>5||requestId<=0){return false;}
-            if(survey!=0&&(kind!=1||input!=null||survey!=1&&survey!=2&&survey!=5&&survey!=6)){return false;}
+            int phase=survey&~OPTIONAL_FLUID;
+            if(survey!=0&&(kind!=1||input!=null||phase!=1&&phase!=2&&phase!=5&&phase!=6)){return false;}
             if(automaticItemSide&&(kind!=0||port.axis!=0||port.side<0)){return false;}
             if(kind==2){return !onSite&&"player-main".equals(port.adapter)&&port.side==-1&&port.inventorySlots==36
                     &&port.axis==0&&port.slot==0&&slots.isEmpty()&&catalysts.isEmpty()&&input==null;}

@@ -13,8 +13,9 @@ public final class RemoteProtocolTest {
     }
     public static final class World {
         int loadedThrough,reads;
+        Object tile;
         public boolean func_72899_e(int x,int y,int z){return x<=loadedThrough;}
-        public Object func_147438_o(int x,int y,int z){reads++;throw new AssertionError("无授权或未加载时不能读方块");}
+        public Object func_147438_o(int x,int y,int z){reads++;if(tile!=null){return tile;}throw new AssertionError("无授权或未加载时不能读方块");}
     }
     public static void main(String[] args){
         Endpoint endpoint=Endpoint.inventory("world",0,32,64,48,27,4,2);
@@ -36,7 +37,25 @@ public final class RemoteProtocolTest {
         check(copyQuery.port.endpoint().doubleChestAxis==1,"跨区块双箱方向和后半槽位必须保留");
         Player player=new Player();
         player.field_70170_p.loadedThrough=15;
-        check(RemoteStockServer.read(second,player,java.util.Collections.emptyMap()).status==0,"后半区块未加载必须先返回未知");
+        check(RemoteStockServer.read(second,player,java.util.Collections.emptyMap()).status==3&&player.field_70170_p.reads==0,"后半区块未加载必须先到站，禁止读方块");
+        RemoteProtocol.Query probe=new RemoteProtocol.Query(93,9,RemoteProtocol.Port.fluid(
+                new org.betterautosteve.inventory.GenericFluidPort.Address("world",0,5,66,19,0)),java.util.Collections.emptyList(),null);
+        probe.survey=13;
+        copyQuery=new RemoteProtocol.Query();roundTrip(probe,copyQuery);
+        check(copyQuery.valid()&&copyQuery.survey==13,"共享容器允许探测流体能力");
+        check(RemoteStockServer.read(probe,player,java.util.Collections.emptyMap()).status==3&&player.field_70170_p.reads==0,
+                "可选探测也须有本次访问证据");
+        Player holder=new Player();holder.field_70170_p.loadedThrough=5;holder.field_70170_p.tile=new Object();
+        java.util.Map<String,java.lang.ref.WeakReference<Object>> verified=java.util.Collections.singletonMap(
+                "0:5:66:19",new java.lang.ref.WeakReference<>(holder.field_70170_p.tile));
+        RemoteProtocol.Snapshot ordinary=RemoteStockServer.read(probe,holder,verified);
+        check(ordinary.status==1&&ordinary.fluids.isEmpty(),"已核准的普通箱没有流体能力时跳过");
+        probe.survey=5;
+        check(RemoteStockServer.read(probe,holder,verified).status!=1,"已登记储罐失去流体能力时不能当作空罐");
+        probe.survey=8;
+        check(!probe.valid(),"探测必须属于整罐盘点");
+        probe.survey=13;probe.input="5:water:null";
+        check(!probe.valid(),"输入罐不得降级为可选能力");
         player.field_70170_p.loadedThrough=16;
         check(RemoteStockServer.read(second,player,java.util.Collections.emptyMap()).status==3,"客户端声明不能授予读取权限");
         second.onSite=true;
@@ -51,7 +70,7 @@ public final class RemoteProtocolTest {
         check(copySnapshot.rows.get(0).contents.partial&&copySnapshot.rows.get(0).contents.amountMb==1000,"携液内容往返");
         snapshot.reason=new String(new char[31000]);
         check(!RemoteProtocol.fits(snapshot),"超长回执不能发送或截断");
-        System.out.println("RemoteProtocolTest: 13 checks passed");
+        System.out.println("RemoteProtocolTest: 19 checks passed");
     }
     private static void roundTrip(cpw.mods.fml.common.network.simpleimpl.IMessage from,cpw.mods.fml.common.network.simpleimpl.IMessage to){ByteBuf buffer=Unpooled.buffer();from.toBytes(buffer);to.fromBytes(buffer);}
     private static void check(boolean value,String message){if(!value){throw new AssertionError(message);}}
