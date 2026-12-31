@@ -1690,29 +1690,8 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
 
     private void includeOutputs(Map<String,TaskConfiguration.FluidBinding> fluids){
         Map<String,Endpoint> items=new LinkedHashMap<>();
-        for(SerialRoute.Node node:route.nodes){
-            SerialRecipeConfiguration.Group group=route.recipes.groupFor(node.id);
-            if(group==null||!node.ready()){continue;}
-            ExecutionPlan.Node recipe=SerialRecipeConfiguration.recipe(plan,group.recipeNodeId);
-            if(recipe==null||!recipe.recipeKey.equals(group.recipeKey)){continue;}
-            if(node.kind==SerialRoute.Kind.ITEM_OUTPUT){
-                for(String identity:outputCandidates(node)){addOutput(items,recipe,node.item,identity);}
-            }else if(node.kind==SerialRoute.Kind.FLUID_OUTPUT){
-                addFluidOutput(fluids,recipe,node.fluid,node.identity);
-            }else if(node.kind.collection()){
-                for(SerialRoute.Resource resource:node.collection.resources){
-                    if(resource.fluid){
-                        for(GenericFluidPort.Address port:node.collection.fluidPorts){
-                            addFluidOutput(fluids,recipe,port,resource.identity);
-                        }
-                    }else{
-                        for(Endpoint slot:node.collection.itemSlots){
-                            for(String identity:outputCandidates(node,resource.identity)){addOutput(items,recipe,slot,identity);}
-                        }
-                    }
-                }
-            }
-        }
+        RecipeOutputSources.visit(plan,route,(slot,id)->addOutput(items,slot,id),
+                (recipe,port,id)->addFluidOutput(fluids,recipe,port,id));
         // 独立读指定的真实输出槽，不把整台机器当成共享仓储。
         List<Endpoint> ordered=new ArrayList<>(items.values());
         ordered.sort(java.util.Comparator.comparing(slot->Collections.disjoint(outputStock.get(sourceKey(slot)),itemGoals.keySet())));
@@ -1763,25 +1742,16 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         return true;
     }
 
-    private boolean usableOutput(ExecutionPlan.Node recipe,String identity,boolean fluid){
-        if(recipe.output.equals(identity)&&fluid==(recipe.outputKind==ExecutionPlan.OutputKind.FLUID_MB)){return true;}
-        if(plan.unavailableRecipes.containsKey(recipe.id)){return false;}
-        return (fluid?recipe.outputFluidsMbPerRun:recipe.outputItemsPerRun).containsKey(identity)
-                ||!fluid&&(recipe.verifiedOutputAlternatives.contains(identity)||recipe.returnsPerRun.containsKey(identity));
-    }
-
-    private void addOutput(Map<String,Endpoint> items,ExecutionPlan.Node recipe,Endpoint slot,String identity){
-        if(!usableOutput(recipe,identity,false)){return;}
+    private void addOutput(Map<String,Endpoint> items,Endpoint slot,String identity){
         String key=sourceKey(slot);
         items.putIfAbsent(key,slot);
         outputStock.computeIfAbsent(key,ignored->new LinkedHashSet<>()).add(identity);
     }
 
-    private void addFluidOutput(Map<String,TaskConfiguration.FluidBinding> fluids,ExecutionPlan.Node recipe,
+    private void addFluidOutput(Map<String,TaskConfiguration.FluidBinding> fluids,int recipe,
             GenericFluidPort.Address port,String identity){
-        if(!usableOutput(recipe,identity,true)){return;}
         fluids.putIfAbsent(identity+"|"+port.physicalOwnerId()+":"+port.side,
-                new TaskConfiguration.FluidBinding(recipe.id,Role.OUTPUT,identity,port));
+                new TaskConfiguration.FluidBinding(recipe,Role.OUTPUT,identity,port));
     }
 
     private boolean acceptsSource(int index,String identity){
@@ -6860,18 +6830,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
 
     private List<String> outputCandidates(SerialRoute.Node node){
         if(node==null||node.kind.fluid()){return Collections.emptyList();}
-        return outputCandidates(node,node.identity);
-    }
-    private List<String> outputCandidates(SerialRoute.Node node,String identity){
-        if(route.recipes==null){return Collections.singletonList(identity);}
-        SerialRecipeConfiguration.Group group=route.recipes.groupFor(node.id);
-        ExecutionPlan.Node recipe=group==null?null:SerialRecipeConfiguration.recipe(plan,group.recipeNodeId);
-        if(recipe==null||recipe.outputKind!=ExecutionPlan.OutputKind.ITEM_COUNT||recipe.verifiedOutputAlternatives.size()<2
-                ||!group.itemOutputs.keySet().equals(new java.util.HashSet<>(recipe.verifiedOutputAlternatives))
-                ||!recipe.verifiedOutputAlternatives.contains(identity)){
-            return Collections.singletonList(identity);
-        }
-        return recipe.verifiedOutputAlternatives;
+        return RecipeOutputSources.candidates(plan,route,node,node.identity);
     }
     private CombinationScan scanCombination(GenericFluidTransfer transfer,String identity,long amount,List<Stack> before,boolean input)throws Exception {
         try{return scanCombination(transfer,identity,amount,before,input,false);}

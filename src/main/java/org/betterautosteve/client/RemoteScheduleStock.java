@@ -24,7 +24,7 @@ final class RemoteScheduleStock {
     private final Map<String,Map<Integer,Endpoint>> views=new LinkedHashMap<>();
     private final Map<RemoteOp,Integer> surveys=new LinkedHashMap<>();
     int survey(RemoteOp op){return surveys.getOrDefault(op,0);}
-    private final Set<String> machineSlots=new LinkedHashSet<>();
+    private final Map<String,Set<String>> machineSlots=new LinkedHashMap<>();
     private final Map<String,Endpoint> sources=new LinkedHashMap<>();
     private final Map<String,Address> tanks=new LinkedHashMap<>();
     private final Map<String,Set<String>> restricted=new LinkedHashMap<>();
@@ -65,17 +65,10 @@ final class RemoteScheduleStock {
         Map<String,RemoteOp> readInputs=new LinkedHashMap<>();
         Set<String> catalysts=new LinkedHashSet<>();
         for(Job job:jobs){
+            RecipeOutputSources.visit(job.plan,job.route,this::machineOutput,(recipe,at,id)->output(at,id));
             for(SerialRoute.Node n:job.route.nodes){
-                if(n.kind==SerialRoute.Kind.ITEM_OUTPUT){machineOutput(n.item);}
-                if(n.kind==SerialRoute.Kind.FLUID_OUTPUT){output(n.fluid,n.identity);}
                 if(n.kind==SerialRoute.Kind.FLUID_INPUT){
                     readInputs.putIfAbsent(fluidKey(n.fluid)+"|"+n.identity,new RemoteOp(Kind.READ,null,n.fluid,n.identity,1,null));
-                }
-                if(n.collection!=null){
-                    n.collection.itemSlots.forEach(this::machineOutput);
-                    for(Address at:n.collection.fluidPorts){
-                        for(SerialRoute.Resource resource:n.collection.resources){if(resource.fluid){output(at,resource.identity);}}
-                    }
                 }
             }
             job.route.catalystBindings.forEach(binding->binding.catalystSlots.values().forEach(e->{authorize(e,false);catalysts.add(e.stockSlotId());}));
@@ -85,7 +78,7 @@ final class RemoteScheduleStock {
         // 同址连续核实，避免为探测普通容器再走一圈。整轮使用同一个实体罐去重表。
         for(Map<Integer,Endpoint> group:views.values()){
             Map<Integer,Endpoint> fixed=new LinkedHashMap<>(),automatic=new LinkedHashMap<>();
-            group.forEach((slot,e)->(machineSlots.contains(e.stockSlotId())||catalysts.contains(e.stockSlotId())
+            group.forEach((slot,e)->(machineSlots.containsKey(e.stockSlotId())||catalysts.contains(e.stockSlotId())
                     ?automatic:fixed).put(slot,e));
             if(!fixed.isEmpty()){visits.add(new RemoteOp(fixed,catalysts));}
             if(!automatic.isEmpty()){visits.add(new RemoteOp(automatic,catalysts,true));}
@@ -119,9 +112,17 @@ final class RemoteScheduleStock {
     private static String view(Endpoint at){
         return at.physicalInventoryId()+"|"+at.adapter+"|"+at.adapterVersion+"|"+at.inventorySlots+"|"+at.side;
     }
-    private void machineOutput(Endpoint e){
-        machineSlots.add(e.stockSlotId());
+    private void machineOutput(Endpoint e,String identity){
+        String key=e.stockSlotId();
+        // 已单独授权的仓储继续使用原仓储访问面，不通过机器自动选面扩大授权。
+        if(sources.containsKey(key)&&!machineSlots.containsKey(key)){return;}
+        machineSlots.computeIfAbsent(key,k->new LinkedHashSet<>()).add(identity);
         authorize(e,true);
+    }
+    private Stack source(Endpoint at){
+        Stack stack=at(at);
+        Set<String> allowed=machineSlots.get(at.stockSlotId());
+        return stack==null||allowed!=null&&!allowed.contains(stack.item)?null:stack;
     }
     private void authorize(Endpoint at,boolean source){
         views.computeIfAbsent(view(at),k->new LinkedHashMap<>()).putIfAbsent(at.slot,at);
@@ -186,7 +187,7 @@ final class RemoteScheduleStock {
     Map<String,Long> items(){
         Map<String,Long> items=carried();
         for(Endpoint e:sources.values()){
-            Stack stack=at(e);
+            Stack stack=source(e);
             if(stack!=null&&stack.count>0){items.merge(stack.item,(long)stack.count,Math::addExact);}
         }
         return items;
@@ -212,14 +213,14 @@ final class RemoteScheduleStock {
 
     RemoteOp take(String id,boolean fluid,long amount){
         for(Endpoint at:sources.values()){
-            Stack stack=at(at);
+            Stack stack=source(at);
             if(stack==null||stack.count==0){continue;}
-            if(!fluid&&id.equals(stack.item)){return RemoteOp.take(at,id,Math.min(stack.count,amount),machineSlots.contains(at.stockSlotId()));}
+            if(!fluid&&id.equals(stack.item)){return RemoteOp.take(at,id,Math.min(stack.count,amount),machineSlots.containsKey(at.stockSlotId()));}
             Contents carrier=contents.get(stack.item);
             if(fluid&&carrier!=null&&id.equals(carrier.identity)&&(carrier.partial||carrier.amountMb<=amount)){
                 // 可部分排液的容器按件向上取整，实际注液仍只允许本次缺量，余液留在背包。
                 long count=carrier.partial?1+(amount-1)/carrier.amountMb:amount/carrier.amountMb;
-                return RemoteOp.take(at,stack.item,Math.min(stack.count,count),machineSlots.contains(at.stockSlotId()));
+                return RemoteOp.take(at,stack.item,Math.min(stack.count,count),machineSlots.containsKey(at.stockSlotId()));
             }
         }
         if(fluid){

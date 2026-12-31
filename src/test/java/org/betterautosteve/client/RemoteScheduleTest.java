@@ -110,6 +110,25 @@ public final class RemoteScheduleTest {
         try{stock.take(rubber,true,144);throw new AssertionError("不可拆分载体不能超量投料");}
         catch(IllegalStateException expected){check(expected.getMessage().contains("缺料"),"不可拆分载体需精确数量");}
     }
+    private static void outputPermissions(){
+        Job main=job(0,new int[]{2},new String[]{"iron"},new String[]{"plate"});
+        RemoteScheduleStock stock=new RemoteScheduleStock(Collections.singletonList(main));
+        RemoteOp output=stock.visits.stream().filter(op->op.item!=null&&op.x()==2).findFirst().get();
+        stock.update(output,answer(0,Collections.singletonMap(1,stack("iron",2)),null));
+        check(!stock.items().containsKey("iron"),"机器输出槽中的非配置物品不能充当共享原料");
+        try{stock.take("iron",false,1);throw new AssertionError("不能取出非配置产物");}
+        catch(IllegalStateException expected){check(expected.getMessage().contains("iron"),expected.getMessage());}
+        stock.update(output,new RemoteOp.Result(Collections.emptyList(),Collections.singletonMap(1,stack("cell",2)),
+                Collections.emptyMap(),Collections.singletonMap("cell",new Contents("5:water:null",1000,true)),0,null));
+        check(stock.fluids(stock.items(),false).isEmpty(),"非配置载体中的流体不能抵扣需求");
+        try{stock.take("5:water:null",true,144);throw new AssertionError("不能取出非配置载体");}
+        catch(IllegalStateException expected){check(expected.getMessage().contains("water"),expected.getMessage());}
+        stock.update(output,answer(0,Collections.singletonMap(1,stack("plate",2)),null));
+        check(stock.items().get("plate")==2&&stock.take("plate",false,1).automaticItemSide,"真实匹配的输出可用");
+        RemoteOp store=stock.visits.getFirst();
+        stock.update(store,answer(0,Collections.singletonMap(0,stack("iron",1)),null));
+        check(stock.items().get("iron")==1&&!stock.take("iron",false,1).automaticItemSide,"整仓授权保持原始访问路径");
+    }
     private static void stalledBatch(){
         RemoteSchedule schedule=start(job(0,new int[]{2,3},new String[]{"iron","iron"},new String[]{"plate","rod"}));
         inspect(schedule,stack("iron",2));
@@ -421,6 +440,12 @@ public final class RemoteScheduleTest {
                         Collections.singletonList("out"),caps,vector,Collections.emptyMap()))));
         Job job=new Job(scope(0),plan,route,null,StationBindings.empty(plan,"world","episode",PLAYER,0),null);
         RemoteSchedule schedule=start(job);
+        RemoteScheduleStock stock=new RemoteScheduleStock(Collections.singletonList(job));
+        RemoteOp read=stock.visits.getFirst();
+        stock.update(read,answer(0,Collections.singletonMap(0,stack("other",1)),null));
+        check(stock.items().containsKey("other"),"输出池保留经配置核实的同槽候选");
+        stock.update(read,answer(0,Collections.singletonMap(0,stack("unrelated",1)),null));
+        check(stock.items().isEmpty(),"共享输出槽不得开放非候选身份");
         inspect(schedule);
         RemoteOp firstCollect=next(schedule);check(firstCollect.kind==Kind.COLLECT,"候选池收货");
         String firstId=firstCollect.identity;schedule.accept(empty(firstCollect));
@@ -436,7 +461,7 @@ public final class RemoteScheduleTest {
         check(schedule.next()==null&&schedule.done(),"候选产物合计满足后停止");
     }
     public static void main(String[] args)throws Exception{
-        earlyGoal();earlyFluidGoal();partialCarrier();stalledBatch();
+        outputPermissions();earlyGoal();earlyFluidGoal();partialCarrier();stalledBatch();
         unavailable(true,false);unavailable(false,false);unavailable(false,true);
         parallel(false);parallel(true);supply();workbench();fluid(false);fluid(true);fluidSides();catalyst(true);catalyst(false);candidatePool();
         System.out.println("RemoteScheduleTest passed");
