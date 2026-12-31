@@ -1,6 +1,9 @@
 package org.betterautosteve.client;
 
+import org.betterautosteve.inventory.InteractionReach;
+import org.betterautosteve.inventory.InteractionReachTest;
 import org.betterautosteve.task.SupplyLink;
+import org.betterautosteve.task.TaskConfiguration.Endpoint;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.file.Paths;
@@ -14,6 +17,8 @@ public final class RemoteWalkingTest {
         job.setAccessible(true);
         ChainPreflight.Job root=(ChainPreflight.Job)job.invoke(null,0,"product",new SupplyLink[0]);
         RemoteRun run=new RemoteRun(new Object(),new Object(),new Object(),Paths.get("."),null,"episode",root,Collections.emptyList());
+        reach(root);
+        failureDetail();
         pulse(root);
         disconnect(root);
         Fake fake=new Fake();
@@ -26,6 +31,43 @@ public final class RemoteWalkingTest {
         run.releasePulse();
         assert !fake.held:"暂停时释放失败必须继续重试";
         System.out.println("RemoteWalkingTest OK");
+    }
+    public static final class Client {
+        public final InteractionReachTest.World theWorld=new InteractionReachTest.World();
+        public final Client thePlayer=this,playerController=this,boundingBox=this;
+        public final InteractionReachTest.World worldObj=theWorld;
+        public double posX=.5,posY=65.94,posZ=.5,minY=64.32;
+        public float getEyeHeight(){return .12F;}
+        public float getBlockReachDistance(){return 4.5F;}
+    }
+    private static void reach(ChainPreflight.Job root)throws Exception {
+        Client mc=new Client();mc.theWorld.isRemote=true;
+        assert InteractionReach.canReachClient(mc,mc.thePlayer,5,65,0);
+        assert !InteractionReach.canReachFrom(mc.theWorld,.5,mc.posY+mc.getEyeHeight(),.5,4.5,5,65,0);
+        RemoteRun run=new RemoteRun(mc,mc.thePlayer,mc.theWorld,Paths.get("."),null,"episode",root,Collections.emptyList());
+        Endpoint at=Endpoint.inventory("world",0,5,65,0,27,0,1);
+        set(run,"op",new RemoteOp(RemoteOp.Kind.READ,at,null,null,0,null));
+        Method arrived=RemoteRun.class.getDeclaredMethod("arrived");arrived.setAccessible(true);
+        assert Boolean.TRUE.equals(arrived.invoke(run)):"客户端本已能触及目标，不应再寻路";
+        RemoteRun stale=new RemoteRun(mc,mc.thePlayer,new Object(),Paths.get("."),null,"episode",root,Collections.emptyList());
+        set(stale,"op",new RemoteOp(RemoteOp.Kind.READ,at,null,null,0,null));
+        try{arrived.invoke(stale);throw new AssertionError("位置可达不能继承前一世界的动作");}
+        catch(java.lang.reflect.InvocationTargetException rejected){assert rejected.getCause() instanceof IllegalStateException;}
+    }
+    private static void failureDetail(){
+        Throwable issue=new IllegalStateException("无法到站"){
+            private static final long serialVersionUID=1L;
+            private int visits;
+            @Override public Throwable getCause(){
+                if(++visits>32){throw new AssertionError("错误诊断不能在循环原因链中卡住客户端线程");}
+                return super.getCause();
+            }
+        };
+        Throwable wrapper=new IllegalStateException("导航失败",issue);
+        assert RemoteRun.detail(wrapper).equals("无法到站");
+        issue.initCause(wrapper);
+        assert !RemoteRun.detail(issue).isEmpty();
+        assert RemoteRun.detail(new IllegalStateException(new String(new char[4096]))).length()<=2048;
     }
     private static void disconnect(ChainPreflight.Job root)throws Exception {
         java.nio.file.Path folder=java.nio.file.Files.createTempDirectory(Paths.get("build"),"release-");

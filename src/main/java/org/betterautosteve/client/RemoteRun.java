@@ -190,14 +190,16 @@ final class RemoteRun {
         return new RemoteOp.Result(Collections.emptyList(),slots,fluids,contents,0,null,tank);
     }
     private boolean arrived()throws Exception {
+        if(field(player,"worldObj","field_70170_p")!=world){throw new IllegalStateException("联机导航所属世界已变化");}
         if(walk==null){
-            Object box=field(player,"boundingBox","field_70121_D");
-            double x=number(player,"posX","field_70165_t"),feet=number(box,"minY","field_72338_b"),z=number(player,"posZ","field_70161_v");
-            double eyes=number(player,"posY","field_70163_u")-feet+scalar(player,"getEyeHeight","func_70047_e");
-            double reach=scalar(field(client,"playerController","field_71442_b"),"getBlockReachDistance","func_78757_d");
             if(op.item!=null&&op.item.doubleChestAxis!=0
                     ?RemoteWindow.visibleChestHalf(client,player,op.item)!=null
-                    :InteractionReach.canReachFrom(world,x,feet+eyes,z,reach,op.x(),op.y(),op.z())){return true;}
+                    :InteractionReach.canReachClient(client,player,op.x(),op.y(),op.z())){return true;}
+            Object box=field(player,"boundingBox","field_70121_D");
+            double x=number(player,"posX","field_70165_t"),feet=number(box,"minY","field_72338_b"),z=number(player,"posZ","field_70161_v");
+            // 1.7.10 客户端 posY 已是原生射线起点，候选站位只需相对脚底的高度。
+            double eyes=number(player,"posY","field_70163_u")-feet;
+            double reach=InteractionReach.clientRange(client);
             Endpoint destination=op.item!=null?op.item:Endpoint.inventory(worldKey,dimension,op.x(),op.y(),op.z(),1,0,op.fluid.side);
             List<Endpoint> targets=Collections.singletonList(destination);
             List<int[]> goals=CommonWorkspace.candidates(targets,dimension,x,feet,z,reach,eyes,false);
@@ -215,16 +217,20 @@ final class RemoteRun {
         if(!"ARRIVED".equals(current)||!Boolean.FALSE.equals(status.get("ownsForward"))){return false;}
         walk=null;return true;
     }
-    private static double scalar(Object target,String... names)throws Exception {
-        return ((Number)ConfigurationClient.NativeUi.method(target.getClass(),new Class<?>[0],names).invoke(target)).doubleValue();
-    }
     private static Object field(Object target,String... names)throws Exception {
         return ConfigurationClient.NativeUi.field(target.getClass(),names).get(target);
     }
     private static double number(Object target,String... names)throws Exception {return ((Number)field(target,names)).doubleValue();}
     static String detail(Throwable e){
-        while(e.getCause()!=null&&e.getCause()!=e){e=e.getCause();}
-        return e.getMessage()==null?e.getClass().getSimpleName():e.getMessage();
+        // 先生成诊断再停机。异常原因链出现循环时仍须让出客户端线程、释放输入。
+        for(int depth=1;depth<8;depth++){
+            Throwable next=e.getCause();
+            if(next==null||next==e){break;}
+            e=next;
+        }
+        String message=e.getMessage();
+        if(message==null||message.isEmpty()){return e.getClass().getSimpleName();}
+        return message.length()>2048?message.substring(0,2048):message;
     }
     private String target(){
         if(op==null){return "";}
