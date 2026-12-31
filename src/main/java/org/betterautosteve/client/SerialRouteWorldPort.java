@@ -766,7 +766,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
     }
     private void chooseSpace(SpaceWait wait,List<Stack> actual){
         ledger.observe(actual);
-        Map<String,Long> held=new LinkedHashMap<>(),movable=new LinkedHashMap<>();
+        Map<String,Long> held=new LinkedHashMap<>();
         Set<String> keep=new LinkedHashSet<>();
         // 进入补料分支时，尚未执行的兄弟差量已合入该端口的 ancestorBag。
         // 已退出分支的预检快照只供仓槽迁移同步，不能再锁住后来新收的同名物品。
@@ -775,28 +775,9 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         for(SerialRouteWorldPort port:carrierReservations.active){
             if(port.space!=null){port.space.keepCarriers.forEach((item,count)->held.merge(item,count,Math::max));}
         }
-        for(Stack stack:actual){
-            if(stack.count>0){
-                long free=bagAmount(actual,stack.item)-held.getOrDefault(stack.item,0L);
-                movable.put(stack.item,Math.min(Math.max(0L,free),ledger.movable(stack.item)));
-            }
-        }
+        Map<String,Long> movable=BackpackSpace.movable(actual,ledger,held);
         wait.movable=movable;
-        wait.candidates=new ArrayList<>(BackpackSpace.candidates(actual,movable,held,keep));
-        // 其它余料无处可存时，单堆只留一件即可原位装液。只能暂存本轮份额。
-        for(int i=0;!wait.keepCarriers.isEmpty()&&i<actual.size();i++){
-            Stack stack=actual.get(i);
-            if(stack.count>1&&wait.keepCarriers.getOrDefault(stack.item,0L)==1
-                    &&bagAmount(actual,stack.item)==stack.count&&movable.getOrDefault(stack.item,0L)>=stack.count-1){
-                wait.candidates.add(i);
-            }
-        }
-        // 同种产品只需腾出可合堆的数量。即使和私人原件混在一个槽，也只搬本轮份额。
-        if(wait.incoming!=null&&movable.getOrDefault(wait.incoming,0L)>0){
-            for(int i=0;i<actual.size();i++){
-                if(wait.incoming.equals(actual.get(i).item)&&!wait.candidates.contains(i)){wait.candidates.add(i);}
-            }
-        }
+        wait.candidates=BackpackSpace.candidates(actual,movable,held,keep,wait.keepCarriers,wait.incoming);
         if(wait.revisiting){
             wait.rotation=(wait.rotation+1)%storageGroups;
             wait.order=new int[]{wait.rotation};
@@ -2980,21 +2961,11 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                 rootDemands.put(id,match?supplyRecipeTarget:0L);if(match){assigned=true;}
             }
         }
-        SerialRecipePlan.StockRules rules=new WorkbenchStockRules(recipes,stock.backpack){
+        RecipeStockRules rules=new RecipeStockRules(recipes,stock.backpack,stock.carriers.contents,
+                stock.carriers.drainable,item->carrierCount(stock,item)){
             @Override public GenericFluidPort.Tank inputTank(SerialRoute.Node node){return stock.inputs.get(node.id);}
             @Override public Map<String,Long> borrowedCatalysts(ExecutionPlan.Node recipe){
                 return catalystCheck==null?recipe.catalysts:catalystCheck.held(recipe);
-            }
-            @Override public String containedFluid(String item){
-                Contents liquid=stock.carriers.contents.get(item);
-                return liquid==null?null:liquid.identity;
-            }
-            @Override public int containedMb(String item){return stock.carriers.contents.get(item).amountMb;}
-            @Override public long excludedMb(String item){
-                Long free=stock.carriers.drainable.get(item);
-                if(free==null){return 0;}
-                long total=carrierCount(stock,item);
-                return Math.multiplyExact(total-free,containedMb(item));
             }
         };
         if(!stock.checks.isEmpty()){
@@ -3018,7 +2989,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         SerialRecipePlan.Result calculated;
         long planningStarted=System.nanoTime();
         try{
-            calculated=allocateCarriers(stock,items,fluids,rules,rootDemands);
+            calculated=rules.calculate(plan,route,items,fluids,rootDemands,preflight==null?null:preflightSources);
         }catch(SerialRecipePlan.BindingFailure missing){
             if(missing.input&&scheduleFluidChecks(stock,fluids,Collections.singleton(missing.identity),
                     Collections.singleton(missing.recipeNodeId))){return null;}
@@ -3273,17 +3244,6 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
     private long carrierCount(RecipeStock stock,String item){
         return preflight==null?stock.carrierCounts.getOrDefault(item,0L)+stock.sharedCarriers.getOrDefault(item,0L)+bagAmount(stock.backpack,item)
                 :preflightSources.carrierCounts.getOrDefault(item,0L);
-    }
-    private SerialRecipePlan.Result calculateStock(Map<String,Long> items,Map<String,Long> fluids,
-            SerialRecipePlan.StockRules rules,Map<Integer,Long> roots){
-        if(preflight==null){return SerialRecipePlan.calculate(plan,route,items,fluids,rules,roots);}
-        return preflightSources.preflight(plan,route,items,fluids,rules,roots);
-    }
-    private SerialRecipePlan.Result allocateCarriers(RecipeStock stock,Map<String,Long> items,Map<String,Long> fluids,
-            SerialRecipePlan.StockRules rules,Map<Integer,Long> roots){
-        return CarrierAllocation.calculate(stock.carriers.contents,stock.carriers.drainable,fluids,
-                preflight==null?null:preflightSources,item->carrierCount(stock,item),
-                ()->calculateStock(items,fluids,rules,roots));
     }
     private static void copyBudgets(Map<Integer,Map<String,Map<String,Long>>> source,Map<Integer,Map<String,Map<String,Long>>> target){
         target.clear();
@@ -3716,98 +3676,17 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         return false;
     }
     private void orderSlotCandidateProducersFirst(){
-        if(slotInputDependencies.isEmpty()||recipeRuns.size()<2){return;}
-        LinkedHashMap<Integer,Long> remaining=new LinkedHashMap<>(recipeRuns),ordered=new LinkedHashMap<>();
-        while(!remaining.isEmpty()){
-            Integer ready=null;
-            for(Integer candidate:remaining.keySet()){
-                boolean waiting=false;
-                for(SerialRecipePlan.SlotInputDependency dependency:slotInputDependencies){
-                    if(dependency.recipeNodeId==candidate&&remaining.containsKey(dependency.producerNodeId)){
-                        waiting=true;break;
-                    }
-                }
-                if(!waiting){ready=candidate;break;}
-            }
-            if(ready==null){throw new IllegalArgumentException("逐槽候选上游依赖存在循环，停止执行");}
-            ordered.put(ready,remaining.remove(ready));
-        }
-        recipeRuns.clear();recipeRuns.putAll(ordered);
-    }
-    private static final class FrozenSlotInputBatch{
-        final long runs;final Map<String,String> identities;
-        FrozenSlotInputBatch(long runs,Map<String,String> identities){this.runs=runs;this.identities=identities;}
+        FrozenSlotInputBatch.producersFirst(recipeRuns,slotInputDependencies);
     }
     private FrozenSlotInputBatch frozenSlotInputBatch(int recipeId,long remainingRuns){
-        List<SlotCandidateAllocator.Result> allocations=slotInputAllocations.get(recipeId);
-        if(allocations==null||allocations.isEmpty()){return null;}
-        ExecutionPlan.Node recipe=SerialRecipeConfiguration.recipe(plan,recipeId);
-        SerialRecipeConfiguration.Group group=route.recipes.group(recipeId);
-        if(recipe==null||group==null
-                ||recipe.outputKind!=ExecutionPlan.OutputKind.ITEM_COUNT||recipe.verifiedOutputAlternatives.size()!=1
-                ||!recipe.catalysts.isEmpty()||!recipe.returnsPerRun.isEmpty()
-                ||!recipe.fluidInputsMbPerRun.isEmpty()||recipes.containsKey(recipeId)){
-            return null;
-        }
-        Map<String,Map<String,Long>> assignedRuns=new LinkedHashMap<>();
-        for(SlotCandidateAllocator.Result allocation:allocations){
-            allocation.runsBySlot.forEach((slot,uses)->uses.forEach((identity,count)->
-                    assignedRuns.computeIfAbsent(slot,ignored->new LinkedHashMap<>()).merge(identity,count,Math::addExact)));
-        }
-        for(SerialRecipePlan.SlotInputDependency dependency:slotInputDependencies){
-            if(dependency.recipeNodeId!=recipeId){continue;}
-            SerialRecipeConfiguration.SlotCandidates slot=slotCandidate(recipeId,dependency.routeNodeId);
-            if(slot==null||dependency.fluid||!dependency.consumed){return null;}
-            SerialRecipeConfiguration.Candidate candidate=candidate(slot,dependency.identity);
-            if(candidate==null||dependency.amount%candidate.amount!=0){return null;}
-            assignedRuns.computeIfAbsent(slot.routeNodeId,ignored->new LinkedHashMap<>())
-                    .merge(dependency.identity,dependency.amount/candidate.amount,Math::addExact);
-        }
-        Map<String,String> selected=new LinkedHashMap<>();long batchRuns=remainingRuns;long inputCount=0;
-        for(SerialRecipeConfiguration.SlotCandidates slot:route.recipes.slotCandidates){
-            if(slot.recipeNodeId!=recipeId||!slot.input){continue;}
-            inputCount++;
-            if(slot.fluid||slot.candidates.isEmpty()){return null;}
-            Map<String,Long> uses=new LinkedHashMap<>(assignedRuns.getOrDefault(slot.routeNodeId,Collections.emptyMap()));
-            Map<String,Long> completed=confirmedSlotInputRuns.getOrDefault(slot.routeNodeId,Collections.emptyMap());
-            for(Map.Entry<String,Long> done:completed.entrySet()){
-                long left=uses.getOrDefault(done.getKey(),0L)-done.getValue();
-                if(left<0){return null;}
-                if(left==0){uses.remove(done.getKey());}else{uses.put(done.getKey(),left);}
-            }
-            long total=0;for(long count:uses.values()){total=Math.addExact(total,count);}
-            if(total!=remainingRuns){return null;}
-            String selectedIdentity=null;long selectedRuns=0;
-            for(SerialRecipeConfiguration.Candidate value:slot.candidates){
-                if(value.fluid||!value.consumed){continue;}
-                long available=uses.getOrDefault(value.identity,0L);
-                if(available>0){selectedIdentity=value.identity;selectedRuns=available;break;}
-            }
-            if(selectedIdentity==null||candidate(slot,selectedIdentity)==null){return null;}
-            selected.put(slot.routeNodeId,selectedIdentity);
-            batchRuns=Math.min(batchRuns,selectedRuns);
-        }
-        long inputs=0;
-        for(String nodeId:group.nodeIds){
-            for(SerialRoute.Node node:route.nodes){
-                if(!node.id.equals(nodeId)){continue;}
-                if(node.kind==SerialRoute.Kind.ITEM_INPUT){inputs++;}
-                else if(node.kind==SerialRoute.Kind.FLUID_INPUT||node.kind.craft()){return null;}
-                break;
-            }
-        }
-        if(inputs<1||inputs!=selected.size()||inputs!=inputCount||batchRuns<1){return null;}
-        return new FrozenSlotInputBatch(batchRuns,selected);
+        return FrozenSlotInputBatch.freeze(plan,route,recipeId,remainingRuns,recipes.containsKey(recipeId),
+                slotInputAllocations.get(recipeId),slotInputDependencies,confirmedSlotInputRuns);
     }
     private SerialRecipeConfiguration.SlotCandidates slotCandidate(int recipeId,String routeNodeId){
-        for(SerialRecipeConfiguration.SlotCandidates slot:route.recipes.slotCandidates){
-            if(slot.recipeNodeId==recipeId&&slot.input&&slot.routeNodeId.equals(routeNodeId)){return slot;}
-        }
-        return null;
+        return FrozenSlotInputBatch.slotCandidate(route,recipeId,routeNodeId);
     }
     private static SerialRecipeConfiguration.Candidate candidate(SerialRecipeConfiguration.SlotCandidates slot,String identity){
-        for(SerialRecipeConfiguration.Candidate candidate:slot.candidates){if(candidate.identity.equals(identity)){return candidate;}}
-        return null;
+        return FrozenSlotInputBatch.candidate(slot,identity);
     }
     private Progress slotCandidateFallback(SerialRoute.Node node,long remaining,Pending finishing)throws Exception {
         if(route.recipes==null||recipeBatch==null||node.kind!=SerialRoute.Kind.ITEM_INPUT){return null;}
@@ -5430,7 +5309,12 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
 
     private Progress prepareCraft(SerialRoute.Node node,long remaining,int boundRecipe,List<Stack> before,
             WorkbenchSelection recipe,List<Integer> grid,boolean triedVariant)throws Exception {
-        Mutation cleanup=access.prepareGridReturn(node.item,before);
+        Mutation cleanup;
+        try{cleanup=access.prepareGridReturn(node.item,before);}
+        catch(org.betterautosteve.inventory.WorkbenchAdapter.BackpackFullException full){
+            if(ledger==null){throw full;}
+            return needSpace(before,null,1,1,"退回合成站九宫格原物");
+        }
         if(cleanup!=null){
             if(!node.item.toData().equals(cleanup.station().toData())){throw new IllegalStateException("合成站退料位置与绑定不符");}
             describe(node.item,"退回合成站九宫格原物");
@@ -6795,12 +6679,9 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                 }
             }
             if(selection!=null&&selection.amountMb<=amount){
-                WorkbenchTransaction.Stack result=input?selection.returnedCarrier:selection.filledAfter;
                 // 支持分量排液不代表本次试排的返还物未知，尾量另作精确探测。
                 if(input&&!selection.returnedCarrierKnown){scan.inputResultsKnown=false;}
-                scan.carriers.add(new SerialFluidCombination.Carrier(slot,count,selection.amountMb,
-                        input?selection.containedAmountMb:selection.initialMb,selection.partial,selection.returnsContainer,result,
-                        input&&selection.returnedCarrierEmpty));
+                scan.carriers.add(FluidCarrierPlan.candidate(slot,count,selection,input));
             }
             if(carrierSliceDone()){return null;}
         }
@@ -6808,8 +6689,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         if(pickup){return scan;}
         if(!scan.planned){
             // 投料先用余量少的，收液先补已有同种液体，等量保持背包顺序。
-            scan.carriers.sort(java.util.Comparator.comparingInt((SerialFluidCombination.Carrier c)->input&&!c.returnsContainer?1:0)
-                    .thenComparingInt(value->input?value.contained:-value.contained));
+            FluidCarrierPlan.order(scan.carriers,input);
             scan.plan=input&&!scan.inputResultsKnown?SerialFluidCombination.plan(scan.carriers,amount,emptySlots)
                     :input?SerialFluidCombination.planInputForProbe(scan.carriers,amount,before)
                     :SerialFluidCombination.planQuantities(scan.carriers,amount,before,scan.spaceRejectedPlans);
@@ -6821,13 +6701,8 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
             int tail=use.tailAmount();
             if(tail==0||use.carrier.tailVerified(tail)){continue;}
             TaskRuntime.FluidCarrierSelection exact=probeCarrier(transfer,use.carrier.slot,identity,tail,input);
-            boolean accepted=exact!=null&&exact.amountMb==tail;
-            use.carrier.recordTail(tail,accepted);
-            if(accepted){
-                WorkbenchTransaction.Stack result=input?exact.returnedCarrier:exact.filledAfter;
-                if(input&&!exact.returnedCarrierKnown){scan.inputResultsKnown=false;}
-                if(result!=null){use.carrier.recordTailResult(tail,result,input&&exact.returnedCarrierEmpty);}
-            }
+            boolean accepted=FluidCarrierPlan.verifyTail(use,exact,input);
+            if(accepted&&input&&!exact.returnedCarrierKnown){scan.inputResultsKnown=false;}
             if(!accepted||input){
                 scan.plan=input&&!scan.inputResultsKnown?SerialFluidCombination.plan(scan.carriers,amount,emptySlots)
                         :input?SerialFluidCombination.planInputForProbe(scan.carriers,amount,before)
@@ -7723,7 +7598,10 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                 }
                 if(ledger!=null){
                     if(pending.itemResult!=null){ledger.confirmed(pending.itemResult,pending.bagBefore);}
-                    if(pending.fluidResult!=null){ledger.confirmed(pending.fluidResult.operationBefore,pending.fluidResult.backpackAfter);}
+                    if(pending.fluidResult!=null){
+                        GenericFluidTransfer.Result fluid=pending.fluidResult;
+                        ledger.carrier(fluid.backpackAfter,fluid.operationBefore.get(fluid.request.sourceSlot).item,fluid.request.carrierAfter.item);
+                    }
                     if(pending.craft){ledger.crafted(pending.bagBefore,pending.craftedBag,pending.craftedOutput,pending.craftedAmount);}
                 }
                 if(pending.itemResult!=null){

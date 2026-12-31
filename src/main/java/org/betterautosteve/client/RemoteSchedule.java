@@ -162,14 +162,17 @@ final class RemoteSchedule {
     }
     private RemoteOp nextAction(){
         RemoteOp next=current.next(tick,plan.heldItems());
-        return stock.backpack.prepare(next,tick,plan.heldItems());
+        return stock.backpack.prepare(next,tick,current.spaceHolds(next,plan.heldItems()),plan.heldFluids());
     }
     void accept(RemoteOp.Result result){
         if(pending==null||blocked){throw new IllegalStateException("联机回执没有对应的待确认动作");}
         try{
-            stock.update(pending,result);
+            // 未写入的缺位回执和独立合堆只刷新背包，不能据此清空罐、扣预留或推进原批次。
+            boolean bagOnly=result.noSpace||pending.kind==RemoteOp.Kind.MERGE;
+            RemoteOp observed=bagOnly?new RemoteOp(RemoteOp.Kind.BAG,null,null,null,0,null):pending;
+            stock.update(observed,result);
             if(stock.backpack.accept(pending,result,tick)){
-                plan.confirm(pending,result);
+                plan.confirm(observed,result);
                 pending=null;return;
             }
             pending=stock.backpack.toBatch(pending);

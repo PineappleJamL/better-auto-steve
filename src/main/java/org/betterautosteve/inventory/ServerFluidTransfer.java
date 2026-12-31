@@ -11,6 +11,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.betterautosteve.client.FluidCarrierPlan;
 import org.betterautosteve.inventory.GenericFluidPort.Address;
 import org.betterautosteve.inventory.GenericFluidPort.Observation;
 import org.betterautosteve.inventory.GenericFluidPort.Tank;
@@ -18,7 +19,6 @@ import org.betterautosteve.inventory.GenericFluidTransfer.Direction;
 import org.betterautosteve.task.CatalystLedger;
 import org.betterautosteve.task.SerialRuntimeJournal;
 import org.betterautosteve.task.TaskConfiguration.Endpoint;
-import org.betterautosteve.task.TaskRuntime.FluidCarrierSelection;
 import org.betterautosteve.task.WorkbenchTransaction.Stack;
 
 /** 专服线程只执行一件原生载体的精确填排。背包与机器的联合事务沿用单人实现。 */
@@ -32,7 +32,9 @@ public final class ServerFluidTransfer {
     }
     public static long move(Object player,Address point,String identity,long amount,boolean intoMachine,
             Map<String,Long> reservedItems)throws Exception {
-        return move(player,point,identity,amount,intoMachine?Direction.CARRIER_TO_TANK:Direction.TANK_TO_CARRIER,reservedItems,0,0);
+        GenericFluidTransfer.Result result=transfer(player,point,identity,amount,intoMachine?Direction.CARRIER_TO_TANK:
+                Direction.TANK_TO_CARRIER,reservedItems,0,0);
+        return result==null?0:result.actualMb;
     }
     public static long cleanup(Object player,Address point,String identity,long amount,Map<String,Long> reservedItems,
             boolean separate)throws Exception {
@@ -40,10 +42,12 @@ public final class ServerFluidTransfer {
     }
     public static long cleanup(Object player,Address point,String identity,long amount,Map<String,Long> reservedItems,
             boolean separate,int expected,int capacity)throws Exception {
-        return move(player,point,identity,amount,separate?Direction.SEPARATE_INPUT_TANK_TO_CARRIER:
+        GenericFluidTransfer.Result result=transfer(player,point,identity,amount,separate?Direction.SEPARATE_INPUT_TANK_TO_CARRIER:
                 Direction.INPUT_TANK_TO_CARRIER,reservedItems,expected,capacity);
+        return result==null?0:result.actualMb;
     }
-    private static long move(Object player,Address point,String identity,long amount,Direction direction,
+    /** 返回已持久确认的联合事务。仅在来源暂空或只需重新核对数量时返回 null。 */
+    public static GenericFluidTransfer.Result transfer(Object player,Address point,String identity,long amount,Direction direction,
             Map<String,Long> reservedItems,int expected,int capacity)throws Exception {
         boolean intoMachine=direction==Direction.CARRIER_TO_TANK;
         if(point==null||identity==null||identity.isEmpty()||amount<1){
@@ -69,34 +73,29 @@ public final class ServerFluidTransfer {
         GenericFluidPort port=new GenericFluidPort(player,point.worldKey);
         Observation seen=direction.inputCleanup()?ServerStockReader.cleanup(port,point,
                 direction==Direction.SEPARATE_INPUT_TANK_TO_CARRIER):select(port,point,identity,intoMachine);
-        if(seen==null){return 0;}
+        if(seen==null){return null;}
         // 后续采样、写前记录、实物转移和回执均使用同一个已核实的面。
         point=seen.address;
         int maximum=direction.inputCleanup()?cleanupAmount(seen,identity,amount,expected,capacity):limit(seen,amount,intoMachine);
-        if(maximum==0){return 0;}
+        if(maximum==0){return null;}
         GenericFluidTransfer transfer=new GenericFluidTransfer(player,point.worldKey);
         if(!intoMachine){transfer.rememberFillSample(point,identity,direction.inputCleanup());}
         Endpoint anchor=Endpoint.player(point.worldKey,point.dimension,uuid.toString(),NearbyInventoryAdapter.BACKPACK,1,0);
         GenericInventoryPort.PlayerRead search=new GenericInventoryPort(player,point.worldKey).beginBackpackSearch(anchor);
         List<Stack> bag=search.pollFresh();
-        Set<String> reserved=reservedCarriers(bag,reservedItems);
-        int selected=-1,quantity=0;
-        for(int slot=0;slot<36;slot++){
-            if(bag.get(slot).count==0||reserved.contains(bag.get(slot).item)){continue;}
-            Endpoint source=Endpoint.player(point.worldKey,point.dimension,anchor.playerUuid,NearbyInventoryAdapter.BACKPACK,1,slot);
-            FluidCarrierSelection carrier=transfer.inspectBackpackCarrier(search,source,identity,maximum,intoMachine);
-            if(carrier==null||carrier.amountMb<=quantity||!space(bag,carrier,intoMachine)){continue;}
-            if(carrier.amountMb>maximum){throw new IllegalStateException("载体回执超过本轮数量");}
-            selected=slot;quantity=carrier.amountMb;
-            if(quantity==maximum){break;}
-        }
+        reservedCarriers(bag,reservedItems);
+        FluidCarrierPlan choice=FluidCarrierPlan.choose(bag,reservedItems,maximum,intoMachine,(slot,limit)->
+                transfer.inspectBackpackCarrier(search,Endpoint.player(anchor.worldKey,anchor.dimension,anchor.playerUuid,
+                        NearbyInventoryAdapter.BACKPACK,1,slot),identity,limit,intoMachine));
         search.requireSearchCurrent();
+        int selected=choice.slot,quantity=choice.amount;
         if(selected<0){
-            if(direction.inputCleanup()){throw new Blocked("缺少能取回原输入液的载体或返还空间");}
-            return noCarrier(seen,amount,intoMachine);
+            if(direction.inputCleanup()&&!choice.noSpace){throw new Blocked("缺少能按量取回原输入液的载体");}
+            noCarrier(seen,amount,intoMachine,choice.noSpace,choice.keepSlot);
+            return null;
         }
         String task=UUID.randomUUID().toString();
-        GenericFluidTransfer.Request request=transfer.prepare(task,task,task,task,1,0,0,0,point,direction,selected,identity,quantity,RESERVATIONS);
+        GenericFluidTransfer.Request request=prepare(transfer,task,point,direction,selected,identity,quantity);
         if(!request.compatibleBackpack(bag)||!GenericFluidPort.sameOrdered(seen.tanks,request.tanksBefore)){
             throw new IllegalStateException("选择载体后背包或原罐已改变");
         }
@@ -113,7 +112,17 @@ public final class ServerFluidTransfer {
         pending.finish(result.evidence);
         if(!result.confirmed||result.actualMb!=quantity){throw new IllegalStateException("流体转移未确认，禁止自动重发");}
         if(intoMachine){merge(player,folder,anchor,task);}
-        return result.actualMb;
+        return result;
+    }
+
+    static GenericFluidTransfer.Request prepare(GenericFluidTransfer transfer,String task,Address point,Direction direction,
+            int selected,String identity,int quantity)throws Exception {
+        try{
+            return transfer.prepare(task,task,task,task,1,0,0,0,point,direction,selected,identity,quantity,RESERVATIONS);
+        }catch(GenericFluidTransfer.ReturnMergeDeniedException denied){
+            // 仅此处尚未建立写前记录。权限查询异常、写后变化和未知回执均不得转为腾位重试。
+            throw new NoSpace();
+        }
     }
 
     // 一次只搬一件。按服务端实物汇总完整身份，保留数量之外的同种件仍可正常使用。
@@ -152,15 +161,23 @@ public final class ServerFluidTransfer {
     }
 
     /** 仅在尚未尝试写入时向上层报告可明确判定的缺料。 */
-    public static final class Blocked extends ReflectiveOperationException {
+    public static class Blocked extends ReflectiveOperationException {
         private static final long serialVersionUID=1L;
         Blocked(String reason){super(reason);}
     }
+    /** 已核实载体与数量匹配，尚未派发任何写入，唯一障碍是返还或装液所需的位置。 */
+    public static final class NoSpace extends Blocked {
+        private static final long serialVersionUID=1L;
+        public final int keepSlot;
+        NoSpace(){this(-1);}
+        NoSpace(int keepSlot){super("背包没有容纳流体载体或余液的空间");this.keepSlot=keepSlot;}
+    }
 
-    static long noCarrier(Observation seen,long amount,boolean fill)throws Blocked {
+    static long noCarrier(Observation seen,long amount,boolean fill,boolean noSpace,int keepSlot)throws Blocked {
+        if(noSpace){throw new NoSpace(keepSlot);}
         // 实查后新产出的流体可能刚好够装整件。原许可不能扩大，只确认零写入并随回执重读实物。
         if(!fill&&seen.matchingAmount(seen.checkedFluidIdentity)>amount){return 0;}
-        throw new Blocked("没有能按请求数量搬运的载体或缺少返还空间");
+        throw new Blocked("没有能按请求数量搬运的流体载体");
     }
 
     static int cleanupAmount(Observation seen,String identity,long amount)throws Blocked {
@@ -185,7 +202,8 @@ public final class ServerFluidTransfer {
         if(seen.directedTank<0){throw new IllegalStateException("无法核实输入液格");}
         Tank target=seen.tanks.get(seen.directedTank);
         if(target.amountMb>0&&!identity.equals(target.identity)){throw new Blocked("输入罐中有其它流体");}
-        return (int)Math.min(amount,(long)target.capacityMb-target.amountMb);
+        if(amount>(long)target.capacityMb-target.amountMb){throw new Blocked("输入液格剩余容量不足，无法投入设置的数量");}
+        return Math.toIntExact(amount);
     }
 
     /** 单人联合事务先核总量守恒。已知物理液格时再排除相同液体在相邻液格间误动。 */
@@ -198,22 +216,22 @@ public final class ServerFluidTransfer {
         if(!GenericFluidPort.sameOrdered(expected,after)){throw new IllegalStateException("输入或输出液格变化不符，禁止自动重发");}
     }
 
-    static boolean space(List<Stack> bag,FluidCarrierSelection carrier,boolean fill){
-        if(!carrier.requiresEmptySlot){return true;}
-        Stack unit=carrier.filledAfter;
-        for(Stack stack:bag){
-            if(stack.count==0||!fill&&unit!=null&&unit.item.equals(stack.item)
-                    &&stack.count<Math.min(stack.slotLimit,Math.min(stack.stackLimit,unit.stackLimit))){return true;}
+    /** 单独腾位只操作请求玩家的 36 个主背包槽，与注液后整理共用逐笔写前记录。 */
+    public static int mergeEmptyCarriers(Object player,String worldKey,int dimension)throws Exception {
+        if(!Integer.valueOf(dimension).equals(GenericInventoryPort.field(player,"dimension","field_71093_bK"))){
+            throw new IllegalStateException("空载体合堆时玩家维度已变化");
         }
-        return false;
+        UUID uuid=(UUID)GenericInventoryPort.field(player,"entityUniqueID","field_96093_i");
+        Endpoint anchor=Endpoint.player(worldKey,dimension,uuid.toString(),NearbyInventoryAdapter.BACKPACK,1,0);
+        return merge(player,Paths.get("config","gtnhwalking","server-fluid",anchor.playerUuid),anchor,UUID.randomUUID().toString());
     }
 
-    private static void merge(Object player,Path folder,Endpoint anchor,String task)throws Exception {
+    private static int merge(Object player,Path folder,Endpoint anchor,String task)throws Exception {
         EmptyFluidCarrierMerge merger=new EmptyFluidCarrierMerge(player,anchor.worldKey);
         // 每次合堆至少腾空一格或填满一个目标，背包只有 36 个主槽。
         for(int count=0;count<36;count++){
             EmptyFluidCarrierMerge.Request next=merger.prepare(anchor,RESERVATIONS);
-            if(next==null){return;}
+            if(next==null){return count;}
             Journal pending=new Journal(folder,anchor,task,next.toData());
             EmptyFluidCarrierMerge.Result result=merger.execute(next,pending);
             pending.finish(result.evidence);

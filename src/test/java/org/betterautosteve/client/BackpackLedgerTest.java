@@ -70,6 +70,13 @@ public final class BackpackLedgerTest {
         check(cleanup,"ore",0);
 
         // 先用私有容器装液，再用本轮仓储取回的容器装液。只有一件带液容器可以暂存。
+        BackpackLedger singleUse=new BackpackLedger();
+        singleUse.observe(bag(stack("capsule",1)));
+        singleUse.carrier(bag(),"capsule",null);
+        singleUse.confirmed(bag(),bag(stack("capsule",1)));
+        check(singleUse,"capsule",1);
+        singleUse.carrier(bag(stack("empty",2)),"capsule","empty");
+        check(singleUse,"empty",1);
         BackpackLedger fluids=new BackpackLedger();
         fluids.confirmed(bag(stack("empty",2)),bag(stack("empty",1),stack("water",1)));
         check(fluids,"water",0);check(fluids,"empty",0);

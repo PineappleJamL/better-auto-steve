@@ -29,7 +29,9 @@ final class BackpackLedger {
 
     /** 只读变化永远不能增加可搬数量。外部取走同种物品时优先扣除任务份额。 */
     void observe(List<Stack> actual){
-        Map<String,Long> counts=totals(actual);
+        observe(totals(actual));
+    }
+    private void observe(Map<String,Long> counts){
         // 外部增量不带本轮来源证明。
         for(Map.Entry<String,Long> entry:counts.entrySet()){
             String id=entry.getKey();
@@ -92,6 +94,22 @@ final class BackpackLedger {
     void crafted(List<Stack> before,List<Stack> after,String product,long count){
         if(product==null||count<=0){throw new IllegalArgumentException("缺少已核实的工作台产物");}
         changed(before,after,product,count);
+    }
+
+    // 服务端每次只变形一件。合堆可能改变槽号，按实收总数倒推本笔之前的份额，其它增量仍属玩家。
+    void carrier(List<Stack> after,String from,String to){
+        Map<String,Long> result=totals(after);
+        Map<String,Long> before=new HashMap<>(result);
+        if(to!=null){
+            long count=before.getOrDefault(to,0L);
+            if(count<=0){throw new IllegalStateException("未确认载体返还物");}
+            if(count==1){before.remove(to);}else{before.put(to,count-1);}
+        }
+        before.merge(from,1L,Math::addExact);
+        observe(before);
+        // 实收回执已证明一件被消耗。一次性载体即使没有返还，也要扣掉原有私人份额。
+        if(debit(from,1)==0&&to!=null){personal.merge(to,1L,Math::addExact);}
+        current=result;
     }
 
     private void changed(List<Stack> before,List<Stack> after,String product,long count){

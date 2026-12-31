@@ -1,5 +1,6 @@
 package org.betterautosteve.client;
 
+import org.betterautosteve.inventory.GenericFluidTransfer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.NavigableSet;
@@ -213,7 +214,8 @@ final class SerialFluidCombination {
                 int target=-1;
                 if(returned!=null){
                     if(source.count==1){target=carrier.slot;}
-                    else{
+                    else if(knownEmpty){target=GenericFluidTransfer.returnMergeSlot(state.bag,carrier.slot,returned);}
+                    if(target<0){
                         for(int slot=0;slot<state.bag.size();slot++){
                             if(state.bag.get(slot).count==0){target=slot;break;}
                         }
@@ -226,8 +228,9 @@ final class SerialFluidCombination {
                         source.count==1?64:source.stackLimit,source.slotLimit));
                 nextEmpty[carrier.slot]=false;
                 if(returned!=null){
-                    int slotLimit=target==carrier.slot?source.slotLimit:next.get(target).slotLimit;
-                    next.set(target,new Stack(returned.item,1,returned.stackLimit,slotLimit));
+                    Stack to=next.get(target);
+                    next.set(target,new Stack(returned.item,to.count+1,returned.stackLimit,
+                            target==carrier.slot?source.slotLimit:to.slotLimit));
                     nextEmpty[target]=knownEmpty&&returned.stackLimit>1;
                     if(nextEmpty[target]){mergeGeneratedEmpty(next,nextEmpty);}
                 }
@@ -352,7 +355,24 @@ final class SerialFluidCombination {
     static List<Use> planInputForProbe(List<Carrier> carriers,long target,List<Stack> before){
         return inputPlan(carriers,target,before,true);
     }
+    // 每个动作都要先放下第一件返还物。整包同类载体无处拆栈时，无需枚举所有等价数量向量。
+    private static boolean canStartInput(List<Carrier> options,List<Stack> bag){
+        for(Stack stack:bag){if(stack.count==0){return true;}}
+        for(Carrier unit:options){
+            if(!unit.returnsContainer||bag.get(unit.slot).count==1
+                    ||unit.returnedCarrierEmpty&&GenericFluidTransfer.returnMergeSlot(bag,unit.slot,unit.filledResult)>=0){
+                return true;
+            }
+            for(int tail:unit.emptyTailResults){
+                if(unit.tailVerified(tail)&&GenericFluidTransfer.returnMergeSlot(bag,unit.slot,unit.tailResults.get(tail))>=0){
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
     private static List<Use> inputPlan(List<Carrier> carriers,long target,List<Stack> before,boolean probe){
+        if(target>0&&!canStartInput(carriers,before)){return null;}
         SerialFluidCombination planner=new SerialFluidCombination(carriers,target);
         planner.before=before;planner.inputMode=true;planner.optimistic=probe;
         planner.search(0,0,0,0);

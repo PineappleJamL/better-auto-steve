@@ -387,7 +387,21 @@ public final class WorkbenchAdapterTest {
         }
         return new WorkbenchAdapter(fake,"world");
     }
+    public static WorkbenchAdapter packedFixture(boolean oldGrid,boolean emptySlot,boolean lateReturn){
+        Fake fake=new Fake();
+        fake.bag.set(0,new Stack("slab",lateReturn?8:9,64,64));
+        fake.bag.set(1,new Stack("chest",2,64,64));
+        for(int i=emptySlot?3:2;i<36;i++){fake.bag.set(i,new Stack("private",64,64,64));}
+        if(oldGrid){
+            fake.persistent=new Object();
+            fake.original=new ArrayList<>(Collections.nCopies(9,empty()));
+            fake.original.set(0,new Stack("old",1,64,64));
+        }
+        fake.lateReturn=lateReturn;
+        return new WorkbenchAdapter(fake,"world");
+    }
     private static final class Fake implements WorkbenchAdapter.Access {
+        boolean lateReturn;
         Object persistent;
         boolean loaded,previewChanged;
         List<Stack> original;
@@ -400,6 +414,7 @@ public final class WorkbenchAdapterTest {
         @Override public List<Stack> stationGrid(){return new ArrayList<>(original);}
         @Override public void evacuate(WorkbenchAdapter.GridReturn plan){
             writes++;bag=new ArrayList<>(plan.after);Collections.fill(original,empty());
+            if(lateReturn){prediction=Collections.singletonList(new Stack("unexpected",1,1,64));}
         }
         List<Stack> bag=bag(); Stack result=new Stack("drawer",1,64,64); List<Stack> grid=new ArrayList<Stack>();
         List<Stack> prediction=Collections.emptyList();

@@ -71,7 +71,20 @@ public final class ServerItemTransferTest {
         check(a.takes==4&&a.writes==3,"原生拆栈回调改写其他槽后结果不明，不能继续写或再扣一次");
         Access full=new Access();
         java.util.Arrays.fill(full.bag,other());full.machine[53]=ore(2);
-        reject(full,LAST,false);
+        full.record=intent->{throw new AssertionError("无空间时不得进入写前记录");};
+        try{full.move(LAST,1,false);throw new AssertionError("背包已满");}
+        catch(ServerItemTransfer.Blocked expected){
+            check(expected instanceof ServerItemTransfer.NoSpace,"取料、收货缺位必须能独立辨认");
+        }
+        full.machine[4]=ore(2);
+        try{full.cleanup(2);throw new AssertionError("清理满包");}
+        catch(ServerItemTransfer.Blocked expected){
+            check(expected instanceof ServerItemTransfer.NoSpace,"清槽尚未写入，须允许安全腾位");
+        }
+        try{full.move(INPUT,1,true);throw new AssertionError("没有原料");}
+        catch(ServerItemTransfer.Blocked expected){
+            check(expected.getClass()==ServerItemTransfer.Blocked.class,"缺料不能归为背包缺位");
+        }
         reject(full,INPUT,true);
         check(full.takes==0,"背包满或材料不足必须明确停止，不得先扣物品");
         System.out.println("ServerItemTransferTest: "+checks+" checks passed");
@@ -161,7 +174,18 @@ public final class ServerItemTransferTest {
         a.record=intent->check(intent.kind==org.betterautosteve.task.TaskSession.Kind.DEPOSIT
                 &&intent.source.slot==22&&intent.count==3&&intent.target.slot==53&&intent.sourceReserved==0
                 &&a.takes==0,"暂存必须在拆栈前记录选中整栈和原仓储槽");
-        rejectStow(a,2,22,3,12);
+        Access partial=new Access();
+        partial.bag[0]=ore(9);partial.bag[22]=ore(3);partial.machine[53]=ore(62);
+        partial.record=intent->check(intent.source.slot==22&&intent.sourceBefore==3&&intent.sourceReserved==1
+                &&intent.target.slot==53&&intent.targetBefore==62&&intent.count==2&&partial.takes==0,
+                "部分暂存的写前记录须保留未移动份额");
+        rejectStow(partial,2,22,2,12);
+        rejectStow(partial,2,22,3,11);
+        rejectStow(partial,4,22,3,12);
+        rejectStow(partial,0,22,3,12);
+        check(partial.stow(2,22,3,12)==2&&partial.bag[22].equals(ore(1))&&partial.bag[0].equals(ore(9))
+                &&partial.machine[53].equals(ore(64))&&partial.takes==1&&partial.writes==1,
+                "只暂存本次份额，原槽留一件，其他槽不动");
         rejectStow(a,3,-1,3,12);
         rejectStow(a,3,36,3,12);
         rejectStow(a,3,22,3,11);
@@ -176,7 +200,7 @@ public final class ServerItemTransferTest {
         Access locked=new Access(){
             @Override public boolean extractAllowed(Object inventory,Endpoint e,Object raw){return inventory!=machine;}
         };
-        locked.bag[22]=ore(3);rejectStow(locked,3,22,3,3);
+        locked.bag[22]=ore(3);rejectStow(locked,3,22,3,3);rejectStow(locked,2,22,3,3);
         check(a.stow(3,22,3,12)==3&&a.bag[22]==null&&a.bag[0].count==9&&a.bag[35].equals(other())
                 &&a.machine[53].count==5&&a.takes==1&&a.writes==1,"只暂存选中槽整栈，不动前面的同种私人份额");
         Access changed=new Access();

@@ -21,9 +21,13 @@ public final class ServerItemTransfer {
     private ServerItemTransfer(){}
 
     /** 只用于确认尚未尝试写入的物资阻塞。拆栈后的未知异常绝不能折叠为此类。 */
-    public static final class Blocked extends ReflectiveOperationException {
+    public static class Blocked extends ReflectiveOperationException {
         private static final long serialVersionUID=1L;
         Blocked(String reason){super(reason);}
+    }
+    public static final class NoSpace extends Blocked {
+        private static final long serialVersionUID=1L;
+        NoSpace(){super("背包没有接收物品的空间");}
     }
 
     public static long move(Object player,Endpoint point,String identity,long amount,boolean intoMachine,
@@ -88,29 +92,29 @@ public final class ServerItemTransfer {
             String identity,long amount,boolean intoMachine,List<String> acceptedTargetItems,boolean automatic,
             java.util.function.Consumer<TransferIntent> record)throws ReflectiveOperationException {
         return transfer(port,adapter,player,point,identity,amount,intoMachine?TaskSession.Kind.FEED:TaskSession.Kind.TAKE,
-                acceptedTargetItems,automatic,-1,0,record);
+                acceptedTargetItems,automatic,-1,0,0,record);
     }
 
     static long cleanup(GenericInventoryPort port,InventoryLogisticsAdapter adapter,String player,Endpoint point,String identity,
             long amount,java.util.function.Consumer<TransferIntent> record)throws ReflectiveOperationException {
         if(ServerStockReader.nativeCleanup(port,point)){throw new Blocked("GT 基础机器输入槽须通过原生窗口清理");}
         return transfer(port,adapter,player,point,identity,amount,TaskSession.Kind.INPUT_CLEANUP,
-                Collections.singletonList(identity),true,-1,0,record);
+                Collections.singletonList(identity),true,-1,0,0,record);
     }
 
     static long stow(GenericInventoryPort port,InventoryLogisticsAdapter adapter,String player,Endpoint point,String identity,
             long amount,int bagSlot,int bagCount,long bagTotal,java.util.function.Consumer<TransferIntent> record)
             throws ReflectiveOperationException {
-        if(bagSlot<0||bagSlot>=36||bagCount<1||bagCount>64||amount!=bagCount||bagTotal<bagCount){
-            throw new Blocked("暂存必须指定完整背包栈和同种物品总量");
+        if(bagSlot<0||bagSlot>=36||amount<1||bagCount<amount||bagCount>64||bagTotal<bagCount){
+            throw new Blocked("暂存必须指定原背包栈、可动数量和同种物品总量");
         }
         return transfer(port,adapter,player,point,identity,amount,TaskSession.Kind.DEPOSIT,Collections.singletonList(identity),false,
-                bagSlot,bagTotal,record);
+                bagSlot,bagCount,bagTotal,record);
     }
 
     private static long transfer(GenericInventoryPort port,InventoryLogisticsAdapter adapter,String player,Endpoint point,
             String identity,long amount,TaskSession.Kind kind,List<String> acceptedTargetItems,boolean automatic,
-            int stowSlot,long bagTotal,java.util.function.Consumer<TransferIntent> record)throws ReflectiveOperationException {
+            int stowSlot,int stowCount,long bagTotal,java.util.function.Consumer<TransferIntent> record)throws ReflectiveOperationException {
         if(identity==null||identity.isEmpty()||amount<1){throw new IllegalArgumentException("缺少物品身份或正数需求");}
         boolean temporary=kind==TaskSession.Kind.DEPOSIT;
         boolean cleanup=kind==TaskSession.Kind.INPUT_CLEANUP;
@@ -143,7 +147,7 @@ public final class ServerItemTransfer {
             Value selected=bag.values.get(stowSlot);
             long total=0;
             for(Value value:bag.values){if(identity.equals(value.item)){total+=value.count;}}
-            if(!identity.equals(selected.item)||selected.count!=amount||bagTotal!=total){
+            if(!identity.equals(selected.item)||selected.count!=stowCount||bagTotal!=total){
                 throw new Blocked("暂存前背包槽位或物品总量已变化");
             }
         }
@@ -170,7 +174,7 @@ public final class ServerItemTransfer {
                 int limit=Math.min(source.stackLimit,target.slotLimit);
                 if(target.count>0){limit=Math.min(limit,target.stackLimit);}
                 int count=(int)Math.min(amount,Math.min(source.count,limit-target.count));
-                if(temporary&&count!=amount){throw new Blocked("仓储槽不足以容纳本次整栈暂存");}
+                if(temporary&&count!=amount){throw new Blocked("仓储槽不足以容纳本次暂存量");}
                 if(count<=0){
                     if(intoMachine){throw new Blocked("已绑定输入槽没有可用空间");}
                     continue;
@@ -215,6 +219,7 @@ public final class ServerItemTransfer {
                 return receipt.targetAfter-intent.targetBefore;
             }
         }
-        throw new Blocked(intoMachine?"背包缺少本次投入物":"背包没有接收物品的空间");
+        if(intoMachine){throw new Blocked("背包缺少本次投入物");}
+        throw new NoSpace();
     }
 }

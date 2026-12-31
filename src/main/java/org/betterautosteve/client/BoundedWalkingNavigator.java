@@ -83,6 +83,8 @@ public final class BoundedWalkingNavigator {
     private int rerouteAttempts;
     private boolean movementRetry,movedSinceProgress;
     private String pendingRouteFailure;
+    private boolean routeExhausted;
+    boolean routeExhausted(){return routeExhausted&&!ownsForward&&"BLOCKED".equals(phase);}
 
     public BoundedWalkingNavigator() throws ReflectiveOperationException { this(new ReflectiveAccess()); }
     BoundedWalkingNavigator(DoorControl doorControl)throws ReflectiveOperationException {
@@ -130,7 +132,7 @@ public final class BoundedWalkingNavigator {
             double range,double eyes,double rangeOriginX,double rangeOriginZ,boolean requireGoalArrival,int openingFaces) {
         checkThread(); cancel("替换导航请求");
         if (ownsForward) { reason = "前次自动输入尚未释放，不接受新导航"; return; }
-        movementRetry=false;pendingRouteFailure=null;movedSinceProgress=false;
+        routeExhausted=false;movementRetry=false;pendingRouteFailure=null;movedSinceProgress=false;
         this.openingFaces=openingFaces;
         this.requireGoalArrival=requireGoalArrival;
         this.dimension = dimension; this.episode = episode;
@@ -344,7 +346,12 @@ public final class BoundedWalkingNavigator {
                 displaced(current,error.getMessage());return;
             }
             if(current!=null&&tryReroute(current,error)){return;}
-            if(error instanceof RouteObstacle){stop("BLOCKED",error.getMessage());return;}
+            if(error instanceof RouteObstacle){
+                boolean exhausted=error instanceof NoRoute;
+                stop("BLOCKED",error.getMessage());
+                routeExhausted=exhausted&&!ownsForward;
+                return;
+            }
             boolean releaseFailed=releasingInput || error instanceof MovementReleaseFailure;
             if(!releasingInput && releaseFailed && releaseAttempts<Integer.MAX_VALUE){releaseAttempts++;}
             stop("BLOCKED",diagnostic(error),releaseFailed);
@@ -352,7 +359,11 @@ public final class BoundedWalkingNavigator {
     }
 
     // 只有导航自身识别出的路径问题才可按位移处理，不能吞掉接管、接口、门或电梯回执错误。
-    private static final class RouteObstacle extends IllegalStateException {
+    private static final class NoRoute extends RouteObstacle {
+        private static final long serialVersionUID=1L;
+        NoRoute(){super("有界工作区内没有安全通路或可用电梯");}
+    }
+    private static class RouteObstacle extends IllegalStateException {
         private static final long serialVersionUID=1L;
         RouteObstacle(String message){super(message);}
     }
@@ -725,7 +736,7 @@ public final class BoundedWalkingNavigator {
                             &&access.loaded(point[0],point[1],point[2])
                             &&!usableGoal(current.world,point)){
                         if(goalCheck==goalPoints.size()){
-                            throw new RouteObstacle("有界工作区内没有安全通路或可用电梯");
+                            throw new NoRoute();
                         }
                         continue;
                     }
@@ -737,7 +748,7 @@ public final class BoundedWalkingNavigator {
                 if(boundary!=null){follow(boundary,true);return;}
                 if(searchLimit){throw new IllegalStateException("寻路达到4096节点上限");}
                 if(blockedDoor){throw new IllegalStateException("有界工作区内没有安全通路，部分门需手动打开");}
-                throw new RouteObstacle("有界工作区内没有安全通路或可用电梯");
+                throw new NoRoute();
             }
             Cell cell=frontier.remove();
             if(visited.get(cell.visitKey())!=cell){continue;}

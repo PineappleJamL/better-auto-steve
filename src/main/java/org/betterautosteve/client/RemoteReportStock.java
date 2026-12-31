@@ -4,7 +4,6 @@ import org.betterautosteve.client.ChainPreflight.Job;
 import org.betterautosteve.client.ChainPreflight.Need;
 import org.betterautosteve.client.ChainPreflight.Scan;
 import org.betterautosteve.inventory.GenericFluidPort.Tank;
-import org.betterautosteve.inventory.GenericFluidTransfer.Contents;
 import org.betterautosteve.plan.ExecutionPlan;
 import org.betterautosteve.task.CatalystRouteBindings.Binding;
 import org.betterautosteve.task.SerialRecipePlan;
@@ -73,8 +72,7 @@ final class RemoteReportStock {
         return scan;
     }
 
-    final class Rules extends WorkbenchStockRules {
-        private final Map<String,Long> drainable=new LinkedHashMap<>();
+    final class Rules extends RecipeStockRules {
         private Map<String,Long> moldStock;
         final Map<Integer,Map<String,String>> molds=new LinkedHashMap<>();
         private final Job job;
@@ -85,8 +83,11 @@ final class RemoteReportStock {
         final Map<String,SupplyMaterial> missingMolds=new LinkedHashMap<>();
         final Result checked;
         Rules(Job job,ChainStock ledger,long demand){
-            super(new LinkedHashMap<>(),stock.bag);
-            this.job=job;this.ledger=ledger;this.view=view(job,ledger);
+            this(job,ledger,demand,view(job,ledger));
+        }
+        private Rules(Job job,ChainStock ledger,long demand,ChainStock.View view){
+            super(new LinkedHashMap<>(),stock.bag,stock.contents,new LinkedHashMap<>(),id->view.carrierCounts.getOrDefault(id,0L));
+            this.job=job;this.ledger=ledger;this.view=view;
             for(WorkbenchSelection selection:choices.getOrDefault(job.scope,Collections.emptyList())){benches.put(selection.nodeId,selection);}
             if(job.target!=null){
                 for(int id:job.plan.treeRoots){targets.put(id,id==job.target.id?demand:0L);}
@@ -97,8 +98,7 @@ final class RemoteReportStock {
                 Result inputs=SerialRecipePlan.preflightProjection(job.plan,job.route,items,fluids,this,targets);
                 moldStock=CatalystPreflight.availableAfterInputs(inputs,items);
             }
-            checked=CarrierAllocation.calculate(stock.contents,drainable,fluids,view,
-                    id->view.carrierCounts.getOrDefault(id,0L),()->view.preflight(job.plan,job.route,items,fluids,this,targets));
+            checked=calculate(job.plan,job.route,items,fluids,targets,view);
         }
         @Override public Tank inputTank(SerialRoute.Node node){
             Tank tank=stock.inputs.get(RemoteScheduleStock.fluidKey(node.fluid));
@@ -152,13 +152,5 @@ final class RemoteReportStock {
             }
             return borrowed;
         }
-        @Override public String containedFluid(String item){
-            Contents liquid=stock.contents.get(item);return liquid==null?null:liquid.identity;
-        }
-        @Override public long excludedMb(String item){
-            Long free=drainable.get(item);
-            return free==null?0:Math.multiplyExact(view.carrierCounts.getOrDefault(item,0L)-free,containedMb(item));
-        }
-        @Override public int containedMb(String item){return stock.contents.get(item).amountMb;}
     }
 }

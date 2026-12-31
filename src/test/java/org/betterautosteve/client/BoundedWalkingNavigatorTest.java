@@ -91,6 +91,7 @@ public final class BoundedWalkingNavigatorTest {
         nav.request(0, 4, 4, 0, null); check("BLOCKED".equals(nav.status().get("phase")), "没有代次不输入");
         fake = new Fake(); nav = walking(fake); fake.manual = true; nav.tick();
         check("BLOCKED".equals(nav.status().get("phase")) && !fake.forward, "真实物理按键接管立刻释放自动所有权");
+        check(!nav.routeExhausted(),"玩家接管不能改为跳过仓位继续任务");
         fake = new Fake(); nav=walking(fake);fake.yaw+=4;nav.tick();
         check("BLOCKED".equals(nav.status().get("phase")) && !fake.forward,"手动改变yaw即接管，助手不追回原视角");
         fake = new Fake(); nav=walking(fake);fake.pitch+=4;nav.tick();
@@ -133,6 +134,7 @@ public final class BoundedWalkingNavigatorTest {
         nav.tick(); check(!fake.forward && fake.presses == beforeBlank, "无message取消或替换失败只重试释放");
         fake = new Fake(); fake.closed = true; nav = new BoundedWalkingNavigator(fake); nav.request(0, 4, 4, 0, "closed"); run(nav, fake, 30);
         check("BLOCKED".equals(nav.status().get("phase")) && !fake.forward, "封闭工作区拒绝且不输入");
+        check(nav.routeExhausted(),"普通封路可跳过只读复查仓位");
         fake = new Fake(); nav = new BoundedWalkingNavigator(fake); nav.request(0, 24, 4, 0, "budget");
         int before = fake.probes; nav.tick();
         check(fake.probes - before <= 512, "单tick展开不超过128个节点");

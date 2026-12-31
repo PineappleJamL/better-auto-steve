@@ -245,15 +245,30 @@ final class RemoteScheduleBatch {
     }
     // 只重算本轮已核验的库存，不追加走访。部分取料或投料后，后续任何一种材料不足都应立即停下。
     private void requireRemaining(){
-        Map<String,Long> actual=stock.items();
-        stock.requireEnough(actual,items,false);
-        if(!fluids.isEmpty()){stock.requireEnough(stock.fluids(actual,false),fluids,true);}
+        stock.requireEnough(items,fluids);
     }
+    SerialRecipePlan.Batch plannedBatch(){return batch;}
     boolean collecting(){return collecting;}
     boolean done(){return collecting&&outputs.isEmpty()&&returns.isEmpty();}
     String label(){
         if(displayName==null){displayName=GameDisplayNames.resource(recipe.output).name;}
         return displayName;
+    }
+    // 全链保留量约束实际消耗，不要求后续机器投入始终留在背包。已经暂存的物品仍计入
+    // stock.items()，下次轮到该节点时 choose 会按当时的背包缺量从原授权仓位取回。
+    Map<String,Long> spaceHolds(RemoteOp next,Map<String,Long> held){
+        RemoteOp current=feed.peek();
+        if(next==null||current==null||held.isEmpty()
+                ||current.kind!=Kind.FEED&&current.kind!=Kind.FLUID_FEED
+                ||next.kind!=Kind.TAKE&&next.kind!=Kind.FLUID_TAKE&&next.kind!=Kind.FLUID_FEED){
+            return held;
+        }
+        Map<String,Long> protectedItems=new LinkedHashMap<>(held);
+        for(RemoteOp later:feed){
+            if(later==current||later.kind!=Kind.FEED||later.identity.equals(current.identity)){continue;}
+            protectedItems.computeIfPresent(later.identity,(key,total)->total>later.amount?total-later.amount:null);
+        }
+        return protectedItems;
     }
     RemoteOp next(long tick,Map<String,Long> held){
         if(machine.cleanup()!=null){

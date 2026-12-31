@@ -2,12 +2,10 @@ package org.betterautosteve.client;
 
 import org.betterautosteve.client.ChainPreflight.Job;
 import org.betterautosteve.plan.ExecutionPlan;
-import org.betterautosteve.task.SerialRecipeConfiguration;
 import org.betterautosteve.task.SerialRecipePlan;
 import org.betterautosteve.task.SerialRecipePlan.Batch;
 import org.betterautosteve.task.SerialRecipePlan.Result;
 import org.betterautosteve.task.SerialRouteRun;
-import org.betterautosteve.task.SlotCandidateAllocator;
 import org.betterautosteve.task.SupplyLink;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -63,6 +61,7 @@ final class RemoteSchedulePlan {
         return left.ready;
     }
     Map<String,Long> heldItems(){return heldItems;}
+    Map<String,Long> heldFluids(){return heldFluids;}
     private static void spent(Map<String,Long> held,String id,long count){
         held.computeIfPresent(id,(key,total)->total>count?total-count:null);
     }
@@ -75,12 +74,7 @@ final class RemoteSchedulePlan {
             for(String material:result.grid){if(material!=null){spent(heldItems,material,1);}}
         }else if(op.kind==RemoteOp.Kind.FLUID_FEED){spent(heldFluids,op.identity,moved);}
         // 取料只是改变位置。先按本次回执复核全链，不能跳过缺料分支继续下一个动作。
-        Map<String,Long> actual=stock.items();
-        stock.requireEnough(actual,heldItems,false);
-        if(!heldFluids.isEmpty()){
-            heldItems.forEach((id,count)->spent(actual,id,count));
-            stock.requireEnough(stock.fluids(actual,false),heldFluids,true);
-        }
+        stock.requireEnough(heldItems,heldFluids);
     }
     private Budget inspect(Job job,long demand,Budget budget){
         if(++branches>128||ancestors.size()>16){throw new IllegalStateException("联机补料核算达到本轮上限");}
@@ -106,13 +100,18 @@ final class RemoteSchedulePlan {
                 if(!actual.missing.isEmpty()&&!actual.incidentalBatches.contains(incidental)){
                     throw new IllegalStateException("预检与实际配方缺口不一致");
                 }
-                for(Map.Entry<Integer,Long> entry:actual.runs.entrySet()){
+                Map<Integer,Long> ordered=new LinkedHashMap<>(actual.runs);
+                FrozenSlotInputBatch.producersFirst(ordered,actual.slotInputDependencies);
+                for(Map.Entry<Integer,Long> entry:ordered.entrySet()){
                     int id=entry.getKey();
                     if(incidental>=0&&id!=incidental){continue;}
                     WorkbenchSelection bench=rules.benches.get(id);
                     long runs=bench==null?entry.getValue():1;
                     if(incidental>=0){runs=Math.min(runs,incidentalRunsLeft.getOrDefault(id,runs));}
-                    Batch batch=batch(job,actual,id,runs);
+                    // 先等上游实收，不能把同身份但留给其它槽位的库存提前用在依赖方。
+                    if(actual.slotInputDependencies.stream().anyMatch(edge->edge.recipeNodeId==id
+                            &&ordered.containsKey(edge.producerNodeId))){continue;}
+                    Batch batch=batch(job,actual,id,runs,bench!=null);
                     if(batch==null){continue;}
                     RemoteScheduleBatch step=new RemoteScheduleBatch(job,batch,bench,stock,actual,items,rules.molds.get(id));
                     if(!step.available(items,fluids)){continue;}
@@ -171,26 +170,16 @@ final class RemoteSchedulePlan {
         throw stock.shortage(need.identity,need.fluid,need.amount);
     }
 
-    private static Batch batch(Job job,Result result,int id,long runs){
+    private static Batch batch(Job job,Result result,int id,long runs,boolean bench){
         long demand=result.outputDemand.getOrDefault(id,0L);
-        Map<String,Map<String,Long>> assigned=new LinkedHashMap<>();
-        for(SlotCandidateAllocator.Result allocation:result.slotInputAllocations.getOrDefault(id,Collections.emptyList())){
-            allocation.runsBySlot.forEach((slot,uses)->uses.forEach((identity,count)->
-                    assigned.computeIfAbsent(slot,k->new LinkedHashMap<>()).merge(identity,count,Math::addExact)));
+        FrozenSlotInputBatch frozen=FrozenSlotInputBatch.freeze(job.plan,job.route,id,result.runs.get(id),bench,
+                result.slotInputAllocations.get(id),result.slotInputDependencies,Collections.emptyMap());
+        if(frozen!=null){
+            return SerialRecipePlan.batchWithSlotInputs(job.plan,job.route,id,Math.min(runs,frozen.runs),demand,frozen.identities);
         }
-        Map<String,String> selected=new LinkedHashMap<>();
-        for(SerialRecipeConfiguration.SlotCandidates slot:job.route.recipes.slotCandidates){
-            if(slot.recipeNodeId!=id||!slot.input){continue;}
-            Map<String,Long> uses=assigned.getOrDefault(slot.routeNodeId,Collections.emptyMap());
-            for(SerialRecipeConfiguration.Candidate candidate:slot.candidates){
-                long count=uses.getOrDefault(candidate.identity,0L);
-                if(count<=0||candidate.fluid||!candidate.consumed){continue;}
-                selected.put(slot.routeNodeId,candidate.identity);runs=Math.min(runs,count);break;
-            }
-            if(!selected.containsKey(slot.routeNodeId)){return null;}
-        }
-        return selected.isEmpty()?SerialRecipePlan.batch(job.plan,job.route,id,runs,demand,
+        if(result.slotInputAllocations.containsKey(id)){return null;}
+        return SerialRecipePlan.batch(job.plan,job.route,id,runs,demand,
                 result.machineItemBudgets.getOrDefault(id,Collections.emptyMap()),result.machineFluidBudgets.getOrDefault(id,Collections.emptyMap()),
-                result.inputFluidCredits,result.inputFluidIdentities):SerialRecipePlan.batchWithSlotInputs(job.plan,job.route,id,runs,demand,selected);
+                result.inputFluidCredits,result.inputFluidIdentities);
     }
 }

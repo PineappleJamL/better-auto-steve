@@ -64,9 +64,56 @@ public final class ServerCraftTest {
         try{request.execute(bench,(p,t)->true,file);throw new AssertionError("禁止重复执行");}
         catch(IllegalStateException expected){check(log.equals(Files.readAllLines(file)),"禁止追加重复请求");}
     }
+    private static void capacity(Path file)throws Exception {
+        for(int scenario=0;scenario<3;scenario++){
+            // 原物放不下、原物刚好占满但成品放不下、普通工作台成品放不下。
+            WorkbenchAdapter bench=WorkbenchAdapterTest.packedFixture(scenario!=2,scenario==1,false);
+            ServerCraft request=valid();
+            try{
+                request.execute(bench,(p,t)->true,file);
+                throw new AssertionError("工作台缺位不能开始退料或合成");
+            }catch(WorkbenchAdapter.BackpackFullException full){
+                check(Files.size(file)==0&&!bench.needsRescan(),"退料及合成联合预检不能留下部分写入");
+                check(bench.stationBackpack(BENCH).get(0).count==9,"工作台预检不能扣料");
+                List<Row> rows=rows(bench);
+                RemoteProtocol.Snapshot space=request.spaceReply(full,rows);
+                check(space.status==RemoteProtocol.NO_SPACE&&space.rows.size()==36&&!space.reason.isEmpty()
+                        &&space.session==42&&space.requestId==13&&space.fluids.isEmpty()&&!space.nativeCleanup,
+                        "只有完整背包和明确零写入可以请求腾位");
+                rows.get(9).item="changed";
+                try{request.spaceReply(full,rows);throw new AssertionError("不能使用变化的背包规划腾位");}
+                catch(IllegalStateException expected){check(Files.size(file)==0,"变化回执不重发");}
+            }
+        }
+    }
+    private static List<Row> rows(WorkbenchAdapter adapter)throws Exception {
+        List<Row> rows=new ArrayList<>();
+        for(Stack stack:adapter.stationBackpack(BENCH)){
+            rows.add(new Row(rows.size(),stack.item,stack.count,stack.stackLimit,stack.slotLimit));
+        }
+        return rows;
+    }
+    private static void changedAfterReturn(Path file)throws Exception {
+        WorkbenchAdapter bench=WorkbenchAdapterTest.packedFixture(true,true,true);
+        ServerCraft request=valid();
+        try{request.execute(bench,(p,t)->true,file);throw new AssertionError("返还变化不能合成");}
+        catch(WorkbenchAdapter.BackpackFullException full){
+            List<String> log=Files.readAllLines(file);
+            check(log.size()==2&&log.get(1).contains("GRID_CONFIRMED"),"已退回九格，合成前再验容量");
+            try{request.spaceReply(full,rows(bench));throw new AssertionError("已有写入不能转成零写入腾位");}
+            catch(IllegalStateException expected){check(expected.getMessage().contains("已尝试"),"已有写入时禁止重发");}
+        }
+    }
     public static void main(String[] args)throws Exception {
         Path file=Files.createTempFile("server-craft",".jsonl");
         try{
+            capacity(file);
+            WorkbenchAdapter revoked=WorkbenchAdapterTest.dedicatedFixture(true,false);
+            int[] permissions={0};
+            try{valid().execute(revoked,(p,t)->++permissions[0]==1,file);throw new AssertionError("预览期间撤权不能退料");}
+            catch(IllegalStateException denied){check(Files.size(file)==0,"先重验原生权限再退料");}
+            changedAfterReturn(file);
+            Files.write(file,new byte[0]);
             reject(valid(),(p,t)->false,file);
             int[] checks={0};reject(valid(),(p,t)->++checks[0]==1,file);
             reject(request("other","drawer",Collections.emptyMap()),(p,t)->true,file);

@@ -2,6 +2,7 @@ package org.betterautosteve.inventory;
 
 import org.betterautosteve.client.PlayerInventoryReader;
 import org.betterautosteve.task.TaskConfiguration.Endpoint;
+import org.betterautosteve.task.WorkbenchSpace;
 import org.betterautosteve.task.WorkbenchTransaction;
 import org.betterautosteve.task.WorkbenchTransaction.Intent;
 import org.betterautosteve.task.WorkbenchTransaction.Receipt;
@@ -34,11 +35,13 @@ public final class WorkbenchAdapter {
         return meta==0||meta==8;
     }
 
-    /** 当前摆法的预览结果与冻结配方不符，可以检查另一种摆法。 */
+    /** 预演返回明确的容量不足，能否重新规划仍须由调用者核对本次操作是否已经写入。 */
     public static final class BackpackFullException extends ReflectiveOperationException {
         private static final long serialVersionUID=1L;
         private BackpackFullException(){super("背包物品栏不足");}
+        private BackpackFullException(String message){super(message);}
     }
+    /** 当前摆法的预览结果与冻结配方不符，可以检查另一种摆法。 */
     public static final class ResultMismatchException extends ReflectiveOperationException {
         private static final long serialVersionUID = 1L;
         public final transient Stack observed;
@@ -76,9 +79,11 @@ public final class WorkbenchAdapter {
             this.station=station;this.tile=tile;
             this.original=new ArrayList<>(grid);this.before=new ArrayList<>(before);
             List<Stack> target=new ArrayList<>(before);
-            try{
-                for(Stack value:grid){if(value.count>0){reserveSpace(target,value);}}
-            }catch(BackpackFullException full){throw failure("背包空间不足，无法退回合成站九宫格全部物品，已保留原物");}
+            for(Stack value:grid){
+                if(!WorkbenchSpace.reserve(target,value)){
+                    throw new BackpackFullException("背包空间不足，无法退回合成站九宫格全部物品，已保留原物");
+                }
+            }
             after=Collections.unmodifiableList(target);
         }
         private GridReturn forBackpack(List<Stack> current)throws ReflectiveOperationException{
@@ -200,7 +205,7 @@ public final class WorkbenchAdapter {
         String nativeType=access.resultSlotClass(table);
         validate(intent.station); requireBag(operationBefore,access.backpack());
         if(origin!=access.persistentStation()){throw failure("加工前合成站已改变");}
-        requireSpace(afterInputs(intent,operationBefore),preview,returns,0);
+        if(!WorkbenchSpace.fits(afterInputs(intent,operationBefore),returns,preview)){throw new BackpackFullException();}
         heldTable=table;
         try {
             access.consume(intent);
@@ -237,6 +242,10 @@ public final class WorkbenchAdapter {
         }
     }
     public List<Stack> preflight(Intent intent) throws ReflectiveOperationException {
+        return preflight(intent,null);
+    }
+    /** 同一请求包含九格退料时，先用真实材料副本预览，按退回后的格位判断容量。退料后仍须重新核验。 */
+    public List<Stack> preflight(Intent intent,GridReturn cleanup) throws ReflectiveOperationException {
         validate(intent.station);
         requireInitialBag(intent.before,access.backpack());
         Object table=access.prepare(intent);
@@ -250,7 +259,23 @@ public final class WorkbenchAdapter {
         List<Stack> returns=access.previewReturns(table);
         validate(intent.station);
         requireBag(intent.before,access.backpack());
-        requireSpace(afterInputs(intent,intent.before),output,returns,0);
+        List<Stack> projected;
+        if(cleanup==null){
+            projected=afterInputs(intent,intent.before);
+        }else{
+            if(cleanup.tile!=access.persistentStation()||!cleanup.station.toData().equals(intent.station.toData())
+                    ||!sameBag(cleanup.before,intent.before)||!sameStacks(cleanup.original,access.stationGrid())){
+                throw failure("合成站或九宫格已改变，停止退回");
+            }
+            List<String> materials=new ArrayList<>(9);
+            for(int source:intent.grid){materials.add(source<0?null:intent.before.get(source).item);}
+            List<Integer> sources=WorkbenchTransaction.selectGrid(materials,null,cleanup.after,intent.privateReserved);
+            for(int i=0;i<9;i++){
+                if(materials.get(i)!=null&&sources.get(i)<0){throw failure("退料后工作台材料无法重新定位");}
+            }
+            projected=WorkbenchSpace.afterInputs(cleanup.after,sources);
+        }
+        if(!WorkbenchSpace.fits(projected,returns,output)){throw new BackpackFullException();}
         return Collections.unmodifiableList(new ArrayList<Stack>(returns));
     }
     /** 在工作台现场用已核对的仓储副本预览。实际扣料仍只接受背包 Intent。 */
@@ -278,43 +303,7 @@ public final class WorkbenchAdapter {
         return sameStacks(before,actual);
     }
     private static List<Stack> afterInputs(Intent intent,List<Stack> operationBefore) {
-        List<Stack> bag=new ArrayList<Stack>(operationBefore);
-        for (int source : intent.grid) {
-            if (source<0) { continue; }
-            Stack stack=bag.get(source);
-            bag.set(source,stack.count==1?new Stack(null,0,64,stack.slotLimit):
-                    new Stack(stack.item,stack.count-1,stack.stackLimit,stack.slotLimit));
-        }
-        return bag;
-    }
-    private static void requireSpace(List<Stack> bag,Stack output,List<Stack> returns,int index) throws ReflectiveOperationException {
-        if (index==returns.size()) {
-            reserveSpace(bag,output);
-            return;
-        }
-        Stack stack=returns.get(index);
-        if (stack.alternativeReturn!=null) {
-            List<Stack> alternateBag=new ArrayList<Stack>(bag);
-            reserveSpace(alternateBag,stack.alternativeReturn);
-            requireSpace(alternateBag,output,returns,index+1);
-        }
-        reserveSpace(bag,stack);
-        requireSpace(bag,output,returns,index+1);
-    }
-    private static void reserveSpace(List<Stack> bag,Stack item) throws ReflectiveOperationException {
-        int left=item.count;
-        for (int pass=0;pass<2;pass++) {
-            for (int i=0;i<bag.size()&&left>0;i++) {
-                Stack current=bag.get(i);
-                if (!(pass==0?item.item.equals(current.item):current.item==null)) { continue; }
-                int amount=Math.min(left,Math.min(current.slotLimit,item.stackLimit)-current.count);
-                if (amount>0) {
-                    bag.set(i,new Stack(item.item,current.count+amount,item.stackLimit,current.slotLimit));
-                    left-=amount;
-                }
-            }
-        }
-        if (left>0) { throw new BackpackFullException(); }
+        return WorkbenchSpace.afterInputs(operationBefore,intent.grid);
     }
     private static boolean sameStacks(List<Stack> expected,List<Stack> actual) {
         if (expected.size()!=actual.size()) { return false; }
@@ -635,7 +624,7 @@ public final class WorkbenchAdapter {
                 for(int i=0;i<36 && remaining>0;i++){
                     Object old=stack(bag,i);Stack previous=describe(old);
                     if(!(pass==0?output.item.equals(previous.item):previous.item==null)){continue;}
-                    if(previous.count>=Math.min(previous.slotLimit,output.stackLimit)){continue;}
+                    if(WorkbenchSpace.room(output,previous)==0){continue;}
                     int limit=permittedLimit(i,actualOutput);
                     int add=Math.min(remaining,Math.min(limit,output.stackLimit)-previous.count);
                     if(add>0){put(bag,i,copy(actualOutput,previous.count+add));remaining-=add;}

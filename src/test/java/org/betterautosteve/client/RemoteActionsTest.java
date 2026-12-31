@@ -43,6 +43,17 @@ public final class RemoteActionsTest {
         check(RemoteActions.returnSpace(partial,Collections.singletonList(bucket)));
         check(!RemoteActions.returnSpace(partial,Collections.singletonList(twoBuckets)));
         check(!RemoteActions.returnSpace(partial,Collections.singletonList(electric)));
+        List<Stack> loaded=new ArrayList<>(Collections.nCopies(36,stack("filler",64)));
+        loaded.set(1,stack("water",1));loaded.set(2,stack("flour",2));
+        List<Integer> cells=Arrays.asList(1,2,-1,-1,-1,-1,-1,-1,-1);
+        check(!RemoteActions.windowSpace(loaded,cells,"dough",2,Collections.singletonList(bucket)));
+        loaded.set(3,stack("bucket",63));
+        check(RemoteActions.windowSpace(loaded,cells,"dough",2,Collections.singletonList(bucket)));
+        check(!RemoteActions.windowSpace(loaded,cells,"dough",2,Collections.singletonList(electric)));
+        loaded.set(4,new Stack("dough",14,16,64));
+        check(RemoteActions.windowSpace(loaded,cells,"dough",2,Collections.singletonList(electric)));
+        check(!RemoteActions.windowSpace(loaded,cells,"dough",3,Collections.singletonList(electric)));
+        check(loaded.get(1).count==1&&loaded.get(3).count==63&&loaded.get(4).count==14);
         List<Stack> original=Arrays.asList(ore,tin,empty);
         List<Stack> returned=Arrays.asList(ore,tin,bucket);
         List<Stack> buckets=Arrays.asList(bucket,bucket);

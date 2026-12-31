@@ -1,6 +1,8 @@
 package org.betterautosteve.client;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -24,7 +26,7 @@ public final class RemoteBatchParityTest {
     private static RemoteOp.Result receipt(int moved,Map<Integer,Stack> slots,Stack... bag){
         return new RemoteOp.Result(Arrays.asList(bag),slots,Collections.emptyMap(),Collections.emptyMap(),moved,null);
     }
-    private static RemoteSchedule start(){
+    private static Job recipe(){
         Map<String,Long> inputs=new LinkedHashMap<>();
         inputs.put("iron",4L);inputs.put("tin",1L);
         ExecutionPlan.Node recipe=new ExecutionPlan.Node(0,"alloy","plate",1,1,inputs,
@@ -44,7 +46,10 @@ public final class RemoteBatchParityTest {
         StationBindings storage=StationBindings.empty(plan,"world","episode",PLAYER,0)
                 .putStorageContainer(at(10,0),3,Collections.singletonList(0))
                 .putStorageContainer(at(11,0),3,Collections.singletonList(0));
-        Job job=new Job("main",plan,route,null,storage,null);
+        return new Job("main",plan,route,null,storage,null);
+    }
+    private static RemoteSchedule start(){
+        Job job=recipe();
         RemoteSchedule schedule=new RemoteSchedule(Collections.singletonList(job),Collections.emptyMap(),Collections.emptyMap());
         for(int i=0;i<8;i++){
             RemoteOp op=schedule.next();
@@ -55,6 +60,19 @@ public final class RemoteBatchParityTest {
             schedule.accept(receipt(0,slots,stack("tin",1)));
         }
         throw new AssertionError("未派发首笔取料");
+    }
+    private static void shortageOnNoSpace(){
+        RemoteSchedule schedule=start();
+        Stack[] bag=new Stack[36];
+        Arrays.fill(bag,stack("private",64));
+        try{
+            // 取铁时背包已满，原先预留的锡也已消失。服务端明确未写入，且已给出完整背包。
+            schedule.accept(RemoteOp.Result.noSpace(Arrays.asList(bag),Collections.emptyMap()));
+            throw new AssertionError("缺位回执已确认缺锡，不得继续取铁或尝试腾位");
+        }catch(RemoteScheduleStock.Shortage missing){
+            assert "tin".equals(missing.identity)&&missing.amount==1&&!missing.fluid;
+            assert !schedule.done()&&schedule.next()==null;
+        }
     }
     private static void missing(String id,Stack... bag){
         RemoteSchedule schedule=start();
@@ -109,6 +127,20 @@ public final class RemoteBatchParityTest {
         }
         throw new AssertionError("未派发注液");
     }
+    private static void collectAfterSpaceRecovery(RemoteSchedule schedule,RemoteOp take){
+        Stack[] full=new Stack[36];
+        Arrays.fill(full,stack("private",64));
+        full[0]=stack("empty",59);full[1]=stack("empty",5);
+        schedule.accept(RemoteOp.Result.noSpace(Arrays.asList(full),Collections.emptyMap()));
+        assert schedule.next().kind==Kind.BAG:"零写入后先复核主背包";
+        schedule.accept(receipt(0,Collections.emptyMap(),full));
+        assert schedule.next().kind==Kind.MERGE:"优先检查可合并的空载体";
+        full[0]=stack("empty",64);full[1]=stack(null,0);
+        schedule.accept(receipt(1,Collections.emptyMap(),full));
+        RemoteOp retry=schedule.next();
+        assert retry.kind==Kind.FLUID_COLLECT&&retry.fluid==take.fluid&&retry.amount==take.amount
+                &&retry.identity.equals(take.identity):"腾位不能重新投料、跳过当前收货或扣除缺位请求";
+    }
     private static void collectFluid(long measured,int moved,boolean partial,boolean shared){
         String water="5:water:null";
         Address output=new Address("world",0,2,4,1,1);
@@ -150,6 +182,7 @@ public final class RemoteBatchParityTest {
                 RemoteOp take=schedule.next();
                 assert take.kind==Kind.FLUID_COLLECT&&take.fluid==output&&water.equals(take.identity)&&take.amount==measured:
                         "收液只用授权端口同身份实测量，不能被 144 mB 门槛截断或计入其它液体";
+                if(shared&&moved==1000){collectAfterSpaceRecovery(schedule,take);}
                 if(moved==0){
                     try{
                         schedule.accept(new RemoteOp.Result(Collections.singletonList(stack("empty",1)),Collections.emptyMap(),
@@ -172,7 +205,116 @@ public final class RemoteBatchParityTest {
         }
         throw new AssertionError("未派发产液配方");
     }
+    // 本轮上一步已收的锡暂存到可取回仓位，先取铁投料，随后从原授权仓位取回锡。
+    private static void stowLaterInput(){
+        Job job=recipe();
+        RemoteSchedule schedule=new RemoteSchedule(Collections.singletonList(job),Collections.emptyMap(),Collections.emptyMap());
+        Stack[] bag=new Stack[36];
+        Arrays.fill(bag,stack("private",64));
+        bag[35]=stack(null,0);
+        RemoteScheduleStock stock=schedule.stock;
+        stock.backpack.accept(new RemoteOp(Kind.BAG,null,null,null,0,null),receipt(0,Collections.emptyMap(),bag),0);
+        bag[35]=stack("tin",1);
+        stock.backpack.accept(RemoteOp.take(at(11,0),"tin",1,false),receipt(1,Collections.singletonMap(0,stack(null,0)),bag),0);
+        boolean stowed=false,ironFed=false,tinFed=false;
+        for(int tick=0;tick<32&&!schedule.done();tick++){
+            RemoteOp op=schedule.next();
+            if(op==null){continue;}
+            Map<Integer,Stack> slots=new LinkedHashMap<>();
+            if(op.kind==Kind.READ){
+                slots.put(op.item.slot,op.x()==10?stack("iron",4):stack(null,0));
+            }else if(op.kind==Kind.STOW){
+                assert !stowed&&op.x()==11&&op.bagSlot==35&&op.identity.equals("tin")&&op.amount==1;
+                slots.put(0,bag[35]);bag[35]=stack(null,0);stowed=true;
+            }else if(op.kind==Kind.TAKE){
+                assert stowed&&bag[35].count==0;
+                assert ironFed?op.x()==11&&op.identity.equals("tin"):op.x()==10&&op.identity.equals("iron");
+                bag[35]=stack(op.identity,(int)op.amount);slots.put(0,stack(null,0));
+            }else if(op.kind==Kind.FEED){
+                assert op.identity.equals(bag[35].item)&&op.amount==bag[35].count;
+                if(ironFed){assert !tinFed&&op.identity.equals("tin");tinFed=true;}else{ironFed=true;}
+                bag[35]=stack(null,0);
+            }else if(op.kind==Kind.COLLECT){
+                assert tinFed;bag[35]=stack("plate",1);slots.put(2,stack(null,0));
+            }else{assert op.kind==Kind.BAG;}
+            int moved=op.kind==Kind.COLLECT?1:op.write()?(int)op.amount:0;
+            schedule.accept(receipt(moved,slots,bag));
+        }
+        assert stowed&&ironFed&&tinFed&&schedule.done():"整链预留不应锁死可重取的本批后续投入";
+    }
+    private static void waitForAssignedInputs(){
+        ExecutionPlan.Node producer=new ExecutionPlan.Node(0,"mill","dust",1,1,Collections.singletonMap("ore",1L),
+                Collections.emptyMap(),Collections.emptyList(),true);
+        ExecutionPlan.Node consumer=new ExecutionPlan.Node(1,"press","plate",2,1,Collections.singletonMap("dust",1L),
+                Collections.emptyMap(),Collections.singletonList(0),true);
+        ExecutionPlan plan=ExecutionPlan.compile("chain",Arrays.asList(producer,consumer),Collections.singletonList(1));
+        List<SerialRoute.Node> nodes=new ArrayList<>();
+        List<SerialRecipeConfiguration.Group> groups=new ArrayList<>();
+        List<SerialRecipeConfiguration.SlotCandidates> slots=new ArrayList<>();
+        for(ExecutionPlan.Node recipe:Arrays.asList(producer,consumer)){
+            Endpoint input=at(2+recipe.id,0),output=at(2+recipe.id,1);
+            String in="in-"+recipe.id,out="out-"+recipe.id,material=recipe.inputsPerRun.keySet().iterator().next();
+            nodes.add(new SerialRoute.Node(in,SerialRoute.Kind.ITEM_INPUT,material,1,input,null));
+            nodes.add(new SerialRoute.Node(out,SerialRoute.Kind.ITEM_OUTPUT,recipe.output,1,output,null));
+            slots.add(new SerialRecipeConfiguration.SlotCandidates(recipe.id,in,true,false,input,null,
+                    Collections.singletonList(new SerialRecipeConfiguration.Candidate(false,material,1,"NEI",true))));
+            Map<String,Capacity> caps=new LinkedHashMap<>();
+            caps.put(SerialRecipeConfiguration.itemKey(input,material),Capacity.item(64,64));
+            caps.put(SerialRecipeConfiguration.itemKey(output,recipe.output),Capacity.item(64,64));
+            groups.add(new SerialRecipeConfiguration.Group(recipe.id,recipe.recipeKey,Arrays.asList(in,out),caps));
+        }
+        SerialRoute route=new SerialRoute("world",PLAYER,0,nodes).withRecipes(new SerialRecipeConfiguration(groups,slots));
+        Job job=new Job("main",plan,route,null,null,null);
+        RemoteScheduleStock stock=new RemoteScheduleStock(Collections.singletonList(job));
+        stock.bag=Arrays.asList(stack("ore",1),stack("dust",1));
+        RemoteSchedulePlan projection=new RemoteSchedulePlan(stock,Collections.emptyMap(),Collections.emptyMap(),Collections.emptyMap());
+        List<RemoteScheduleBatch> ready=projection.batches(job,new LinkedHashMap<>());
+        assert ready.size()==1&&ready.get(0).next(0,projection.heldItems()).identity.equals("ore"):
+                "逐槽现货只够一份，仍有一份依赖待收，不应提前拆出下游批次";
+        stock.bag=Collections.singletonList(stack("dust",2));
+        ready=projection.batches(job,new LinkedHashMap<>());
+        assert ready.size()==1&&ready.get(0).next(1,projection.heldItems()).amount==2:"收齐上游后按两份冻结下游";
+    }
+    private static void recheckWholeCarrier(){
+        String water="5:water:null";
+        Address input=new Address("world",0,2,4,1,1);
+        ExecutionPlan.Node node=new ExecutionPlan.Node(0,"wet","plate",1,1,Collections.singletonMap("cell",1L),
+                Collections.emptyMap(),Collections.singletonMap(water,500L),Collections.emptyList(),true);
+        ExecutionPlan plan=ExecutionPlan.compile("wet",Collections.singletonList(node),Collections.singletonList(0));
+        Map<String,Capacity> caps=new LinkedHashMap<>();
+        caps.put(SerialRecipeConfiguration.itemKey(at(2,0),"cell"),Capacity.item(64,64));
+        caps.put(SerialRecipeConfiguration.itemKey(at(2,2),"plate"),Capacity.item(64,64));
+        caps.put(SerialRecipeConfiguration.fluidKey(input,water),Capacity.fluid(4000));
+        SerialRecipeConfiguration.Group group=new SerialRecipeConfiguration.Group(0,"wet",Arrays.asList("cell","wet","out"),caps);
+        SerialRoute route=new SerialRoute("world",PLAYER,0,Arrays.asList(
+                new SerialRoute.Node("cell",SerialRoute.Kind.ITEM_INPUT,"cell",1,at(2,0),null),
+                new SerialRoute.Node("wet",SerialRoute.Kind.FLUID_INPUT,water,500,null,input),
+                new SerialRoute.Node("out",SerialRoute.Kind.ITEM_OUTPUT,"plate",1,at(2,2),null)))
+                .withRecipes(new SerialRecipeConfiguration(Collections.singletonList(group)));
+        StationBindings stores=StationBindings.empty(plan,"world","episode",PLAYER,0)
+                .putStorageContainer(at(10,0),3,Collections.singletonList(0));
+        Job job=new Job("main",plan,route,null,stores,null);
+        RemoteScheduleStock stock=new RemoteScheduleStock(Collections.singletonList(job));
+        stock.contents.put("cell",new Contents(water,500,true));
+        stock.update(new RemoteOp(Collections.singletonMap(0,at(10,0))),receipt(0,Collections.singletonMap(0,stack("cell",2))));
+        RemoteSchedulePlan projection=new RemoteSchedulePlan(stock,Collections.emptyMap(),Collections.emptyMap(),Collections.emptyMap());
+        RemoteScheduleBatch batch=projection.batches(job,new LinkedHashMap<>()).get(0);
+        RemoteOp take=batch.next(0,projection.heldItems());
+        assert take.kind==Kind.TAKE&&take.amount==1;
+        RemoteOp.Result result=receipt(1,Collections.singletonMap(0,stack(null,0)),stack("cell",1));
+        stock.update(take,result);
+        try{
+            batch.accept(take,result,1);
+            throw new AssertionError("取料回执只剩一件物品，不能同时抵扣其内含液体");
+        }catch(RemoteScheduleStock.Shortage missing){
+            assert missing.fluid&&missing.identity.equals(water)&&missing.amount==500;
+        }
+    }
     public static void main(String[] args){
+        recheckWholeCarrier();
+        waitForAssignedInputs();
+        shortageOnNoSpace();
+        stowLaterInput();
         collectFluid(1000,1000,false,false);
         collectFluid(1000,1000,false,true);
         collectFluid(1000,0,false,true);

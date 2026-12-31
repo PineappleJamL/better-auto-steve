@@ -15,6 +15,7 @@ import org.betterautosteve.inventory.RemoteGtCarrier;
 import org.betterautosteve.inventory.WorkbenchAdapter;
 import org.betterautosteve.network.RemoteProtocol;
 import org.betterautosteve.network.ServerCraft;
+import org.betterautosteve.task.WorkbenchSpace;
 import org.betterautosteve.task.WorkbenchTransaction;
 import org.betterautosteve.task.WorkbenchTransaction.Stack;
 
@@ -79,6 +80,11 @@ final class RemoteActions {
         }
         RemoteProtocol.Snapshot reply=crafting.poll();
         if(reply==null){return null;}
+        if(reply.status==RemoteProtocol.NO_SPACE){
+            finished=RemoteMove.noSpace(reply,reply.rows);
+            dispatched=false;
+            return finished;
+        }
         if(reply.status==4&&reply.rows.isEmpty()&&reply.fluids.isEmpty()&&!reply.nativeCleanup){dispatched=false;}
         require(reply.status==1,reply.reason);
         require(reply.fluids.isEmpty()&&!reply.nativeCleanup,"工作台回执混入其它操作");
@@ -156,6 +162,14 @@ final class RemoteActions {
         finished=snapshot(frame,reason);
         return close();
     }
+    // 窗口只在首次点击之前报告容量不足。关闭后仍由调度重新读取服务端背包。
+    private Result needSpace(Frame frame)throws Exception {
+        require(!dispatched&&stage==Stage.START&&pending==null&&queue.isEmpty()&&moved==0&&frame.cursor.count==0,
+                "原生窗口已尝试操作，禁止重发");
+        Result observed=snapshot(frame,null);
+        finished=Result.noSpace(observed.bag,observed.contents);
+        return close();
+    }
     private RemoteGtCarrier carriers()throws Exception {
         if(carriers==null){carriers=new RemoteGtCarrier();}
         return carriers;
@@ -190,24 +204,13 @@ final class RemoteActions {
         return stack!=null&&stack.count==count&&(count==0||stack.item.equals(item));
     }
     static int room(Stack source,Stack destination){
-        if(source.count==0||destination.count>0&&(!source.item.equals(destination.item)
-                ||source.stackLimit!=destination.stackLimit)){return 0;}
-        return Math.max(0,Math.min(source.stackLimit,destination.slotLimit)-destination.count);
+        return WorkbenchSpace.room(source,destination);
     }
     private static Stack counted(Stack stack,int count,int limit){
         return new Stack(count==0?null:stack.item,count,stack.stackLimit,limit);
     }
     static boolean reserve(List<Stack> bag,Stack stack){
-        int left=stack.count;
-        for(int pass=0;pass<2&&left>0;pass++){
-            for(int i=0;i<bag.size()&&left>0;i++){
-                Stack entry=bag.get(i);
-                if((pass==0)!=(entry.count>0)){continue;}
-                int n=Math.min(left,room(stack,entry));
-                if(n>0){bag.set(i,counted(stack,entry.count+n,entry.slotLimit));left-=n;}
-            }
-        }
-        return left==0;
+        return WorkbenchSpace.reserve(bag,stack);
     }
 
     /** 每次服务器确认后同时复核实际槽和光标。合成结果点击会重算结果槽，由九宫格和产物单独核实。 */
@@ -300,8 +303,14 @@ final class RemoteActions {
             }
             source=machine;
             target=destination(frame,source,Math.toIntExact(op.amount));
-            if(target==null){return complete(frame,"背包没有可接收物品的空间");}
+            if(target==null){
+                if(machine.canTake()&&frame.bag.stream().noneMatch(stack->room(machine.stack,stack)>=op.amount)){
+                    return needSpace(frame);
+                }
+                return complete(frame,"背包没有可接收物品的空间");
+            }
         }
+        op.catalystBefore=new ArrayList<>(frame.bag);
         moved=move(source,target,op.amount);
         stage=Stage.FINISH;
         return null;
@@ -330,13 +339,38 @@ final class RemoteActions {
         List<Stack> copy=new ArrayList<>(frame.bag);
         for(int i=0;i<9;i++){
             Stack stack=grid[i].stack;
-            if(stack.count>0&&(!grid[i].canTake()||!reserve(copy,stack))){
-                return complete(frame,"无法把九宫格原物全部退回背包，请先腾出空间");
-            }
+            if(stack.count>0&&!grid[i].canTake()){return complete(frame,"合成站拒绝取回第 "+(i+1)+" 格");}
             expectedGrid[i]=stack;
+        }
+        // 只在请求过长而必须使用窗口时预演。退回旧料不能为本批提供原本缺失的材料。
+        List<Integer> slots=op.craft.sources(frame.bag);
+        List<Stack> returns=new ArrayList<>();
+        for(int i=0;i<9;i++){
+            if(op.craft.grid.get(i)==null){continue;}
+            int source=slots.get(i);
+            if(source<0){return complete(frame,"背包缺少合成第 "+(i+1)+" 格可用材料");}
+            Cell material=frame.bag(source);
+            usable(material);
+            require(material.canTake(),"背包材料槽拒绝取出");
+            Stack returned=WorkbenchAdapter.previewReturn(material.raw);
+            if(returned!=null){returns.add(returned);}
+        }
+        checkFixedReturns(returns,op.recipe.returnsPerRun);
+        for(Stack stack:expectedGrid){if(!reserve(copy,stack)){return needSpace(frame);}}
+        if(!windowSpace(copy,op.craft.sources(copy),op.recipe.output,Math.toIntExact(op.recipe.outputPerRun),returns)){
+            return needSpace(frame);
         }
         stage=Stage.EMPTY_GRID;
         return emptyGrid(frame);
+    }
+    // 窗口先接收光标产物再退回格内物。没有同物堆时，按一份产物占一格预演，点击时复核真实堆叠上限。
+    static boolean windowSpace(List<Stack> before,List<Integer> slots,String output,int count,List<Stack> returns){
+        List<Stack> planned=WorkbenchSpace.afterInputs(before,slots);
+        int limit=64;
+        for(Stack stack:before){if(output.equals(stack.item)){limit=stack.stackLimit;break;}}
+        for(Stack stack:returns){if(output.equals(stack.item)){limit=stack.stackLimit;break;}}
+        require(count<=limit,"合成产物超过原生堆叠上限");
+        return reserve(planned,new Stack(output,count,limit,64))&&returnSpace(planned,returns);
     }
     private Cell[] checkedGrid(Frame frame)throws Exception {
         Cell[] grid=RemoteGt.grid(frame);
@@ -441,16 +475,7 @@ final class RemoteActions {
     }
     // 按实际原料预览容器和工具。电动工具的两种损耗结果均必须放得下。
     static boolean returnSpace(List<Stack> bag,List<Stack> returns){
-        return returnSpace(new ArrayList<>(bag),returns,0);
-    }
-    private static boolean returnSpace(List<Stack> bag,List<Stack> returns,int index){
-        if(index==returns.size()){return true;}
-        Stack next=returns.get(index);
-        if(next.alternativeReturn!=null){
-            List<Stack> other=new ArrayList<>(bag);
-            if(!reserve(other,next.alternativeReturn)||!returnSpace(other,returns,index+1)){return false;}
-        }
-        return reserve(bag,next)&&returnSpace(bag,returns,index+1);
+        return WorkbenchSpace.fits(bag,returns,null);
     }
     static void checkFixedReturns(List<Stack> returns,Map<String,Long> required){
         required.forEach((id,count)->{

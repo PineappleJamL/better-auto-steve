@@ -80,6 +80,7 @@ public final class RemoteProtocolTest {
         inputProof(probe.port);
         cleanup(port);
         configurationSession();
+        spaceReceipt(probe.port);
         reservations(probe.port,port);
         System.out.println("RemoteProtocolTest passed");
     }
@@ -175,8 +176,27 @@ public final class RemoteProtocolTest {
         commit.inputCleanup=false;
         check(!commit.commits(prepare),"清理许可不能改作普通取料");
     }
+    private static void spaceReceipt(RemoteProtocol.Port fluid){
+        RemoteProtocol.Move request=new RemoteProtocol.Move(93,23,fluid,"8:chlorine:null",8000,true,22);
+        RemoteProtocol.Moved skipped=new RemoteProtocol.Moved(request,RemoteProtocol.NO_SPACE,"返还需要空位");
+        for(int i=0;i<36;i++){skipped.bag.add(new RemoteProtocol.Row(i,"stone",64,64,64));}
+        RemoteProtocol.Row cells=new RemoteProtocol.Row(35,"chlorine cells",8,64,64);
+        cells.contents=new org.betterautosteve.inventory.GenericFluidTransfer.Contents(request.identity,1000,true);
+        skipped.bag.set(35,cells);skipped.keepSlot=12;
+        RemoteProtocol.Moved received=new RemoteProtocol.Moved();
+        roundTrip(skipped,received);
+        check(received.state.session==93&&received.state.requestId==23&&received.state.status==RemoteProtocol.NO_SPACE
+                &&received.moved==0&&received.keepSlot==12&&received.state.rows.isEmpty()&&received.state.fluids.isEmpty()
+                &&received.bag.size()==36&&received.bag.get(35).count==8
+                &&received.bag.get(35).contents.identity.equals(request.identity)
+                &&received.bag.get(35).contents.amountMb==1000,"零写入回执必须保留真实槽位和载液状态");
+        RemoteProtocol.Moved converted=new RemoteProtocol.Moved(request,1,"");
+        converted.moved=1000;converted.carrierFrom="filled";converted.carrierTo="empty";
+        RemoteProtocol.Moved decoded=new RemoteProtocol.Moved();roundTrip(converted,decoded);
+        check("filled".equals(decoded.carrierFrom)&&"empty".equals(decoded.carrierTo),"联合事务保留单件载体变形证据");
+    }
     private static void configurationSession(){
-        check(RemoteProtocol.VERSION==10&&RemoteProtocol.CHANNEL.equals("bas-stock-v10"),"旧端不能混用配置核验及原生窗口回执");
+        check(RemoteProtocol.VERSION==11&&RemoteProtocol.CHANNEL.equals("bas-stock-v11"),"旧端不能混用缺空间回执和空容器合并动作");
         RemoteStockServer.Session left=new RemoteStockServer.Session(91,new Object(),new Object());
         RemoteStockServer.Session right=new RemoteStockServer.Session(92,new Object(),new Object());
         check(left.config!=null&&left.config!=right.config,"配置核验凭据必须按连接隔离");
@@ -197,7 +217,14 @@ public final class RemoteProtocolTest {
         check(stow.valid()&&commit.valid()&&commit.commits(stow),"整栈暂存必须绑定背包来源");
         commit.bagSlot=4;check(!commit.commits(stow),"不能换私人槽");
         commit.bagSlot=3;commit.bagTotal++;check(!commit.commits(stow),"总数不符须重查");
-        commit.bagCount=4;check(!commit.valid(),"不得暗中拆栈");
+        commit.bagTotal=9;commit.bagCount=4;
+        check(commit.valid()&&!commit.commits(stow),"拆栈前原槽数量变化必须重新申请许可");
+        stow.bagCount=4;commit=new RemoteProtocol.Move();roundTrip(stow,commit);
+        commit.permit=10;commit.target.requestId++;
+        check(stow.valid()&&commit.valid()&&commit.commits(stow),"允许明确预留一件的部分暂存");
+        commit.amount=2;check(!commit.commits(stow),"不能在提交时变更暂存量");
+        commit.amount=5;check(!commit.valid(),"暂存量不能超过源槽栈数");
+        commit.amount=0;check(!commit.valid(),"禁止零数量暂存");
         }
         RemoteProtocol.Move clean=new RemoteProtocol.Move(93,10,fluid,"oil",700,false,0);
         clean.cleanupCapacity=-4000;

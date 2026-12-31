@@ -6,6 +6,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.betterautosteve.inventory.GenericFluidTransfer.Contents;
+import org.betterautosteve.network.RemoteProtocol;
 import org.betterautosteve.network.RemoteProtocol.Moved;
 import org.betterautosteve.network.RemoteProtocol.Row;
 import org.betterautosteve.task.WorkbenchTransaction.Stack;
@@ -53,7 +54,35 @@ final class RemoteMove {
         }
         return bag;
     }
+    static RemoteOp.Result noSpace(RemoteProtocol.Snapshot state,List<Row> rows){
+        return noSpace(state,rows,-1);
+    }
+    private static RemoteOp.Result noSpace(RemoteProtocol.Snapshot state,List<Row> rows,int keepSlot){
+        if(state.status!=RemoteProtocol.NO_SPACE||state.nativeCleanup||!state.fluids.isEmpty()||state.reason.isEmpty()){
+            throw new IllegalStateException("缺空间回执含其它动作或缺少原因");
+        }
+        Map<String,Contents> fresh=new LinkedHashMap<>();
+        return RemoteOp.Result.noSpace(bag(rows,fresh),fresh,keepSlot);
+    }
     static RemoteOp.Result receipt(RemoteOp op,Moved reply){
+        boolean converted=op.fluid!=null&&op.kind!=RemoteOp.Kind.MERGE&&reply.state.status==1&&reply.moved>0;
+        if(converted?(reply.carrierFrom==null||reply.carrierFrom.isEmpty()||"".equals(reply.carrierTo))
+                :(reply.carrierFrom!=null||reply.carrierTo!=null)){
+            throw new IllegalStateException("载体变形回执与搬运动作不符");
+        }
+        boolean keep=reply.state.status==RemoteProtocol.NO_SPACE&&(op.kind==RemoteOp.Kind.FLUID_TAKE
+                ||op.kind==RemoteOp.Kind.FLUID_COLLECT||op.kind==RemoteOp.Kind.FLUID_CLEAR);
+        if(keep!=(reply.keepSlot!=-1)){
+            throw new IllegalStateException("载体保留槽与本次请求不符");
+        }
+        if(reply.state.status==RemoteProtocol.NO_SPACE){
+            if(reply.moved!=0||!reply.state.rows.isEmpty()){throw new IllegalStateException("缺空间回执不是零写入");}
+            switch(op.kind){
+                case FLUID_FEED:case FLUID_TAKE:case FLUID_COLLECT:case FLUID_CLEAR:
+                case TAKE:case COLLECT:case ITEM_CLEAR:return noSpace(reply.state,reply.bag,reply.keepSlot);
+                default:throw new IllegalStateException("此操作不能按背包缺位重试");
+            }
+        }
         // 仅专用拒绝回执证明暂存尚未进入物品写前记录，必须同时带回完整、最新的背包。
         if(op.kind==RemoteOp.Kind.STOW&&reply.state.status==5&&reply.moved==0&&!reply.state.nativeCleanup
                 &&reply.state.rows.isEmpty()&&reply.state.fluids.isEmpty()&&!reply.state.reason.isEmpty()){
@@ -61,7 +90,7 @@ final class RemoteMove {
             return new RemoteOp.Result(bag(reply.bag,fresh),Collections.emptyMap(),Collections.emptyMap(),fresh,0,null);
         }
         if(reply.state.status!=1){throw new IllegalStateException(reply.state.reason);}
-        if(op.kind==RemoteOp.Kind.STOW&&reply.moved!=op.amount){throw new IllegalStateException("暂存整栈数量未确认");}
+        if(op.kind==RemoteOp.Kind.STOW&&reply.moved!=op.amount){throw new IllegalStateException("暂存数量未确认");}
         if(!op.serverMove()||reply.moved<0||reply.moved>op.amount||reply.bag.size()!=36){
             throw new IllegalStateException("服务端搬运数量或背包布局未确认");
         }
@@ -69,7 +98,11 @@ final class RemoteMove {
         List<Stack> bag=bag(reply.bag,contents);
         Map<Integer,Stack> slots=Collections.emptyMap();
         Map<String,Long> fluids=Collections.emptyMap();
-        if(op.kind==RemoteOp.Kind.FLUID_CLEAR||op.expectedInputAmount>0||op.deposit()&&op.kind!=RemoteOp.Kind.STOW){
+        if(op.kind==RemoteOp.Kind.MERGE){
+            if(reply.state.nativeCleanup||!reply.state.reason.isEmpty()||!reply.state.rows.isEmpty()||!reply.state.fluids.isEmpty()){
+                throw new IllegalStateException("空载体合并回执混入其它动作");
+            }
+        }else if(op.kind==RemoteOp.Kind.FLUID_CLEAR||op.expectedInputAmount>0||op.deposit()&&op.kind!=RemoteOp.Kind.STOW){
             if(!reply.state.rows.isEmpty()||!reply.state.fluids.isEmpty()){
                 throw new IllegalStateException("投入回执含额外库存");
             }
@@ -86,6 +119,23 @@ final class RemoteMove {
             }
             stock.contents.forEach((item,liquid)->liquid.record(contents,item));
             slots=stock.slots;fluids=stock.fluids;
+        }
+        if(op.kind==RemoteOp.Kind.STOW){
+            Stack left=bag.get(op.bagSlot);
+            long remaining=op.bagCount-reply.moved,total=0;
+            for(Stack held:bag){if(op.identity.equals(held.item)){total=Math.addExact(total,held.count);}}
+            Stack stored=slots.get(op.item.slot);
+            if(remaining<0||left.count!=remaining||remaining>0&&!op.identity.equals(left.item)
+                    ||total!=op.bagTotal-reply.moved||stored==null||!op.identity.equals(stored.item)
+                    ||stored.count<reply.moved){
+                throw new IllegalStateException("暂存后原槽余量、总量或仓位未确认");
+            }
+        }
+        if(converted){
+            if(reply.carrierTo!=null&&bag.stream().noneMatch(stack->reply.carrierTo.equals(stack.item))){
+                throw new IllegalStateException("载体返还物与实际背包不符");
+            }
+            op.carrierFrom=reply.carrierFrom;op.carrierTo=reply.carrierTo;
         }
         return new RemoteOp.Result(bag,slots,fluids,contents,reply.moved,null);
     }

@@ -13,6 +13,33 @@ import java.util.Set;
 final class BackpackSpace {
     private BackpackSpace(){}
 
+    // 两端只从已确认的本轮份额中选择暂存量。临时入仓不解除当前材料与旁支预留。
+    static Map<String,Long> movable(List<Stack> bag,BackpackLedger ledger,Map<String,Long> held){
+        Map<String,Long> free=new LinkedHashMap<>();
+        for(Stack stack:bag){
+            if(stack.count>0){free.merge(stack.item,(long)stack.count,Math::addExact);}
+        }
+        free.replaceAll((id,total)->Math.min(ledger.movable(id),Math.max(0L,total-held.getOrDefault(id,0L))));
+        return free;
+    }
+
+    // 这里只排除无法腾格的组合。空载体身份和槽位权限由原生合并事务核实。
+    static boolean mayCompact(List<Stack> bag){
+        Map<String,Integer> slack=new HashMap<>();
+        for(Stack stack:bag){
+            if(stack.count==0||stack.stackLimit<=1){continue;}
+            int previous=slack.getOrDefault(stack.item,0);
+            if(previous>=stack.count){return true;}
+            slack.put(stack.item,previous+Math.max(0,Math.min(stack.stackLimit,stack.slotLimit)-stack.count));
+        }
+        return false;
+    }
+    static boolean sameBag(List<Stack> a,List<Stack> b){
+        if(a==null||b==null||a.size()!=36||b.size()!=36){return false;}
+        for(int slot=0;slot<36;slot++){if(!a.get(slot).sameValue(b.get(slot))){return false;}}
+        return true;
+    }
+
     /** required 只含将要进入背包的数量。先合堆，再分配空槽，返回仍缺的普通背包格数。 */
     static int missing(List<Stack> bag,Map<String,Long> required,Map<String,Integer> limits){
         if(required.isEmpty()){return 0;}
@@ -61,6 +88,26 @@ final class BackpackSpace {
 
     private static int limit(Map<String,Integer> observed,String item){
         return Math.max(1,Math.min(64,observed.getOrDefault(item,64)));
+    }
+
+    // 整栈优先。唯一一栈可装液载体允许存到只剩一件，同种收货允许只存本轮可动份额。
+    static List<Integer> candidates(List<Stack> bag,Map<String,Long> movable,Map<String,Long> held,
+            Set<String> keep,Map<String,Long> carriers,String incoming){
+        List<Integer> choices=candidates(bag,movable,held,keep);
+        for(int i=0;!carriers.isEmpty()&&i<bag.size();i++){
+            Stack stack=bag.get(i);
+            if(stack.count<=1||carriers.getOrDefault(stack.item,0L)!=1
+                    ||movable.getOrDefault(stack.item,0L)<stack.count-1){continue;}
+            int total=0;
+            for(Stack other:bag){if(stack.item.equals(other.item)){total+=other.count;}}
+            if(total==stack.count&&!choices.contains(i)){choices.add(i);}
+        }
+        if(incoming!=null&&movable.getOrDefault(incoming,0L)>0){
+            for(int i=0;i<bag.size();i++){
+                if(incoming.equals(bag.get(i).item)&&!choices.contains(i)){choices.add(i);}
+            }
+        }
+        return choices;
     }
 
     /** 返回单次择一的候选，不能累加同身份的可动量。每次回执后按新快照重新选择。 */

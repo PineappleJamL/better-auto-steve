@@ -42,13 +42,72 @@ public final class RemoteReceiptTest {
         try{RemoteMove.receipt(op,reply);throw new AssertionError("无效搬运回执不能推进本轮");}
         catch(IllegalStateException expected){/* 现场不明时不得重发。 */}
     }
+    private static void spaceReceipt(Endpoint item){
+        Address fluid=new Address("world",180,25,65,26,2);
+        RemoteProtocol.Moved reply=new RemoteProtocol.Moved();
+        reply.state=receipt(-1,0);reply.state.status=RemoteProtocol.NO_SPACE;reply.state.reason="返还需要空位";
+        for(int slot=0;slot<36;slot++){reply.bag.add(receipt(slot,0).rows.get(0));}
+        for(RemoteOp.Kind kind:new RemoteOp.Kind[]{RemoteOp.Kind.FLUID_FEED,RemoteOp.Kind.FLUID_TAKE,
+                RemoteOp.Kind.FLUID_COLLECT,RemoteOp.Kind.FLUID_CLEAR}){
+            RemoteOp op=new RemoteOp(kind,null,fluid,"8:chlorine:null",8000,null);
+            if(kind!=RemoteOp.Kind.FLUID_FEED){
+                rejectMove(reply,op);
+                reply.keepSlot=7;
+            }
+            RemoteOp.Result zero=RemoteMove.receipt(op,reply);
+            assert zero.noSpace&&zero.moved==0&&zero.bag.size()==36&&zero.slots.isEmpty()&&zero.fluids.isEmpty()
+                    &&zero.unavailable==null;
+            reply.keepSlot=7;
+            if(kind==RemoteOp.Kind.FLUID_FEED){rejectMove(reply,op);}
+            else{assert RemoteMove.receipt(op,reply).keepSlot==7;}
+            reply.keepSlot=36;rejectMove(reply,op);reply.keepSlot=-1;
+            reply.moved=1;rejectMove(reply,op);reply.moved=0;
+            reply.state.status=0;rejectMove(reply,op);
+            reply.state.status=4;rejectMove(reply,op);
+            reply.state.status=5;rejectMove(reply,op);
+            reply.state.status=RemoteProtocol.NO_SPACE;
+        }
+        for(RemoteOp.Kind kind:new RemoteOp.Kind[]{RemoteOp.Kind.TAKE,RemoteOp.Kind.COLLECT,RemoteOp.Kind.ITEM_CLEAR}){
+            assert RemoteMove.receipt(new RemoteOp(kind,item,null,"iron",2,null),reply).noSpace;
+        }
+        RemoteOp merge=RemoteOp.merge(RemoteOp.take(item,"iron",2,false));
+        rejectMove(reply,merge);
+        RemoteProtocol.Moved merged=new RemoteProtocol.Moved();
+        merged.state=receipt(-1,0);merged.bag.addAll(reply.bag);
+        assert merge.serverMove()&&merge.write()&&!merge.deposit();
+        assert !RemoteMove.receipt(merge,merged).noSpace;
+        merged.moved=1;assert RemoteMove.receipt(merge,merged).moved==1;
+        merged.moved=2;rejectMove(merged,merge);merged.moved=1;
+        merged.state.nativeCleanup=true;rejectMove(merged,merge);merged.state.nativeCleanup=false;
+        merged.state=receipt(-1,1);rejectMove(merged,merge);
+        merged.state=receipt(2,0);rejectMove(merged,merge);
+        merged.state=receipt(-1,0);merged.bag.remove(35);rejectMove(merged,merge);
+        merged.state.status=0;rejectMove(merged,merge);
+        rejectMove(reply,RemoteOp.stow(item,"iron",0,2,72));
+        rejectMove(reply,new RemoteOp(RemoteOp.Kind.FEED,item,null,"iron",2,null));
+        RemoteOp feed=new RemoteOp(RemoteOp.Kind.FLUID_FEED,null,fluid,"8:chlorine:null",8000,null);
+        RemoteProtocol.Moved confirmed=new RemoteProtocol.Moved();
+        confirmed.state=receipt(-1,0);confirmed.moved=1000;confirmed.bag.addAll(reply.bag);
+        rejectMove(confirmed,feed);
+        confirmed.carrierFrom="filled";confirmed.carrierTo="missing";rejectMove(confirmed,feed);
+        confirmed.carrierTo="iron";
+        assert RemoteMove.receipt(feed,confirmed).moved==1000&&"iron".equals(feed.carrierTo)&&"filled".equals(feed.carrierFrom);
+        confirmed.moved=0;rejectMove(confirmed,feed);
+        reply.state.nativeCleanup=true;rejectMove(reply,feed);reply.state.nativeCleanup=false;
+        reply.state.rows.add(reply.bag.get(0));rejectMove(reply,feed);reply.state.rows.clear();
+        reply.state.fluids.addAll(receipt(-1,1).fluids);rejectMove(reply,feed);reply.state.fluids.clear();
+        reply.state.reason="";rejectMove(reply,feed);reply.state.reason="返还需要空位";
+        java.util.Collections.swap(reply.bag,0,35);rejectMove(reply,feed);
+        java.util.Collections.swap(reply.bag,0,35);
+        reply.bag.remove(35);rejectMove(reply,feed);
+    }
     private static void stowDenied(Endpoint endpoint){
         RemoteOp stow=RemoteOp.stow(endpoint,"iron",0,2,72);
         RemoteProtocol.Moved reply=new RemoteProtocol.Moved();
         reply.state=receipt(-1,0);reply.state.status=5;reply.state.reason="仓储槽不可存取";
         for(int i=0;i<36;i++){reply.bag.add(receipt(i,0).rows.get(0));}
         RemoteOp.Result zero=RemoteMove.receipt(stow,reply);
-        assert zero.moved==0&&zero.bag.size()==36&&zero.slots.isEmpty()&&zero.unavailable==null;
+        assert !zero.noSpace&&zero.moved==0&&zero.bag.size()==36&&zero.slots.isEmpty()&&zero.unavailable==null;
         rejectMove(reply,RemoteOp.take(endpoint,"iron",2,false));
         reply.moved=1;rejectMove(reply,stow);reply.moved=0;
         reply.state.status=0;rejectMove(reply,stow);
@@ -57,6 +116,24 @@ public final class RemoteReceiptTest {
         reply.state=receipt(6,0);reply.state.status=5;reply.state.reason="已拒绝";rejectMove(reply,stow);
         reply.state=receipt(-1,0);reply.state.status=5;reply.state.reason="已拒绝";
         reply.bag.remove(35);rejectMove(reply,stow);
+    }
+    private static void partialStow(Endpoint endpoint){
+        RemoteOp stow=RemoteOp.stow(endpoint,"iron",0,2,72,1);
+        RemoteProtocol.Moved reply=new RemoteProtocol.Moved();
+        reply.state=receipt(endpoint.slot,0);reply.moved=1;
+        for(int i=0;i<36;i++){reply.bag.add(receipt(i,0).rows.get(0));}
+        reply.bag.get(0).count=1;
+        assert RemoteMove.receipt(stow,reply).bag.get(0).count==1;
+        reply.bag.get(0).count=0;reply.bag.get(0).item=null;reply.bag.get(1).count=3;
+        rejectMove(reply,stow);
+        reply.bag.get(0).count=1;reply.bag.get(0).item="copper";
+        rejectMove(reply,stow);
+        reply.bag.get(0).item="iron";reply.bag.get(1).count=2;
+        reply.state.rows.get(0).count=0;reply.state.rows.get(0).item=null;rejectMove(reply,stow);
+        reply.state.rows.get(0).count=2;reply.state.rows.get(0).item="iron";
+        reply.bag.get(1).count=3;rejectMove(reply,stow);
+        reply.bag.get(1).count=2;reply.moved=0;rejectMove(reply,stow);
+        reply.state.status=0;rejectMove(reply,stow);
     }
     private static void cleanupReceipt(Endpoint endpoint){
         RemoteOp cleanup=new RemoteOp(RemoteOp.Kind.ITEM_CLEAR,endpoint,null,"iron",4,null);
@@ -109,6 +186,8 @@ public final class RemoteReceiptTest {
         checkTransfer(item.item);
         cleanupReceipt(Endpoint.inventory("world",0,1,2,3,10,5,2));
         stowDenied(item.item);
+        partialStow(item.item);
+        spaceReceipt(item.item);
         assert RemoteRun.serverRead(receipt(6,0),item).slots.get(6).count==2;
         rejected(receipt(0,0),item);
         RemoteProtocol.Snapshot unknown=receipt(6,0);unknown.status=0;rejected(unknown,item);

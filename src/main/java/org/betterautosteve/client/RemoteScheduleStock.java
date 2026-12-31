@@ -188,7 +188,7 @@ final class RemoteScheduleStock {
             restricted.computeIfAbsent(key,k->new LinkedHashSet<>()).add(id);
         }
     }
-    private static String view(Endpoint at){
+    static String view(Endpoint at){
         return at.physicalInventoryId()+"|"+at.adapter+"|"+at.adapterVersion+"|"+at.inventorySlots+"|"+at.side;
     }
     private void machineOutput(Endpoint e,String identity){
@@ -220,7 +220,11 @@ final class RemoteScheduleStock {
             if(op.fluid!=null){failedFluids.add(reason);}
             else{
                 Map<Integer,Endpoint> group=views.getOrDefault(view(op.item),Collections.emptyMap());
-                for(int slot:op.readSlots){failedItem(group.get(slot),reason);}
+                for(int slot:op.readSlots){
+                    Endpoint at=group.get(slot);
+                    if(backpack.auditing(op)&&at!=null){observed.remove(at.stockSlotId());}
+                    failedItem(at,reason);
+                }
             }
             return;
         }
@@ -450,7 +454,15 @@ final class RemoteScheduleStock {
         }
         throw shortage(id,fluid,amount);
     }
-    void requireEnough(Map<String,Long> actual,Map<String,Long> need,boolean fluid){
+    // 批次与整链复核用同一实物口径。先占用整件，再按剩余件数统计可用液量。
+    void requireEnough(Map<String,Long> needItems,Map<String,Long> needFluids){
+        Map<String,Long> actual=items();
+        requireEnough(actual,needItems,false);
+        if(needFluids.isEmpty()){return;}
+        needItems.forEach((id,count)->actual.computeIfPresent(id,(key,total)->total>count?total-count:null));
+        requireEnough(fluids(actual,false),needFluids,true);
+    }
+    private void requireEnough(Map<String,Long> actual,Map<String,Long> need,boolean fluid){
         for(Map.Entry<String,Long> entry:need.entrySet()){
             long missing=entry.getValue()-actual.getOrDefault(entry.getKey(),0L);
             if(missing>0){throw shortage(entry.getKey(),fluid,missing);}

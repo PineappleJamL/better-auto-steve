@@ -12,7 +12,7 @@ import java.util.Map;
 
 /** 每次仅派发一个目标，区分普通服务端物流和需要原生窗口的特殊操作。 */
 final class RemoteOp {
-    enum Kind { BAG, READ, TAKE, FEED, COLLECT, FLUID_TAKE, FLUID_FEED, FLUID_COLLECT, CIRCUIT, CRAFT, INSTALL, RETURN, STOW, FLUID_CLEAR, ITEM_CLEAR }
+    enum Kind { BAG, READ, TAKE, FEED, COLLECT, FLUID_TAKE, FLUID_FEED, FLUID_COLLECT, CIRCUIT, CRAFT, INSTALL, RETURN, STOW, FLUID_CLEAR, ITEM_CLEAR, MERGE }
     final Kind kind;
     final boolean automaticItemSide;
     final Endpoint item;
@@ -24,14 +24,27 @@ final class RemoteOp {
     Map<String,Long> reservedItems=Collections.emptyMap();
     RemoteCraft craft;
     int installed;
+    List<Stack> catalystBefore;
+    String carrierFrom,carrierTo;
     boolean inputCleanup,nativeCleanup;
     // 0 是普通搬运。清理只使用原输入罐容量，负号表示同机有输出、必须核实物理分罐。
     int cleanupCapacity,expectedInputAmount;
     boolean separateInput,verifyDisplaced;
     int bagSlot=-1,bagCount;
     long bagTotal;
+    // 沿用原端点作本地动作记录，服务端仅能操作本人背包。
+    static RemoteOp merge(RemoteOp cause){
+        if(!cause.write()||cause.kind==Kind.MERGE){throw new IllegalArgumentException("缺少需要腾位的原动作");}
+        return new RemoteOp(Kind.MERGE,cause.item,cause.fluid,org.betterautosteve.network.RemoteProtocol.MERGE_EMPTY,1,null);
+    }
     static RemoteOp stow(Endpoint store,String identity,int slot,int count,long total){
-        RemoteOp op=new RemoteOp(Kind.STOW,store,null,identity,count,null,Collections.emptyList(),
+        return stow(store,identity,slot,count,total,count);
+    }
+    static RemoteOp stow(Endpoint store,String identity,int slot,int count,long total,int amount){
+        if(slot<0||slot>=36||amount<1||amount>count||count>64||total<count||total>2304){
+            throw new IllegalArgumentException("暂存原槽数量、同种总量或本次份额无效");
+        }
+        RemoteOp op=new RemoteOp(Kind.STOW,store,null,identity,amount,null,Collections.emptyList(),
                 Collections.emptyList(),Collections.singletonList(identity),false);
         op.bagSlot=slot;op.bagCount=count;op.bagTotal=total;
         return op;
@@ -89,7 +102,7 @@ final class RemoteOp {
     }
     boolean serverMove(){
         switch(kind){
-            case ITEM_CLEAR:case FLUID_CLEAR:case STOW:case TAKE:case FEED:case COLLECT:case FLUID_TAKE:case FLUID_FEED:case FLUID_COLLECT:return true;
+            case MERGE:case ITEM_CLEAR:case FLUID_CLEAR:case STOW:case TAKE:case FEED:case COLLECT:case FLUID_TAKE:case FLUID_FEED:case FLUID_COLLECT:return true;
             default:return false;
         }
     }
@@ -109,6 +122,17 @@ final class RemoteOp {
         final List<String> grid;
         final long moved;
         final String unavailable;
+        final boolean noSpace;
+        final int keepSlot;
+        static Result noSpace(List<Stack> bag,Map<String,GenericFluidTransfer.Contents> contents){
+            return noSpace(bag,contents,-1);
+        }
+        static Result noSpace(List<Stack> bag,Map<String,GenericFluidTransfer.Contents> contents,int keepSlot){
+            if(bag.size()!=36||keepSlot< -1||keepSlot>=36||keepSlot>=0&&bag.get(keepSlot).count==0){
+                throw new IllegalStateException("缺空间回执没有完整主背包或保留载体");
+            }
+            return new Result(bag,Collections.emptyMap(),Collections.emptyMap(),contents,0,null,null,Collections.emptyList(),true,keepSlot);
+        }
         Result(List<Stack> bag,Map<Integer,Stack> slots,Map<String,Long> fluids,
                 Map<String,GenericFluidTransfer.Contents> contents,long moved,String unavailable){
             this(bag,slots,fluids,contents,moved,unavailable,null);
@@ -120,6 +144,13 @@ final class RemoteOp {
         Result(List<Stack> bag,Map<Integer,Stack> slots,Map<String,Long> fluids,
                 Map<String,GenericFluidTransfer.Contents> contents,long moved,String unavailable,GenericFluidPort.Tank tank,
                 List<String> grid){
+            this(bag,slots,fluids,contents,moved,unavailable,tank,grid,false,-1);
+        }
+        private Result(List<Stack> bag,Map<Integer,Stack> slots,Map<String,Long> fluids,
+                Map<String,GenericFluidTransfer.Contents> contents,long moved,String unavailable,GenericFluidPort.Tank tank,
+                List<String> grid,boolean noSpace,int keepSlot){
+            this.keepSlot=keepSlot;
+            this.noSpace=noSpace;
             this.grid=Collections.unmodifiableList(new ArrayList<>(grid));
             this.tank=tank;
             this.bag=Collections.unmodifiableList(new ArrayList<>(bag));

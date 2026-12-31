@@ -48,6 +48,7 @@ public final class GenericFluidTransferTest {
         try{prepare(transfer,fake);throw new AssertionError("不足整容器量不尝试");}catch(IllegalArgumentException expected){checks++;}
         check(fake.drains==0,"缺流体直接规划拒绝");
         stacked();consumed();partial();fullBackpack();privateAndMalformed();legacy();setterCallbacks();filledResultMerges();inputCleanup();
+        emptyReturnMerges();
         System.out.println("GenericFluidTransferTest: "+checks+" checks");
     }
     private static void backpackChanges()throws Exception {
@@ -121,6 +122,70 @@ public final class GenericFluidTransferTest {
         GenericFluidTransfer unsupported=new GenericFluidTransfer(single);
         reject(()->unsupported.pollInputCleanupTank(single.address,true),"同机共用罐无法同时承担清理和收货");
         check(single.drains==0&&single.replaces==0,"共用罐阻塞发生在真实排液前");
+    }
+    private static Fake fullCells(){
+        Fake fake=new Fake(GenericFluidTransfer.Direction.CARRIER_TO_TANK);
+        fake.bag.set(0,new Stack("empty",56,64,64));fake.bag.set(1,new Stack("empty",60,64,64));
+        fake.bag.set(2,new Stack("filled",8,64,64));
+        for(int i=0;i<36;i++){if(fake.bag.get(i).count==0){fake.bag.set(i,new Stack("other-"+i,1,64,64));}}
+        return fake;
+    }
+    private static void emptyReturnMerges()throws Exception {
+        for(boolean poll:new boolean[]{false,true}){
+            Fake fake=fullCells();fake.tankName="chlorine";fake.capacity=8000;
+            GenericFluidTransfer transfer=new GenericFluidTransfer(fake);
+            for(int i=0;i<8;i++){
+                String id="chlorine-"+i;
+                GenericFluidTransfer.Request request;
+                if(poll){
+                    check(transfer.pollPrepare("task","snapshot",id,"episode",1,3,i,0,fake.address,fake.direction,2,"8:chlorine:null",1000,fake.reserved)==null,
+                            "单人分片首轮只读");
+                    request=transfer.pollPrepare("task","snapshot",id,"episode",1,3,i,0,fake.address,fake.direction,2,"8:chlorine:null",1000,fake.reserved);
+                }else{
+                    request=transfer.prepare("task","snapshot",id,"episode",1,3,i,0,fake.address,fake.direction,2,"8:chlorine:null",1000,fake.reserved);
+                }
+                check(request.carrierSlot==(i<7?0:2)&&request.schemaVersion==(i<7?4:2),"拆栈优先合堆，最后一件沿用原槽返还");
+                check(GenericFluidTransfer.Request.fromData(request.toData()).toData().equals(request.toData()),"空载体返还请求身份完整往返");
+                if(i==0){
+                    Map<String,Object> old=new LinkedHashMap<>(request.toData());old.put("schemaVersion",3);
+                    reject(()->GenericFluidTransfer.Request.fromData(old),"旧 schema3 不得改释为注液合堆");
+                }
+                fake.persisted=false;
+                GenericFluidTransfer.Result confirmed=transfer.execute(request,data->{check(data.equals(request.toData()),"合堆前冻结双槽和整罐");fake.persisted=true;});
+                check(confirmed.confirmed&&GenericFluidTransfer.Result.fromData(confirmed.evidence).confirmed,"逐个单元确认，回放守恒");
+            }
+            check(fake.tankAmount==8000&&fake.fills==8&&fake.bag.get(0).count==63&&fake.bag.get(1).count==60
+                    &&fake.bag.get(2).item.equals("empty")&&fake.bag.get(2).count==1,"满包注液 8000 mB，空单元 116 变 124");
+        }
+        Fake skipped=fullCells();skipped.reserved.set(0,1);
+        GenericFluidTransfer.Request other=prepare(new GenericFluidTransfer(skipped),skipped);
+        check(other.carrierSlot==1,"私人物品堆不能合并返还物");
+        Map<String,Object> forged=new LinkedHashMap<>(other.toData());forged.put("carrierSlot",0);
+        reject(()->GenericFluidTransfer.Request.fromData(forged),"授权不能通过换合堆位置扩大");
+        skipped.bag.set(1,new Stack("empty-other-tag",60,64,64));
+        reject(()->prepare(new GenericFluidTransfer(skipped),skipped),"异标签和私人物品均不得相加");
+        skipped.bag.set(1,new Stack("empty",1,1,64));
+        reject(()->prepare(new GenericFluidTransfer(skipped),skipped),"不可堆叠容器不能接收返还");
+        skipped.bag.set(1,new Stack("empty",60,64,60));
+        reject(()->prepare(new GenericFluidTransfer(skipped),skipped),"返还不能超过该槽上限");
+        Fake partial=fullCells();partial.partial=true;partial.bag.set(1,new Stack("half-filled",1,64,64));
+        reject(()->prepare(new GenericFluidTransfer(partial),partial),"余液不可误作空载体合堆");
+        Fake denied=fullCells();denied.mergeAllowed=false;
+        try{prepare(new GenericFluidTransfer(denied),denied);throw new AssertionError("原生拒绝合堆时不借未授权位置");}
+        catch(GenericFluidTransfer.ReturnMergeDeniedException expected){checks++;}
+        denied.bag.set(17,new Stack(null,0,64,64));
+        check(prepare(new GenericFluidTransfer(denied),denied).carrierSlot==17,"原生拒绝合堆后优先用现成空格");
+        check(denied.fills==0&&denied.setterWrites==0,"原生拒绝零写入");
+        Fake changed=fullCells();GenericFluidTransfer kernel=new GenericFluidTransfer(changed);
+        GenericFluidTransfer.Request request=prepare(kernel,changed);changed.mergeAllowed=false;
+        check(!kernel.execute(request,data->changed.persisted=true).confirmed&&changed.fills==0,"WAL 后撤权不可注液");
+        Fake half=fullCells();half.failure=13;
+        GenericFluidTransfer transfer=new GenericFluidTransfer(half);GenericFluidTransfer.Request pending=prepare(transfer,half);
+        GenericFluidTransfer.Result unknown=transfer.execute(pending,data->half.persisted=true);
+        check(!unknown.confirmed&&half.fills==1&&half.setterWrites==1&&"callback-item".equals(half.bag.get(0).item),
+                "首写后回调改变目标栈，保留现场且不覆盖");
+        check(!GenericFluidTransfer.Result.fromData(unknown.evidence).confirmed,"半写回放仍为未知");
+        reject(()->transfer.execute(pending,data->{}),"合堆未知结果禁止重发");
     }
     private static void filledResultMerges()throws Exception {
         Fake singleLimit=new Fake(GenericFluidTransfer.Direction.TANK_TO_CARRIER);
@@ -424,11 +489,16 @@ public final class GenericFluidTransferTest {
         int tankAmount,fills,drains,replaces,dirties,failure,setterWrites,candidateCalls,permittedCalls,outputAmount=200;
         boolean persisted,consumed,partial,replaced,strictSample,nativeDirection,separateOutputAvailable=true;
         String tankName="water",outputName="lava";
+        int capacity=4000;
+        boolean mergeAllowed=true;
+        public boolean allowReturnMerge(GenericFluidTransfer.State state,int source,int target,GenericFluidTransfer.Candidate candidate){
+            return mergeAllowed&&!partial;
+        }
         Fake(GenericFluidTransfer.Direction direction){this.direction=direction;tankAmount=direction==GenericFluidTransfer.Direction.CARRIER_TO_TANK?0:1000;
             for(int i=0;i<36;i++){bag.add(new Stack(null,0,64,64));reserved.add(0);}bag.set(2,new Stack(direction==GenericFluidTransfer.Direction.CARRIER_TO_TANK?"filled":"empty",1,64,64));bag.set(8,new Stack("private-book",1,1,64));reserved.set(8,1);
         }
         public GenericFluidTransfer.State capture(GenericFluidPort.Address address){
-            List<GenericFluidPort.Tank> tanks=new ArrayList<GenericFluidPort.Tank>();tanks.add(new GenericFluidPort.Tank(tankAmount==0?null:tankName,tankAmount==0?null:"null",tankAmount,4000));
+            List<GenericFluidPort.Tank> tanks=new ArrayList<GenericFluidPort.Tank>();tanks.add(new GenericFluidPort.Tank(tankAmount==0?null:tankName,tankAmount==0?null:"null",tankAmount,capacity));
             tanks.add(new GenericFluidPort.Tank(outputAmount==0?null:outputName,outputAmount==0?null:"null",outputAmount,1000));
             return new GenericFluidTransfer.State(replaced||failure==8&&fills>0?other:tile,storage,bag,tanks,null);
         }
@@ -440,7 +510,7 @@ public final class GenericFluidTransferTest {
             candidateCalls++;
             if(strictSample&&direction!=GenericFluidTransfer.Direction.CARRIER_TO_TANK
                     &&(tankAmount==0||!identity.equals(state.tanks.get(0).identity))){throw new IllegalArgumentException("当前真实端口没有匹配完整流体身份");}
-            return new GenericFluidTransfer.Candidate(consumed?new Stack(null,0,64,64):new Stack(partial?"half-filled":direction==GenericFluidTransfer.Direction.CARRIER_TO_TANK?"empty":"filled",1,64,64),new GenericFluidPort.Tank("water","null",amount,amount),null);
+            return new GenericFluidTransfer.Candidate(consumed?new Stack(null,0,64,64):new Stack(partial?"half-filled":direction==GenericFluidTransfer.Direction.CARRIER_TO_TANK?"empty":"filled",1,64,64),new GenericFluidPort.Tank(tankName,"null",amount,amount),null);
         }
         public boolean stable(GenericFluidTransfer.State state){return true;}
         public java.util.Set<String> carriers(GenericFluidTransfer.State state,List<Stack> previous){

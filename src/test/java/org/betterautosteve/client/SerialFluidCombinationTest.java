@@ -41,9 +41,10 @@ public final class SerialFluidCombinationTest {
         plan=SerialFluidCombination.plan(Arrays.asList(dynamic,fixed),1500,1);
         check(plan!=null&&plan.size()==1&&plan.get(0).total==1500&&plan.get(0).firstAmount()==1000&&plan.get(0).tailAmount()==500,
                 "叠栈空间允许时优先使用更早载体的可行最大用量");
+        chlorineReturn();
         fixedCarrierSplit();
         filledStackSpace();
-        drainedCarrierMergeRequiresARealTemporarySlot();
+        drainedCarrierMergeNeedsCompatibleReturn();
         dynamicInputScan();
         inputOrderAndRemainder();
         reuseNewFilledStack();
@@ -58,6 +59,21 @@ public final class SerialFluidCombinationTest {
         longScheduleDoesNotUseCallStack();
         rejectObviousSpaceDeadEnd();
         System.out.println("SerialFluidCombinationTest: passed");
+    }
+
+    private static void chlorineReturn(){
+        List<Stack> bag=new ArrayList<>(Collections.nCopies(36,new Stack("occupied",64,64,64)));
+        bag.set(0,new Stack("empty",56,64,64));bag.set(1,new Stack("empty",60,64,64));
+        bag.set(35,new Stack("chlorine",8,64,64));
+        SerialFluidCombination.Carrier source=new SerialFluidCombination.Carrier(35,8,1000,1000,false,true,
+                new Stack("empty",1,64,64),true);
+        List<SerialFluidCombination.Use> plan=SerialFluidCombination.planInput(Collections.singletonList(source),8000,bag);
+        check(plan!=null,"满背包 8 个氯气单元应直接返还到同身份空单元堆");
+        List<Stack> after=SerialFluidCombination.afterInput(plan,bag);
+        check(after.get(0).count==64&&after.get(1).count==60&&after.get(35).count==0
+                &&bag.get(35).count==8,"投料后 124 个空单元，试排未修改原背包");
+        bag.set(0,new Stack("empty",64,64,64));
+        check(SerialFluidCombination.planInput(Collections.singletonList(source),8000,bag)==null,"余量 4 不足以拆出前 7 件");
     }
 
     private static void acidOutput(int groups){
@@ -148,10 +164,12 @@ public final class SerialFluidCombinationTest {
         check(after!=null&&"oxygen-500".equals(after.get(31).item)&&after.get(30).count==9&&after.get(25).count==46,
                 "余液占用独立槽，不能按排空结果合堆");
         bag.set(31,new Stack("occupied31",1,64,64));
-        check(scanInput(bag,6000,true)==null,"满包时不允许用合堆空间冒充首笔拆栈所需的临时格");
+        check(scanInput(bag,6000,true)!=null,"满包时已核实空载体可直接返还至同身份栈");
+        check(scanInput(bag,6000,false)==null,"满包时未知返还物不得借用合堆空间");
+        bag.set(0,new Stack("other-empty",64,64,64));bag.set(30,new Stack("other-empty",64,64,64));
         bag.set(28,new Stack("oxygen",1,64,64));
         uses=scanInput(bag,6000,true);
-        check(uses!=null&&uses.get(0).carrier.slot==28,"满包先排单件并合堆，再用腾出的槽拆栈");
+        check(uses!=null&&uses.get(0).carrier.slot==28,"满包先排单件，后续拆栈直接合入已排空的真实容器");
     }
 
     private static void inputOrderAndRemainder(){
@@ -164,7 +182,7 @@ public final class SerialFluidCombinationTest {
         SerialFluidCombination.Carrier b=new SerialFluidCombination.Carrier(1,3,750,750,false,true,
                 new Stack("empty",1,64,64),true);
         List<SerialFluidCombination.Use> uses=SerialFluidCombination.planInput(Arrays.asList(a,b),1750,bag);
-        check(uses!=null&&uses.get(0).carrier==b,"两件均能先放，必须先用能合堆的B才有位置再用A");
+        check(uses!=null&&uses.get(0).carrier==a,"先用A后，B能直接返还同身份栈，保持原槽序");
         List<Stack> after=SerialFluidCombination.afterInput(uses,bag);
         check(after.get(2).count==3&&"unstackable".equals(after.get(3).item),"模拟结果吻合可执行的首笔动作");
         SerialFluidCombination.Carrier partial=new SerialFluidCombination.Carrier(0,3,1000,1000,true,false);
@@ -309,7 +327,7 @@ public final class SerialFluidCombinationTest {
         check(bag.get(0).count==2&&bag.get(5).count==63,"规划只读背包，不修改库存");
     }
 
-    private static void drainedCarrierMergeRequiresARealTemporarySlot(){
+    private static void drainedCarrierMergeNeedsCompatibleReturn(){
         List<Stack> bag=new ArrayList<>();for(int i=0;i<36;i++){bag.add(new Stack("occupied"+i,64,64,64));}
         bag.set(0,new Stack("filled-container",4,64,64));bag.set(1,new Stack(null,0,64,64));bag.set(2,new Stack(null,0,64,64));
         SerialFluidCombination.Carrier source=new SerialFluidCombination.Carrier(0,4,1000,1000,false,true,
@@ -323,7 +341,7 @@ public final class SerialFluidCombinationTest {
                 "与已验证空容器完全同身份的现有堆可提供真实合并空间");
         List<Stack> nbtBag=new ArrayList<>();for(int i=0;i<36;i++){nbtBag.add(new Stack("occupied"+i,64,64,64));}
         nbtBag.set(0,new Stack("filled-container",4,64,64));
-        nbtBag.set(1,new Stack("empty-container{owner=other}",64,64,64));nbtBag.set(2,new Stack(null,0,64,64));
+        nbtBag.set(1,new Stack("empty-container{owner=other}",64,64,64));nbtBag.set(2,new Stack("occupied",64,64,64));
         check(SerialFluidCombination.planInput(Arrays.asList(source),4000,nbtBag)==null,
                 "返回容器NBT不同于现存堆时不能借用其堆叠空间");
         nbtBag.set(1,new Stack("empty-container",31,32,64));

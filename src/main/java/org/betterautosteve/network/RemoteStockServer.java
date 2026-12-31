@@ -18,6 +18,8 @@ import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 import org.betterautosteve.inventory.GenericFluidPort.Tank;
 import org.betterautosteve.inventory.GenericFluidPort.StorageSurvey;
 import org.betterautosteve.inventory.GenericFluidTransfer.Contents;
+import org.betterautosteve.inventory.GenericFluidTransfer.Direction;
+import java.util.List;
 import org.betterautosteve.inventory.ServerStockReader;
 import org.betterautosteve.inventory.NativeBlockAccess;
 import org.betterautosteve.inventory.VanillaDoubleChest;
@@ -29,6 +31,7 @@ import org.betterautosteve.client.RemoteConfigProbe;
 import org.betterautosteve.client.RemoteMachine;
 import org.betterautosteve.inventory.ServerItemTransfer;
 import org.betterautosteve.inventory.ServerFluidTransfer;
+import org.betterautosteve.inventory.GenericFluidTransfer;
 import org.betterautosteve.network.RemoteProtocol.*;
 import org.betterautosteve.task.WorkbenchTransaction.Stack;
 import static org.betterautosteve.network.RemoteProtocol.field;
@@ -89,7 +92,8 @@ public final class RemoteStockServer {
     static final class Session {
         // 预检仅记录弱引用。重查必须重新读证，旧执行权和本轮核对之间不能共用清理许可。
         private final Map<Port,InputProof> pendingInputs=new LinkedHashMap<>(),activeInputs=new LinkedHashMap<>();
-        void dropInputs(){pendingInputs.clear();activeInputs.clear();}
+        private RemoteScope activeScope;
+        void dropInputs(){pendingInputs.clear();activeInputs.clear();activeScope=null;}
         void rememberInput(Query q,Snapshot snapshot,Access access){
             if(!q.verifyDisplaced||q.session!=id||snapshot.session!=id||snapshot.requestId!=q.requestId
                     ||snapshot.status!=1||snapshot.fluids.size()!=1||!q.input.equals(snapshot.fluids.get(0).identity)){return;}
@@ -97,9 +101,13 @@ public final class RemoteStockServer {
             pendingInputs.put(q.port,new InputProof(access,q.requestId,snapshot.fluids.get(0)));
         }
         void beginInputs(long after){
+            activeScope=scope;
             activeInputs.clear();
             pendingInputs.forEach((point,proof)->{if(proof.request>after){activeInputs.put(point,proof);}});
             pendingInputs.clear();
+        }
+        boolean canMerge(Port p){
+            return scope!=null&&scope==activeScope&&scope.dimension==p.dimension&&scope.world.equals(p.worldKey);
         }
         boolean permitsInput(Move move,Object tile){
             InputProof proof=activeInputs.get(move.target.port);
@@ -449,11 +457,61 @@ public final class RemoteStockServer {
         }
         return access.matches(world,p);
     }
+    // 合并只涉及本轮已核验的玩家背包。准备与提交绑定同一背包实例，不读取或操作原动作的机器。
+    static Moved merge(Session session,Move move,Permit prior){
+        Object player=session.player;
+        Port p=move.target.port;
+        try{
+            Object inventory=field(player,"inventory","field_71071_by");
+            Object container=field(player,"inventoryContainer","field_71069_bz");
+            if(!move.valid()||move.target.kind!=2||move.target.session!=session.id
+                    ||!session.canMerge(p)||inventory==null||container==null||field(player,"worldObj","field_70170_p")!=session.world
+                    ||dimension(player)!=p.dimension||Boolean.TRUE.equals(field(player,"isDead","field_70128_L"))
+                    ||field(player,"openContainer","field_71070_bA")!=container||field(inventory,"itemStack","field_70457_g")!=null){
+                return new Moved(move,4,"主背包或本轮合并条件已变化");
+            }
+            if(move.permit==0){
+                session.permit=new Permit(move,player,inventory,System.nanoTime());
+                return new Moved(move,2,"");
+            }
+            if(prior==null||!prior.accepts(move,player,inventory,System.nanoTime())){
+                return new Moved(move,4,"本轮空载体合并许可已失效");
+            }
+            ServerMoveJournal log=new ServerMoveJournal(field(player,"entityUniqueID","field_96093_i"),move);
+            Moved reply=new Moved(move,1,"");
+            reply.moved=ServerFluidTransfer.mergeEmptyCarriers(player,p.worldKey,p.dimension)>0?1:0;
+            TransferObservation.readBag(player,p,reply.bag);
+            log.confirm(reply.moved);
+            return reply;
+        }catch(Exception|LinkageError error){
+            return new Moved(move,0,"空载体合并结果未确认，禁止重发");
+        }
+    }
+    // 只允许明确未写入的暂存拒绝和缺位返回背包。终读或日志失败不能换仓重试。
+    private static Moved skipped(Session session,Move move,ServerMoveJournal log,int status,Exception cause)throws Exception {
+        if(log.hasItemIntent()){throw new IllegalStateException("物品写后结果未确认",cause);}
+        Port p=move.target.port;
+        Moved reply=new Moved(move,status,cause.getMessage());
+        if(cause instanceof ServerFluidTransfer.NoSpace){reply.keepSlot=((ServerFluidTransfer.NoSpace)cause).keepSlot;}
+        TransferObservation.readBag(session.player,p,reply.bag);
+        log.confirm(0);
+        session.machines.moved(p.x,p.y,p.z,move.deposit,0);
+        return reply;
+    }
+    // 注液可能合并多栈空载体。槽位会改变，物品身份和总量必须与联合事务完成时完全一致。
+    static void verifyCarrierTotals(List<Stack> expected,List<Row> actual){
+        if(expected.size()!=36||actual.size()!=36){throw new IllegalStateException("载体背包布局改变");}
+        Map<String,Long> counts=new LinkedHashMap<>();
+        for(Stack item:expected){if(item.count>0){counts.merge(item.item,(long)item.count,Math::addExact);}}
+        for(Row row:actual){if(row.count>0){counts.merge(row.item,-(long)row.count,Math::addExact);}}
+        if(counts.values().stream().anyMatch(n->n!=0)){throw new IllegalStateException("合堆后载体或背包数量已改变");}
+    }
     private Moved transfer(Session session,Move move,Permit prior){
         Object player=session.player,world=session.world;
         Port p=move.target.port;
         try{
             if(!move.valid()||dimension(player)!=p.dimension){return new Moved(move,0,"搬运端口或维度无效");}
+            if(move.target.kind==2){return merge(session,move,prior);}
             int x=p.x+(p.axis==1?1:0),z=p.z+(p.axis==2?1:0);
             if(!loaded(world,p.x,p.y,p.z)||p.axis!=0&&!loaded(world,x,p.y,z)){
                 return new Moved(move,0,"搬运端口区块未加载");
@@ -487,34 +545,45 @@ public final class RemoteStockServer {
                 }
             }
             Moved reply=new Moved(move,1,"");
+            List<Stack> converted=null;
             ServerMoveJournal log=new ServerMoveJournal(field(player,"entityUniqueID","field_96093_i"),move);
             if(move.bagSlot>=0){
                 try{
                     reply.moved=ServerItemTransfer.stow(player,p.endpoint(),move.identity,move.amount,move.bagSlot,
                             move.bagCount,move.bagTotal,log::beforeItem);
                 }catch(ServerItemTransfer.Blocked denied){
-                    if(log.hasItemIntent()){throw new IllegalStateException("暂存写后结果未确认",denied);}
-                    // 仅可在尚未尝试写入时换仓位。背包变化可能影响本轮预留和私人份额。
-                    Moved skipped=new Moved(move,5,denied.getMessage());
-                    TransferObservation.readBag(player,p,skipped.bag);
-                    log.confirm(0);
-                    session.machines.moved(p.x,p.y,p.z,true,0);
-                    return skipped;
+                    return skipped(session,move,log,5,denied);
                 }
             }else{
-                reply.moved=move.inputCleanup
-                    ?ServerItemTransfer.cleanup(player,p.endpoint(),move.identity,move.amount,log::beforeItem)
-                    :move.target.kind==0
-                    ?ServerItemTransfer.move(player,p.endpoint(),move.identity,move.amount,move.deposit,move.acceptedTargetItems,move.target.automaticItemSide,log::beforeItem)
-                    :move.cleanupCapacity!=0
-                    ?ServerFluidTransfer.cleanup(player,p.address(),move.identity,move.amount,move.reservedItems,move.cleanupCapacity<0,move.expectedInputAmount,move.cleanupCapacity)
-                    :ServerFluidTransfer.move(player,p.address(),move.identity,move.amount,move.deposit,move.reservedItems);
+                try{
+                    if(move.target.kind==1){
+                        Direction direction=move.cleanupCapacity<0?Direction.SEPARATE_INPUT_TANK_TO_CARRIER:
+                                move.cleanupCapacity>0?Direction.INPUT_TANK_TO_CARRIER:
+                                move.deposit?Direction.CARRIER_TO_TANK:Direction.TANK_TO_CARRIER;
+                        GenericFluidTransfer.Result result=ServerFluidTransfer.transfer(player,p.address(),move.identity,move.amount,
+                                direction,move.reservedItems,move.expectedInputAmount,move.cleanupCapacity);
+                        if(result!=null){
+                            converted=result.backpackAfter;
+                            reply.moved=result.actualMb;
+                            reply.carrierFrom=result.operationBefore.get(result.request.sourceSlot).item;
+                            reply.carrierTo=result.request.carrierAfter.item;
+                        }
+                    }else{
+                        reply.moved=move.inputCleanup
+                            ?ServerItemTransfer.cleanup(player,p.endpoint(),move.identity,move.amount,log::beforeItem)
+                            :ServerItemTransfer.move(player,p.endpoint(),move.identity,move.amount,move.deposit,move.acceptedTargetItems,
+                                    move.target.automaticItemSide,log::beforeItem);
+                    }
+                }catch(ServerItemTransfer.NoSpace|ServerFluidTransfer.NoSpace unable){
+                    return skipped(session,move,log,RemoteProtocol.NO_SPACE,unable);
+                }
             }
             if(reply.moved<0||reply.moved>move.amount){throw new IllegalStateException("搬运数量异常");}
             log.confirm(reply.moved);
             session.machines.moved(p.x,p.y,p.z,move.deposit,reply.moved);
             if(move.target.kind==1&&reply.moved>0){session.inputMoved(move,reply.moved);}
             TransferObservation.capture(player,move,reply);
+            if(converted!=null){verifyCarrierTotals(converted,reply.bag);}
             return reply;
         }catch(ServerItemTransfer.Blocked|ServerFluidTransfer.Blocked blocked){
             return new Moved(move,4,blocked.getMessage());
@@ -571,7 +640,7 @@ public final class RemoteStockServer {
                 session.tiles.clear();return new Snapshot(q,0,"端口或玩家维度已变化");
             }
             if(q.kind==2||q.kind==4){
-                if(q.kind==4){session.machines.cancel();session.config.clear();session.permit=null;session.survey=null;session.activeInputs.clear();}
+                if(q.kind==4){session.machines.cancel();session.config.clear();session.permit=null;session.survey=null;session.activeInputs.clear();session.activeScope=null;}
                 Snapshot bag=new Snapshot(q,1,"");
                 TransferObservation.readBag(player,p,bag.rows);
                 if(q.kind==4){session.beginInputs(q.surveyAfter);}

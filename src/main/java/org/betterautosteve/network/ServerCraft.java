@@ -31,6 +31,7 @@ public final class ServerCraft implements IMessage {
     private final List<String> grid=new ArrayList<>(9);
     private final Map<String,Long> required=new LinkedHashMap<>();
     private boolean attempted;
+    private List<Stack> initialBag;
 
     public ServerCraft(){}
     public ServerCraft(Endpoint at,String recipe,List<String> grid,String output,long count,Map<String,Long> required){
@@ -81,7 +82,14 @@ public final class ServerCraft implements IMessage {
             WorkbenchAdapter adapter=new WorkbenchAdapter(player,at.worldKey);
             Path file=ServerMoveJournal.file(Paths.get("config","gtnhwalking","server-moves"),
                     (UUID)field(player,"entityUniqueID","field_96093_i"));
-            Receipt receipt=execute(adapter,permission,file);
+            Receipt receipt;
+            try{receipt=execute(adapter,permission,file);}
+            catch(WorkbenchAdapter.BackpackFullException full){
+                if(attempted){throw full;}
+                List<Row> rows=new ArrayList<>(36);
+                TransferObservation.readBag(player,port,rows);
+                return spaceReply(full,rows);
+            }
             Snapshot result=reply(1,"");
             TransferObservation.readBag(player,port,result.rows);
             verifyBag(receipt.after,result.rows);
@@ -91,6 +99,13 @@ public final class ServerCraft implements IMessage {
             String reason=failure.getMessage();
             return reply(4,reason==null?"无法核实工作台或配方":reason.substring(0,Math.min(180,reason.length())));
         }
+    }
+    Snapshot spaceReply(WorkbenchAdapter.BackpackFullException full,List<Row> rows){
+        if(attempted||initialBag==null){throw new IllegalStateException("工作台已尝试操作或缺少实物基线");}
+        verifyBag(initialBag,rows);
+        Snapshot result=reply(NO_SPACE,full.getMessage());
+        result.rows.addAll(rows);
+        return fits(result)?result:reply(4,"工作台背包回执超过协议容量");
     }
     static void verifyBag(List<Stack> expected,List<Row> actual){
         if(actual.size()!=36){throw new IllegalStateException("加工背包槽数不符");}
@@ -115,6 +130,13 @@ public final class ServerCraft implements IMessage {
         String episode="remote-"+session;
         return new Intent(episode,episode,1,"craft-"+id,0,episode,0,0,at,recipe,sources,bag,reserved,output,count,grid,returns);
     }
+    private void verifyReturns(List<Stack> returns){
+        for(Map.Entry<String,Long> entry:required.entrySet()){
+            if(WorkbenchTransaction.guaranteedReturn(returns,entry.getKey())<entry.getValue()){
+                throw new IllegalStateException("合成固定返还物数量不足");
+            }
+        }
+    }
     Receipt execute(WorkbenchAdapter adapter,Permission permission,Path file)throws Exception {
         if(attempted||id<=0){throw new IllegalStateException("工作台请求不可重复执行");}
         Endpoint at=station();
@@ -123,11 +145,16 @@ public final class ServerCraft implements IMessage {
             throw new IllegalStateException("工作台权限或方块已变化");
         }
         List<Stack> bag=adapter.stationBackpack(at);
+        initialBag=bag;
         // 先确认本批材料已经在背包中，不能靠退回合成站中的原物凑够本轮材料。
         Intent plan=intent(at,bag,Collections.emptyList());
         WorkbenchAdapter.GridReturn cleanup=adapter.planGridReturn(at,bag);
         if(cleanup!=null){
-            if(adapter.validatedStation(at)!=origin){throw new IllegalStateException("退料前合成站已变化");}
+            // 退料后才发现格位不足时本请求已经写入，不能再请求自动腾位。先联合预演。
+            verifyReturns(adapter.preflight(plan,cleanup));
+            if(!permission.allowed(port,origin)||adapter.validatedStation(at)!=origin){
+                throw new IllegalStateException("退料前合成站权限或方块已变化");
+            }
             record(file,"GRID_INTENT",cleanup.request());
             attempted=true;
             record(file,"GRID_CONFIRMED",adapter.returnGrid(cleanup));
@@ -135,11 +162,7 @@ public final class ServerCraft implements IMessage {
             plan=intent(at,bag,Collections.emptyList());
         }
         List<Stack> returns=adapter.preflight(plan);
-        for(Map.Entry<String,Long> entry:required.entrySet()){
-            if(WorkbenchTransaction.guaranteedReturn(returns,entry.getKey())<entry.getValue()){
-                throw new IllegalStateException("合成固定返还物数量不足");
-            }
-        }
+        verifyReturns(returns);
         Intent actual=intent(at,bag,returns);
         if(!permission.allowed(port,origin)||adapter.validatedStation(at)!=origin){
             throw new IllegalStateException("合成前工作台权限或方块已变化");

@@ -2525,6 +2525,21 @@ public final class SerialRouteWorldPortTest {
         access.fluidGate.complete(null);
         for(int tick=0;tick<10;tick++){access.sequence++;port.step(input,1000);if(access.fluidGate!=null){access.fluidGate.complete(null);}}
         check(access.fluidWrites==1,"回执等待和后续tick不重复注液");
+        FakeAccess single=new FakeAccess();single.realFluid=true;single.fluidTotals=Collections.emptyMap();
+        single.bag.set(2,stack("filled",1));single.disposable=true;
+        SerialRouteWorldPort consume=new SerialRouteWorldPort(single,()->single.sequence,new SerialRoute("world",PLAYER,0,Collections.singletonList(input)),
+                ExecutionPlan.compile("fluid-disposable",Collections.singletonList(recipe),Collections.singletonList(0)),"episode",null);
+        BackpackLedger account=new BackpackLedger();account.observe(single.bag);consume.manageSpace(account);
+        for(int tick=0;tick<120;tick++){
+            single.sequence++;consume.step(input,1000);
+            if(single.fluidGate!=null){single.fluidGate.complete(null);}
+            if(single.fluidJournalWrites==2&&consume.servicePending(false)){break;}
+        }
+        check(single.fluidWrites==1&&single.bag.get(2).count==0&&single.fluidJournalWrites==2,
+                "一次性载体只消耗一件，回执落盘后不返还空件");
+        List<Stack> restocked=new ArrayList<>(single.bag);restocked.set(2,stack("filled",1));
+        account.confirmed(single.bag,restocked);
+        check(account.movable("filled")==1,"单人一次性私人载体用完后，本轮重新取到的同种物品仍可暂存");
         FakeAccess cancelled=new FakeAccess();cancelled.realFluid=true;cancelled.fluidTotals=Collections.emptyMap();cancelled.bag.set(2,stack("filled",1));
         SerialRouteWorldPort stop=new SerialRouteWorldPort(cancelled,()->cancelled.sequence,new SerialRoute("world",PLAYER,0,Collections.singletonList(input)),
                 ExecutionPlan.compile("fluid-stop",Collections.singletonList(recipe),Collections.singletonList(0)),"episode",null);
@@ -3752,7 +3767,7 @@ public final class SerialRouteWorldPortTest {
         final java.util.Set<Integer> rejectedCarriers=new java.util.HashSet<>();
         final Map<Integer,Integer> carrierMultiples=new LinkedHashMap<>();
         final List<Integer> rejectedTailAmounts=new ArrayList<>();
-        boolean combinationCarriers,failCarrierReplace;
+        boolean combinationCarriers,failCarrierReplace,disposable;
         Runnable beforeDurableFluidPermission;
         final List<String> combinationProbes=new ArrayList<>();
         boolean preparingReadOnly;
@@ -4194,7 +4209,14 @@ public final class SerialRouteWorldPortTest {
                         }
                         // 流体mB属于完整身份；500和1000的满载结果不能作为同种堆叠合并。
                         String after=fill?(left>0?"residual-"+left:"empty"):combinationCarriers?"filled-"+(amount+carrierAmounts.getOrDefault((Integer)args[3],0)):"filled";
-                        return constructor.newInstance(stack(after,1),fluidTank(amount,amount),null);
+                        return constructor.newInstance(disposable?stack(null,0):stack(after,1),fluidTank(amount,amount),null);
+                    }
+                    if("allowReturnMerge".equals(name)){
+                        // 返还空载体合堆只允许真实空载体，同一夹具不模拟权限变化。
+                        Object candidate=args[3];
+                        java.lang.reflect.Field afterField=candidate.getClass().getDeclaredField("after");
+                        afterField.setAccessible(true);Stack returned=(Stack)afterField.get(candidate);
+                        return returned!=null&&returned.count==1&&returned.item!=null&&returned.item.startsWith("empty");
                     }
                     if("permitted".equals(name)&&beforeDurableFluidPermission!=null&&catalystLedger.read().pending!=null){
                         beforeDurableFluidPermission.run();beforeDurableFluidPermission=null;

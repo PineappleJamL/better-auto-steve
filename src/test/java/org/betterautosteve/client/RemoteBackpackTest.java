@@ -45,7 +45,7 @@ public final class RemoteBackpackTest {
     }
     private final RemoteScheduleStock stock=new RemoteScheduleStock(Collections.singletonList(job(true)));
     private final RemoteBackpack space=stock.backpack;
-    private RemoteOp prepare(RemoteOp op,long tick){return space.prepare(op,tick,Collections.emptyMap());}
+    private RemoteOp prepare(RemoteOp op,long tick){return space.prepare(op,tick,Collections.emptyMap(),Collections.emptyMap());}
     private void update(RemoteOp op,List<Stack> bag,long moved,Stack slot,long tick){
         Map<Integer,Stack> slots=slot==null?Collections.emptyMap():Collections.singletonMap(op.item.slot,slot);
         RemoteOp.Result result=new RemoteOp.Result(bag,slots,Collections.emptyMap(),Collections.emptyMap(),moved,null);
@@ -62,7 +62,10 @@ public final class RemoteBackpackTest {
         update(refresh,split,0,null,2);
         check(prepare(pair,3)==null&&space.waiting());
         split.set(1,stack("mold",62));
-        update(prepare(pair,42),split,0,null,43);
+        check(prepare(pair,41)==null);
+        RemoteOp retry=prepare(pair,42);
+        check(retry.kind==Kind.BAG);
+        update(retry,split,0,null,43);
         check(prepare(pair,44)==pair&&!space.waiting());
     }
     private void rejectedStore(){
@@ -80,8 +83,125 @@ public final class RemoteBackpackTest {
         check(other.kind==Kind.STOW&&other.item.sameInventorySlot(next));
         update(other,full(stack("ore",1)),0,null,8);
         check(prepare(RETURN,9)==null&&space.waiting());
-        update(prepare(RETURN,45),full(stack("ore",1)),0,null,46);
-        check(prepare(RETURN,47)==null&&space.waiting());
+        RemoteOp fresh=prepare(RETURN,45);
+        check(fresh.kind==Kind.BAG);
+        update(fresh,full(stack("ore",1)),0,null,46);
+        RemoteOp audit=prepare(RETURN,47);
+        check(audit.kind==Kind.READ&&audit.readSlots.equals(Arrays.asList(0,1)));
+        RemoteOp.Result denied=new RemoteOp.Result(Collections.emptyList(),Collections.emptyMap(),Collections.emptyMap(),
+                Collections.emptyMap(),0,"授权已撤销");
+        stock.update(audit,denied);
+        check(space.accept(audit,denied,48)&&prepare(RETURN,49)==null&&space.waiting());
+    }
+    private void clearedStore(){
+        update(BAG,full(EMPTY),0,null,0);
+        update(TAKE,full(stack("ore",1)),1,EMPTY,1);
+        update(new RemoteOp(Collections.singletonMap(0,STORE)),Collections.emptyList(),0,stack("foreign",64),2);
+        update(prepare(RETURN,3),full(stack("ore",1)),0,null,4);
+        check(prepare(RETURN,5)==null&&space.waiting());
+        check(prepare(RETURN,40)==null);
+        RemoteOp refresh=prepare(RETURN,45);
+        check(refresh.kind==Kind.BAG);
+        update(refresh,full(stack("ore",1)),0,null,46);
+        RemoteOp audit=prepare(RETURN,47);
+        check(audit.kind==Kind.READ&&audit.readSlots.equals(Arrays.asList(0,1)));
+        Map<Integer,Stack> slots=new LinkedHashMap<>();
+        slots.put(0,EMPTY);slots.put(1,stack("other",64));
+        RemoteOp.Result cleared=new RemoteOp.Result(Collections.emptyList(),slots,Collections.emptyMap(),Collections.emptyMap(),0,null);
+        stock.update(audit,cleared);
+        check(space.accept(audit,cleared,48));
+        RemoteOp stow=prepare(RETURN,49);
+        check(stow!=null&&stow.kind==Kind.STOW&&stow.item.sameInventorySlot(STORE));
+        update(stow,full(EMPTY),1,stack("ore",1),50);
+        check(!space.waiting()&&prepare(RETURN,51)==RETURN);
+    }
+    private void keepCarrier(Kind kind){
+        RemoteOp take=RemoteOp.take(STORE,"cell",2,false);
+        update(BAG,full(EMPTY),0,null,0);
+        update(take,full(stack("cell",2)),2,EMPTY,1);
+        RemoteOp fluid=new RemoteOp(kind,null,new org.betterautosteve.inventory.GenericFluidPort.Address("world",0,25,65,26,2),
+                "5:water:null",1000,null);
+        check(space.accept(fluid,RemoteOp.Result.noSpace(stock.bag,Collections.emptyMap(),0),2));
+        update(prepare(fluid,3),stock.bag,0,null,4);
+        RemoteOp store=prepare(fluid,5);
+        check(store.kind==Kind.STOW&&store.amount==1&&store.bagCount==2&&store.bagTotal==2);
+        update(store,full(stack("cell",1)),1,stack("cell",1),6);
+        check(!space.waiting()&&prepare(fluid,7)==fluid);
+    }
+    private void returnedMold(boolean own){
+        update(BAG,full(own?EMPTY:stack("mold",1)),0,null,0);
+        if(own){update(RemoteOp.take(STORE,"mold",1,false),full(stack("mold",1)),1,EMPTY,1);}
+        else{update(new RemoteOp(Collections.singletonMap(0,STORE)),Collections.emptyList(),0,EMPTY,1);}
+        RemoteOp install=new RemoteOp(Kind.INSTALL,OUTPUT,null,"mold",1,null);
+        install.catalystBefore=stock.bag;
+        update(install,full(EMPTY),1,stack("mold",1),2);
+        RemoteOp back=new RemoteOp(Kind.RETURN,OUTPUT,null,"mold",1,null);
+        back.catalystBefore=stock.bag;
+        update(back,full(stack("mold",1)),1,EMPTY,3);
+        RemoteOp next=RemoteOp.take(OUTPUT,"other",1,true);
+        update(prepare(next,4),stock.bag,0,null,5);
+        RemoteOp stow=prepare(next,6);
+        check(own?stow!=null&&stow.kind==Kind.STOW&&"mold".equals(stow.identity):stow==null);
+    }
+    private void returnedCell(boolean own){
+        update(BAG,full(own?EMPTY:stack("filled",1)),0,null,0);
+        if(own){update(RemoteOp.take(STORE,"filled",1,false),full(stack("filled",1)),1,EMPTY,1);}
+        else{update(new RemoteOp(Collections.singletonMap(0,STORE)),Collections.emptyList(),0,EMPTY,1);}
+        RemoteOp feed=new RemoteOp(Kind.FLUID_FEED,null,new org.betterautosteve.inventory.GenericFluidPort.Address("world",0,25,65,26,2),
+                "5:water:null",1000,null);
+        feed.carrierFrom="filled";feed.carrierTo="empty";
+        update(feed,full(stack("empty",1)),1000,null,2);
+        update(prepare(RETURN,3),stock.bag,0,null,4);
+        RemoteOp stow=prepare(RETURN,5);
+        check(own?stow!=null&&stow.kind==Kind.STOW&&"empty".equals(stow.identity):stow==null);
+    }
+    private void spareLiquid(boolean held){
+        update(BAG,full(EMPTY),0,null,0);
+        update(RemoteOp.take(STORE,"full-cell",1,false),full(stack("full-cell",1)),1,EMPTY,1);
+        stock.contents.put("full-cell",new org.betterautosteve.inventory.GenericFluidTransfer.Contents("5:water:null",1000,true));
+        update(prepare(RETURN,2),stock.bag,0,null,3);
+        RemoteOp action=space.prepare(RETURN,4,Collections.emptyMap(),held?Collections.singletonMap("5:water:null",1000L):Collections.emptyMap());
+        check(held?action==null:action!=null&&action.kind==Kind.STOW&&action.identity.equals("full-cell"));
+    }
+    private void mixedProduct(){
+        update(BAG,full(stack("plate",62)),0,null,0);
+        update(COLLECT,full(stack("plate",64)),2,stack("plate",1),1);
+        update(new RemoteOp(Collections.singletonMap(0,STORE)),Collections.emptyList(),0,stack("plate",63),2);
+        update(prepare(COLLECT,3),Collections.emptyList(),0,stack("plate",1),4);
+        update(prepare(COLLECT,5),stock.bag,0,null,6);
+        RemoteOp store=prepare(COLLECT,7);
+        check(store.kind==Kind.STOW&&store.amount==1&&store.bagCount==64);
+        update(store,full(stack("plate",63)),1,stack("plate",64),8);
+        check(prepare(COLLECT,9)==COLLECT);
+    }
+    private void stowSameProduct(boolean returning){
+        String item=returning?"mold":"plate";
+        RemoteOp collected=new RemoteOp(Kind.COLLECT,OUTPUT,null,item,64,null);
+        RemoteOp pending=returning?new RemoteOp(Kind.RETURN,OUTPUT,null,item,1,null):collected;
+        update(BAG,full(EMPTY),0,null,0);
+        update(collected,full(stack(item,64)),64,stack(item,1),1);
+        update(new RemoteOp(Collections.singletonMap(0,STORE)),Collections.emptyList(),0,EMPTY,2);
+        RemoteOp action=prepare(pending,3);
+        if(action.kind==Kind.READ){
+            update(action,Collections.emptyList(),0,stack(item,1),4);
+            action=prepare(pending,5);
+        }
+        check(action.kind==Kind.BAG);
+        update(action,full(stack(item,64)),0,null,6);
+        RemoteOp stow=prepare(pending,7);
+        int amount=returning?1:64;
+        check(stow!=null&&stow.kind==Kind.STOW&&item.equals(stow.identity)&&stow.amount==amount);
+        update(stow,full(returning?stack(item,63):EMPTY),amount,stack(item,amount),8);
+        check(!space.waiting()&&prepare(pending,9)==pending);
+    }
+    private void keepCurrentMaterial(){
+        update(BAG,full(EMPTY),0,null,0);
+        update(TAKE,full(stack("ore",64)),64,EMPTY,1);
+        Endpoint next=STORE.inventorySlot(2,1,-1);
+        update(new RemoteOp(Collections.singletonMap(1,next)),Collections.emptyList(),0,EMPTY,2);
+        RemoteOp take=RemoteOp.take(OUTPUT,"ore",1,true);
+        update(prepare(take,3),full(stack("ore",64)),0,null,4);
+        check(prepare(take,5)==null&&space.waiting());
     }
     private void waits(){
         update(BAG,full(stack("personal",1)),0,null,0);
@@ -142,7 +262,7 @@ public final class RemoteBackpackTest {
         update(TAKE,full(stack("ore",1)),1,EMPTY,1);
         RemoteOp refresh=prepare(RETURN,2);
         update(refresh,full(stack("ore",1)),0,null,3);
-        check(space.prepare(RETURN,4,Collections.singletonMap("ore",1L))==null&&space.waiting());
+        check(space.prepare(RETURN,4,Collections.singletonMap("ore",1L),Collections.emptyMap())==null&&space.waiting());
     }
     private void noPrematureStow(){
         update(BAG,full(stack("personal",1)),0,null,0);
@@ -238,7 +358,73 @@ public final class RemoteBackpackTest {
         schedule.accept(new RemoteOp.Result(full(stack("plate",1)),Collections.singletonMap(1,EMPTY),Collections.emptyMap(),Collections.emptyMap(),1,null));
         check(schedule.next()==null&&schedule.done());
     }
+    private void refusedWithoutWrite(Kind kind){
+        update(BAG,full(EMPTY),0,null,0);
+        update(TAKE,full(stack("ore",1)),1,EMPTY,1);
+        boolean fluid=kind.name().startsWith("FLUID_");
+        RemoteOp source=new RemoteOp(kind,fluid?null:OUTPUT,fluid?
+                new org.betterautosteve.inventory.GenericFluidPort.Address("world",0,25,65,26,2):null,
+                "out",1,null);
+        RemoteOp.Result noRoom=RemoteOp.Result.noSpace(stock.bag,Collections.emptyMap());
+        check(space.accept(source,noRoom,2)&&space.waiting());
+        RemoteOp verify=prepare(source,3);
+        check(verify.kind==Kind.BAG);
+        update(verify,stock.bag,0,null,4);
+        RemoteOp store=prepare(source,5);
+        check(store.kind==Kind.STOW&&store.identity.equals("ore")&&store.bagSlot==0);
+        update(store,full(EMPTY),1,stack("ore",1),6);
+        check(!space.waiting()&&prepare(source,7)==source);
+    }
+    private void mergeFirst(){
+        List<Stack> initial=full(stack("empty",6));initial.set(1,stack("empty",58));
+        update(BAG,initial,0,null,0);
+        RemoteOp refresh=prepare(RETURN,1);
+        update(refresh,initial,0,null,2);
+        RemoteOp merge=prepare(RETURN,3);
+        check(merge.kind==Kind.MERGE&&merge.serverMove());
+        initial.set(0,stack("empty",64));initial.set(1,EMPTY);
+        update(merge,initial,1,null,4);
+        check(!space.waiting()&&prepare(RETURN,5)==RETURN);
+    }
+    private void noMergeLoop(){
+        List<Stack> initial=full(stack("other",1));initial.set(1,stack("other",1));
+        update(BAG,initial,0,null,0);
+        update(prepare(RETURN,1),initial,0,null,2);
+        RemoteOp merge=prepare(RETURN,3);
+        check(merge.kind==Kind.MERGE);
+        update(merge,initial,0,null,4);
+        check(prepare(RETURN,5)==null);
+        check(prepare(RETURN,41)==null);
+        boolean refreshed=false;
+        for(int tick=45;tick<60&&!refreshed;tick++){
+            RemoteOp op=prepare(RETURN,tick);
+            if(op==null){continue;}
+            if(op.kind==Kind.READ){update(op,Collections.emptyList(),0,initial.get(op.item.slot),tick);}
+            else if(op.kind==Kind.BAG){update(op,initial,0,null,tick);refreshed=true;}
+            else{throw new AssertionError("合堆无变化后不能发出搬运动作");}
+        }
+        check(refreshed&&prepare(RETURN,61)==null&&space.waiting());
+    }
     public static void main(String[] args){
+        for(Kind kind:Arrays.asList(Kind.FLUID_FEED,Kind.FLUID_TAKE,Kind.FLUID_COLLECT,Kind.FLUID_CLEAR,Kind.CRAFT,
+                Kind.TAKE,Kind.COLLECT,Kind.RETURN,Kind.ITEM_CLEAR)){
+            new RemoteBackpackTest().refusedWithoutWrite(kind);
+        }
+        for(Kind kind:Arrays.asList(Kind.FLUID_TAKE,Kind.FLUID_CLEAR,Kind.FLUID_COLLECT)){
+            new RemoteBackpackTest().keepCarrier(kind);
+        }
+        for(boolean own:new boolean[]{true,false}){
+            new RemoteBackpackTest().returnedMold(own);
+            new RemoteBackpackTest().returnedCell(own);
+            new RemoteBackpackTest().spareLiquid(own);
+        }
+        new RemoteBackpackTest().mixedProduct();
+        new RemoteBackpackTest().clearedStore();
+        new RemoteBackpackTest().stowSameProduct(false);
+        new RemoteBackpackTest().stowSameProduct(true);
+        new RemoteBackpackTest().keepCurrentMaterial();
+        new RemoteBackpackTest().mergeFirst();
+        new RemoteBackpackTest().noMergeLoop();
         new RemoteBackpackTest().wholeReturn();
         new RemoteBackpackTest().rejectedStore();
         new RemoteBackpackTest().privateMixture();

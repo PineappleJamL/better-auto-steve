@@ -174,8 +174,14 @@ public final class RemoteProtocolClient {
     }
     static synchronized Query move(RemoteOp op,long permit){
         if(!ready()||busy()||!op.serverMove()){throw new IllegalStateException("没有有效的双端搬运会话");}
-        Port port=op.item==null?Port.fluid(op.fluid):Port.item(op.item);
-        RemoteProtocol.Move request=new RemoteProtocol.Move(session,++serial,port,op.identity,op.amount,op.deposit(),permit);
+        RemoteProtocol.Move request;
+        if(op.kind==RemoteOp.Kind.MERGE){
+            String world=op.item==null?op.fluid.worldKey:op.item.worldKey;
+            request=RemoteProtocol.Move.merge(session,++serial,world,op.dimension(),permit);
+        }else{
+            Port port=op.item==null?Port.fluid(op.fluid):Port.item(op.item);
+            request=new RemoteProtocol.Move(session,++serial,port,op.identity,op.amount,op.deposit(),permit);
+        }
         request.inputCleanup=op.kind==RemoteOp.Kind.ITEM_CLEAR;
         request.cleanupCapacity=op.cleanupCapacity;request.expectedInputAmount=op.expectedInputAmount;
         request.bagSlot=op.bagSlot;request.bagCount=op.bagCount;request.bagTotal=op.bagTotal;

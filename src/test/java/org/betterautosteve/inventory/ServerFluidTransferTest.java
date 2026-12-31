@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import org.betterautosteve.client.FluidCarrierPlan;
 import org.betterautosteve.inventory.GenericFluidPort.Address;
 import org.betterautosteve.inventory.GenericFluidPort.Tank;
 import org.betterautosteve.task.SerialRuntimeJournal;
@@ -38,15 +39,17 @@ public final class ServerFluidTransferTest {
         cleanup();
         Access access=new Access();
         GenericFluidPort port=new GenericFluidPort(access,"world");
-        check(ServerFluidTransfer.limit(port.capture(access.address,WATER,true),2000,true)==300,"注液只认输入罐余量");
+        check(ServerFluidTransfer.limit(port.capture(access.address,WATER,true),300,true)==300,"注液只认输入罐余量");
+        try{ServerFluidTransfer.limit(port.capture(access.address,WATER,true),2000,true);throw new AssertionError("输入容量不足不先注一半");}
+        catch(ServerFluidTransfer.Blocked expected){check(!(expected instanceof ServerFluidTransfer.NoSpace),"输入罐容量不足不能转为背包腾位");}
         check(ServerFluidTransfer.limit(port.capture(access.address,WATER,false),2000,false)==50,"取液只认输出罐存量");
         check(ServerFluidTransfer.limit(port.capture(access.address,WATER,false),20,false)==20,"不能超过本轮需求");
         GenericFluidPort.Observation output=port.capture(access.address,WATER,false);
-        check(ServerFluidTransfer.noCarrier(output,20,false)==0,"实查后新增液体只回报零写入，不能擅自扩大许可");
-        try{ServerFluidTransfer.noCarrier(output,50,false);throw new AssertionError("尚无新增实物，不得掩盖载体不足");}
+        check(ServerFluidTransfer.noCarrier(output,20,false,false,-1)==0,"实查后新增液体只回报零写入，不能擅自扩大许可");
+        try{ServerFluidTransfer.noCarrier(output,50,false,false,-1);throw new AssertionError("尚无新增实物，不得掩盖载体不足");}
         catch(ServerFluidTransfer.Blocked expected){checks++;}
-        try{ServerFluidTransfer.noCarrier(port.capture(access.address,WATER,true),20,true);throw new AssertionError("注入请求不可扩大或重试");}
-        catch(ServerFluidTransfer.Blocked expected){checks++;}
+        try{ServerFluidTransfer.noCarrier(port.capture(access.address,WATER,true),20,true,false,-1);throw new AssertionError("注入请求不可扩大或重试");}
+        catch(ServerFluidTransfer.Blocked expected){check(!(expected instanceof ServerFluidTransfer.NoSpace),"真实缺载体不能变为缺空间");}
         ServerFluidTransfer.verifyDelta(output,Arrays.asList(access.input,new Tank(null,null,0,1000)),-50);
         try{
             ServerFluidTransfer.verifyDelta(output,Arrays.asList(new Tank("water","null",650,1000),access.output),-50);
@@ -69,18 +72,64 @@ public final class ServerFluidTransferTest {
         Stack source=new Stack("carrier",2,64,64),filled=new Stack("filled",1,64,64);
         List<Stack> bag=new ArrayList<>(Collections.nCopies(36,source));
         FluidCarrierSelection split=new FluidCarrierSelection(new Stack("carrier",1,64,64),100,100,false,true,true,filled);
-        check(!ServerFluidTransfer.space(bag,split,false),"没有返还位置不能拆栈");
+        check(!space(bag,split,false),"没有返还位置不能拆栈");
         bag.set(7,new Stack("other",1,64,64));
-        check(!ServerFluidTransfer.space(bag,split,false),"不可借异物品格");
+        check(!space(bag,split,false),"不可借异物品格");
         bag.set(7,filled);
-        check(ServerFluidTransfer.space(bag,split,false),"合法现有满载栈可接收");
-        check(!ServerFluidTransfer.space(bag,split,true),"注液拆栈必须预留返还位置");
+        check(space(bag,split,false),"合法现有满载栈可接收");
+        FluidCarrierSelection drain=new FluidCarrierSelection(new Stack("carrier",1,64,64),100,100,false,true,true,
+                null,new Stack("empty",1,64,64),true,true);
+        check(!space(bag,drain,true),"注液拆栈必须预留返还位置");
+        FluidCarrierSelection returned=new FluidCarrierSelection(new Stack("chlorine",1,64,64),1000,1000,
+                true,true,true,null,new Stack("empty",1,64,64),true,true);
+        bag.set(0,new Stack("empty",56,64,64));bag.set(1,new Stack("empty",60,64,64));bag.set(35,new Stack("chlorine",8,64,64));
+        check(space(bag,returned,true),"36 格满时允许同身份空单元接收返还物");
+        FluidCarrierSelection half=new FluidCarrierSelection(new Stack("chlorine",1,64,64),500,1000,
+                true,true,true,null,new Stack("empty",1,64,64),false,true);
+        check(!space(bag,half,true),"余液未明确排空，不能预借空载体合堆容量");
+        bag.set(0,new Stack("empty-other-tag",56,64,64));bag.set(1,new Stack("empty",64,64,64));
+        check(!space(bag,returned,true),"不能以其它标签或已满单元堆代替空位");
         bag.set(7,EMPTY);
-        check(ServerFluidTransfer.space(bag,split,true),"可用空位支持拆栈返还");
+        check(space(bag,drain,true),"可用空位支持拆栈返还");
+        deniedMerge();
         joint(true,false);
         joint(false,false);
         joint(true,true);
         System.out.println("ServerFluidTransferTest: "+checks+" checks");
+    }
+
+    private static boolean space(List<Stack> bag,FluidCarrierSelection selection,boolean input)throws Exception {
+        FluidCarrierPlan choice=FluidCarrierPlan.choose(bag,Collections.emptyMap(),selection.amountMb,input,
+                (slot,maximum)->selection.empty.item.equals(bag.get(slot).item)?selection:null);
+        if(choice.slot>=0){return true;}
+        Access access=new Access();
+        GenericFluidPort.Observation seen=new GenericFluidPort(access,"world").capture(access.address,WATER,input);
+        try{
+            ServerFluidTransfer.noCarrier(seen,selection.amountMb,input,choice.noSpace,choice.keepSlot);
+            throw new AssertionError("已有载体却无位置时必须说明缺位");
+        }catch(ServerFluidTransfer.NoSpace expected){
+            check(input?expected.keepSlot==-1:expected.keepSlot>=0&&selection.empty.item.equals(bag.get(expected.keepSlot).item),
+                    "取液缺空间携带实查槽，注液不额外锁槽");
+            return false;
+        }
+    }
+
+    private static void deniedMerge()throws Exception {
+        Joint access=new Joint(true);
+        Collections.fill(access.bag,new Stack("other",1,64,64));
+        access.bag.set(0,new Stack("filled",2,64,64));
+        access.bag.set(9,new Stack("empty",60,64,64));
+        Address point=new Address("world",180,10,68,11,3);
+        GenericFluidTransfer transfer=new GenericFluidTransfer(access);
+        GenericFluidTransfer.Direction input=GenericFluidTransfer.Direction.CARRIER_TO_TANK;
+        try{ServerFluidTransfer.prepare(transfer,"task",point,input,0,WATER,50);throw new AssertionError("满包拒绝合堆须可腾位");}
+        catch(ServerFluidTransfer.NoSpace expected){check(expected.keepSlot==-1&&access.writes==0,"写前合堆拒绝无写入");}
+        access.denyQuery=true;
+        try{ServerFluidTransfer.prepare(transfer,"task",point,input,0,WATER,50);throw new AssertionError("异常不能当作可腾位");}
+        catch(IllegalStateException expected){check("权限读取异常".equals(expected.getMessage())&&access.writes==0,"权限查询异常原样上报");}
+        access.denyQuery=false;
+        access.bag.set(7,EMPTY);
+        check(ServerFluidTransfer.prepare(transfer,"task",point,input,0,WATER,50).carrierSlot==7,"已有空格直接返还");
     }
 
     private static void cleanup()throws Exception {
@@ -143,6 +192,11 @@ public final class ServerFluidTransferTest {
         final List<Stack> bag=new ArrayList<>(Collections.nCopies(36,EMPTY));
         final boolean fill;
         int volume=50,writes;
+        boolean denyQuery;
+        public boolean allowReturnMerge(GenericFluidTransfer.State state,int source,int target,GenericFluidTransfer.Candidate candidate){
+            if(denyQuery){throw new IllegalStateException("权限读取异常");}
+            return false;
+        }
         Joint(boolean fill){this.fill=fill;bag.set(0,new Stack(fill?"filled":"empty",1,64,64));}
         public GenericFluidTransfer.State capture(Address point){
             return new GenericFluidTransfer.State(this,bag,Collections.singletonList(Tank.fromIdentity(volume==0?null:WATER,volume,100)),null);

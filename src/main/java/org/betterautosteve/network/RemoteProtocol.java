@@ -19,8 +19,11 @@ import java.nio.charset.StandardCharsets;
 
 /** 双端库存与近距物流。准备只核实目标，提交仅消费同一会话的一次许可。 */
 public final class RemoteProtocol {
-    public static final int VERSION=10;
-    public static final String CHANNEL="bas-stock-v10";
+    public static final int VERSION=11;
+    public static final String CHANNEL="bas-stock-v11";
+    /** 只用于确认本次尚未改写库存，缺少返还位置。必须带回经服务端核验的完整背包。 */
+    public static final int NO_SPACE=6;
+    public static final String MERGE_EMPTY="merge-empty-carriers";
     private static final class Channel { static final SimpleNetworkWrapper VALUE=NetworkRegistry.INSTANCE.newSimpleChannel(CHANNEL); }
     public static SimpleNetworkWrapper network(){return Channel.VALUE;}
     public interface Receiver {void accept(Object handler,IMessage message);}
@@ -196,6 +199,13 @@ public final class RemoteProtocol {
         public final List<String> acceptedTargetItems=new ArrayList<>();
         public final Map<String,Long> reservedItems=new LinkedHashMap<>();
         public Move(){}
+        public static Move merge(long session,long id,String world,int dimension,long permit){
+            Move move=new Move();
+            move.target.session=session;move.target.requestId=id;
+            move.target.kind=2;move.target.port=Query.bag(session,id,world,dimension).port;
+            move.identity=MERGE_EMPTY;move.amount=1;move.permit=permit;
+            return move;
+        }
         public Move(long session,long id,Port port,String identity,long amount,boolean deposit,long permit){
             target.session=session;target.requestId=id;target.port=port;
             target.kind="fluid-api".equals(port.adapter)?1:0;
@@ -204,12 +214,19 @@ public final class RemoteProtocol {
             if(deposit&&target.kind==0){acceptedTargetItems.add(identity);}
         }
         boolean valid(){
+            // 仅整理本玩家的空载体，不能夹带目标方块、其它物品、批次数量或清理权限。
+            if(target.kind==2){
+                return target.valid()&&target.port.x==0&&target.port.y==0&&target.port.z==0
+                        &&MERGE_EMPTY.equals(identity)&&amount==1&&permit>=0&&permit<target.requestId
+                        &&!deposit&&!inputCleanup&&bagSlot==-1&&bagCount==0&&bagTotal==0
+                        &&cleanupCapacity==0&&expectedInputAmount==0&&acceptedTargetItems.isEmpty()&&reservedItems.isEmpty();
+            }
             if(inputCleanup&&(target.kind!=0||deposit||target.port==null||target.port.axis!=0)){return false;}
             if(expectedInputAmount<0||expectedInputAmount>0&&(cleanupCapacity==0||expectedInputAmount<amount
                     ||expectedInputAmount>Math.abs(cleanupCapacity))){return false;}
             if(cleanupCapacity!=0&&(target.kind!=1||deposit||Math.abs(cleanupCapacity)<amount)){return false;}
             if(bagSlot!=-1){
-                if(bagSlot<0||bagSlot>=36||!deposit||target.kind!=0||target.automaticItemSide||bagCount!=amount
+                if(bagSlot<0||bagSlot>=36||!deposit||target.kind!=0||target.automaticItemSide||bagCount<amount
                         ||bagCount>64||bagTotal<bagCount||bagTotal>2304||acceptedTargetItems.size()!=1){return false;}
             }else if(bagCount!=0||bagTotal!=0){return false;}
             if(deposit&&target.kind==0){
@@ -226,7 +243,7 @@ public final class RemoteProtocol {
         }
         boolean commits(Move prepared){
             return prepared!=null&&prepared.permit==0&&permit==prepared.target.requestId
-                    &&target.session==prepared.target.session&&target.port.equals(prepared.target.port)
+                    &&target.session==prepared.target.session&&target.kind==prepared.target.kind&&target.port.equals(prepared.target.port)
                     &&target.automaticItemSide==prepared.target.automaticItemSide&&acceptedTargetItems.equals(prepared.acceptedTargetItems)
                     &&expectedInputAmount==prepared.expectedInputAmount&&inputCleanup==prepared.inputCleanup&&cleanupCapacity==prepared.cleanupCapacity&&bagSlot==prepared.bagSlot&&bagCount==prepared.bagCount&&bagTotal==prepared.bagTotal
                     &&reservedItems.equals(prepared.reservedItems)
@@ -258,15 +275,22 @@ public final class RemoteProtocol {
     public static final class Moved implements IMessage {
         public Snapshot state;
         public long moved;
+        // 只有取液缺位回执携带服务端实查可用的载体槽，客户端至少保留一件。
+        public int keepSlot=-1;
+        public String carrierFrom,carrierTo;
         public final List<Row> bag=new ArrayList<>();
         public Moved(){state=new Snapshot();}
         Moved(Move request,int status,String reason){state=new Snapshot(request.target,status,reason);}
         public void fromBytes(ByteBuf b){
-            state.fromBytes(b);moved=b.readLong();int size=bounded(b.readInt(),0,36);
+            state.fromBytes(b);moved=b.readLong();keepSlot=bounded(b.readByte(),-1,35);
+            carrierFrom=nullableText(b);carrierTo=nullableText(b);
+            int size=bounded(b.readInt(),0,36);
             for(int i=0;i<size;i++){bag.add(Row.read(b));}
         }
         public void toBytes(ByteBuf b){
-            state.toBytes(b);b.writeLong(moved);b.writeInt(bounded(bag.size(),0,36));
+            state.toBytes(b);b.writeLong(moved);b.writeByte(bounded(keepSlot,-1,35));
+            writeNullable(b,carrierFrom);writeNullable(b,carrierTo);
+            b.writeInt(bounded(bag.size(),0,36));
             for(Row row:bag){row.write(b);}
         }
     }

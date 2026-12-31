@@ -217,6 +217,10 @@ final class RemoteRun {
             if(snapshot==null){return;}
             query=null;
             if(snapshot.status==3&&op.kind==RemoteOp.Kind.READ&&!onSite){onSite=true;return;}
+            if(schedule.stock.backpack.auditing(op)&&(snapshot.status==0||snapshot.status==4)
+                    &&!snapshot.nativeCleanup&&snapshot.rows.isEmpty()&&snapshot.fluids.isEmpty()&&!snapshot.reason.isEmpty()){
+                skipAudit(snapshot.reason);return;
+            }
             if(snapshot.status==0&&op.kind==RemoteOp.Kind.READ){
                 stop(snapshot.reason,true);return;
             }
@@ -229,9 +233,11 @@ final class RemoteRun {
         }else{
             if(dispatch==null){
                 reason="正在靠近 · "+target()+schedule.status();
-                if(!arrived(op)){return;}
-                if(!schedule.stock.recheckMold(op,stations,catalystScopes,files)){reason="正在复核原模具槽授权";return;}
-                if(!schedule.machine().verify(op)){reason=target()+"正在复核机器归属和残料";return;}
+                if(op.kind!=RemoteOp.Kind.MERGE){
+                    if(!arrived(op)){return;}
+                    if(!schedule.stock.recheckMold(op,stations,catalystScopes,files)){reason="正在复核原模具槽授权";return;}
+                    if(!schedule.machine().verify(op)){reason=target()+"正在复核机器归属和残料";return;}
+                }
                 dispatch=begin(op,++sequence);actionTicks=0;
             }
             reason=target()+schedule.status();
@@ -325,6 +331,11 @@ final class RemoteRun {
         }
         return new RemoteOp.Result(Collections.emptyList(),slots,fluids,contents,0,null,tank);
     }
+    private void skipAudit(String reason){
+        schedule.accept(new RemoteOp.Result(Collections.emptyList(),Collections.emptyMap(),Collections.emptyMap(),
+                Collections.emptyMap(),0,reason));
+        op=null;onSite=false;
+    }
     private boolean arrived(RemoteOp op)throws Exception {
         if(field(player,"worldObj","field_70170_p")!=world){throw new IllegalStateException("联机导航所属世界已变化");}
         boolean needsWindow=op.kind==RemoteOp.Kind.INSTALL||op.kind==RemoteOp.Kind.RETURN;
@@ -359,6 +370,12 @@ final class RemoteRun {
         Object current=status.get("phase");
         awaitingElevator="ELEVATOR_WAIT".equals(current);
         if(!awaitingElevator){navigation.endPosition();}
+        // 仅跳过已穷尽安全路径的候选仓。接管、换世界、门和电梯异常仍按原逻辑停机。
+        if(walk.routeExhausted()&&schedule!=null&&schedule.stock.backpack.auditing(op)){
+            releaseWalk();
+            skipAudit("复查仓位没有安全通路");
+            return false;
+        }
         if("BLOCKED".equals(current)||"IDLE".equals(current)){throw new IllegalStateException("无法到站 · "+status.get("reason"));}
         if(!"ARRIVED".equals(current)||!Boolean.FALSE.equals(status.get("ownsForward"))){return false;}
         walk=null;return !needsWindow;
@@ -381,6 +398,7 @@ final class RemoteRun {
     private String target(){
         if(op==null){return "";}
         if(op.kind==RemoteOp.Kind.BAG){return "检查背包 · ";}
+        if(op.kind==RemoteOp.Kind.MERGE){return "合并空流体容器 · ";}
         String action;
         switch(op.kind){
             case READ:action="盘点";break;

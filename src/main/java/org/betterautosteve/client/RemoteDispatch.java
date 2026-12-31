@@ -45,7 +45,7 @@ final class RemoteDispatch {
             if(!op.write()){ended=true;return result;}
             if(result.unavailable!=null){throw new IllegalStateException(result.unavailable);}
             confirmed=result;
-            pending=io.record("CONFIRMED",result.moved);
+            pending=io.record(result.noSpace?"NO_SPACE":"CONFIRMED",result.moved);
             return null;
         }catch(Exception|LinkageError failure){ended=true;throw failure;}
     }
@@ -59,7 +59,7 @@ final class RemoteDispatch {
         if(op.craft!=null){row.put("grid",op.craft.grid);}
         if(op.kind==RemoteOp.Kind.INSTALL){row.put("installed",op.installed);}
         if(op.cleanupCapacity!=0){row.put("cleanupCapacity",op.cleanupCapacity);}
-        if(op.kind==RemoteOp.Kind.STOW){row.put("bagSlot",op.bagSlot);row.put("bagTotal",op.bagTotal);}
+        if(op.kind==RemoteOp.Kind.STOW){row.put("bagSlot",op.bagSlot);row.put("bagCount",op.bagCount);row.put("bagTotal",op.bagTotal);}
         row.put("identity",op.identity);row.put("requested",op.amount);row.put("moved",moved);
         ByteBuffer data=StandardCharsets.UTF_8.encode(JSON.toJson(row)+"\n");
         try(FileChannel out=FileChannel.open(file,StandardOpenOption.CREATE,StandardOpenOption.WRITE,
