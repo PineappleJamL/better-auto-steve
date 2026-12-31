@@ -85,6 +85,7 @@ final class RemoteSchedulePlan {
         heldItems=left.claimedItems;heldFluids=left.claimedFluids;
         return left.ready;
     }
+    Map<String,Long> heldItems(){return heldItems;}
     private static void spent(Map<String,Long> held,String id,long count){
         held.computeIfPresent(id,(key,total)->total>count?total-count:null);
     }
@@ -119,6 +120,10 @@ final class RemoteSchedulePlan {
             ChainStock.View view=budget.view();
             Rules rules=new Rules(job,budget,view);
             Map<String,Long> items=new LinkedHashMap<>(view.items),fluids=new LinkedHashMap<>(view.fluids);
+            if(!job.route.catalystBindings.isEmpty()){
+                Result inputs=SerialRecipePlan.preflightProjection(job.plan,job.route,items,fluids,rules,targets);
+                rules.moldStock=CatalystPreflight.availableAfterInputs(inputs,items);
+            }
             Result checked=CarrierAllocation.calculate(stock.contents,rules.drainable,fluids,view,
                     id->view.carrierCounts.getOrDefault(id,0L),()->view.preflight(job.plan,job.route,items,fluids,rules,targets));
             if(!checked.unverified.isEmpty()){throw new IllegalStateException(checked.unverified.values().iterator().next());}
@@ -219,6 +224,7 @@ final class RemoteSchedulePlan {
 
     private final class Rules extends WorkbenchStockRules {
         final Map<String,Long> drainable=new LinkedHashMap<>();
+        Map<String,Long> moldStock;
         final Map<Integer,Map<String,String>> molds=new LinkedHashMap<>();
         private final Job job;
         private final Budget budget;
@@ -230,7 +236,7 @@ final class RemoteSchedulePlan {
         }
         @Override public Tank inputTank(SerialRoute.Node node){return budget.inputs.get(RemoteScheduleStock.fluidKey(node.fluid));}
         @Override public Map<String,Long> borrowedCatalysts(ExecutionPlan.Node recipe){
-            if(recipe.catalysts.isEmpty()){return Collections.emptyMap();}
+            if(recipe.catalysts.isEmpty()||moldStock==null){return Collections.emptyMap();}
             Map<String,Long> borrowed=new LinkedHashMap<>();
             Map<String,String> selected=new LinkedHashMap<>();
             molds.put(recipe.id,selected);
@@ -247,7 +253,7 @@ final class RemoteSchedulePlan {
                         if(actual.count<count||!candidates.contains(actual.item)){throw new IllegalStateException("模具槽已有不匹配的物品 "+actual.item);}
                         return;
                     }
-                    options.add(recipe.id,at,candidates,null,count,binding.catalystSlots.size(),view.items);
+                    options.add(recipe.id,at,candidates,null,count,binding.catalystSlots.size(),moldStock);
                     pending.add(bound);
                 });
                 if(pending.isEmpty()){continue;}

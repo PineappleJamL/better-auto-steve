@@ -9,6 +9,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.betterautosteve.inventory.GenericFluidPort.Address;
 import org.betterautosteve.inventory.GenericFluidPort.Observation;
@@ -27,6 +28,10 @@ public final class ServerFluidTransfer {
     private static final List<Integer> RESERVATIONS=Collections.nCopies(36,0);
 
     public static long move(Object player,Address point,String identity,long amount,boolean intoMachine)throws Exception {
+        return move(player,point,identity,amount,intoMachine,Collections.emptyMap());
+    }
+    public static long move(Object player,Address point,String identity,long amount,boolean intoMachine,
+            Map<String,Long> reservedItems)throws Exception {
         if(point==null||identity==null||identity.isEmpty()||amount<1){
             throw new IllegalArgumentException("缺少流体目标、身份或正数需求");
         }
@@ -59,9 +64,10 @@ public final class ServerFluidTransfer {
         Endpoint anchor=Endpoint.player(point.worldKey,point.dimension,uuid.toString(),NearbyInventoryAdapter.BACKPACK,1,0);
         GenericInventoryPort.PlayerRead search=new GenericInventoryPort(player,point.worldKey).beginBackpackSearch(anchor);
         List<Stack> bag=search.pollFresh();
+        Set<String> reserved=reservedCarriers(bag,reservedItems);
         int selected=-1,quantity=0;
         for(int slot=0;slot<36;slot++){
-            if(bag.get(slot).count==0){continue;}
+            if(bag.get(slot).count==0||reserved.contains(bag.get(slot).item)){continue;}
             Endpoint source=Endpoint.player(point.worldKey,point.dimension,anchor.playerUuid,NearbyInventoryAdapter.BACKPACK,1,slot);
             FluidCarrierSelection carrier=transfer.inspectBackpackCarrier(search,source,identity,maximum,intoMachine);
             if(carrier==null||carrier.amountMb<=quantity||!space(bag,carrier,intoMachine)){continue;}
@@ -90,6 +96,19 @@ public final class ServerFluidTransfer {
         if(!result.confirmed||result.actualMb!=quantity){throw new IllegalStateException("流体转移未确认，禁止自动重发");}
         if(intoMachine){merge(player,folder,anchor,task);}
         return result.actualMb;
+    }
+
+    // 一次只搬一件。按服务端实物汇总完整身份，保留数量之外的同种件仍可正常使用。
+    static Set<String> reservedCarriers(List<Stack> bag,Map<String,Long> reservedItems)throws Blocked {
+        if(reservedItems.isEmpty()){return Collections.emptySet();}
+        Map<String,Long> left=new LinkedHashMap<>(reservedItems);
+        for(Stack stack:bag){
+            if(stack.count>0){left.computeIfPresent(stack.item,(id,need)->need<stack.count?null:need-stack.count);}
+        }
+        for(Map.Entry<String,Long> item:left.entrySet()){
+            if(item.getValue()>0){throw new Blocked("缺料 · "+item.getKey()+" × "+item.getValue());}
+        }
+        return left.keySet();
     }
 
     static Observation select(GenericFluidPort port,Address anchor,String identity,boolean intoMachine)throws ReflectiveOperationException {

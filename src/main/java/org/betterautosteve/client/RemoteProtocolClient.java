@@ -105,6 +105,7 @@ public final class RemoteProtocolClient {
         if(!ready()||pending!=null||pendingWalk!=null||!op.serverMove()){throw new IllegalStateException("没有有效的双端搬运会话");}
         Port port=op.item==null?Port.fluid(op.fluid):Port.item(op.item);
         RemoteProtocol.Move request=new RemoteProtocol.Move(session,++serial,port,op.identity,op.amount,op.deposit(),permit);
+        request.reservedItems.putAll(op.reservedItems);
         request.acceptedTargetItems.clear();request.acceptedTargetItems.addAll(op.acceptedTargetItems);
         if(!RemoteProtocol.fits(request)){throw new IllegalStateException("搬运请求超过协议容量");}
         request.target.automaticItemSide=op.automaticItemSide;

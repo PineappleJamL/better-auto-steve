@@ -269,7 +269,7 @@ public final class RemoteStockServer {
             ServerMoveJournal log=new ServerMoveJournal(field(player,"entityUniqueID","field_96093_i"),move);
             reply.moved=move.target.kind==0
                     ?ServerItemTransfer.move(player,p.endpoint(),move.identity,move.amount,move.deposit,move.acceptedTargetItems,move.target.automaticItemSide,log::beforeItem)
-                    :ServerFluidTransfer.move(player,p.address(),move.identity,move.amount,move.deposit);
+                    :ServerFluidTransfer.move(player,p.address(),move.identity,move.amount,move.deposit,move.reservedItems);
             if(reply.moved<0||reply.moved>move.amount){throw new IllegalStateException("搬运数量异常");}
             log.confirm(reply.moved);
             TransferObservation.capture(player,move,reply);

@@ -220,7 +220,12 @@ final class RemoteScheduleBatch {
     boolean collecting(){return collecting;}
     boolean done(){return collecting&&outputs.isEmpty()&&returns.isEmpty();}
     String label(){return recipe.output;}
-    RemoteOp next(long tick){
+    RemoteOp next(long tick,Map<String,Long> held){
+        RemoteOp op=choose(tick,held);
+        if(op!=null&&op.fluid!=null&&op.write()){op.reservedItems=stock.protectedBag(held);}
+        return op;
+    }
+    private RemoteOp choose(long tick,Map<String,Long> held){
         if(!collecting){
             if(!feed.isEmpty()){
                 RemoteOp op=feed.peek();
@@ -233,8 +238,9 @@ final class RemoteScheduleBatch {
                 }else if(op.kind!=Kind.CIRCUIT){
                     boolean fluid=op.kind==Kind.FLUID_FEED;
                     Map<String,Long> bag=stock.carried();
+                    if(fluid){stock.protectedBag(held).forEach((id,count)->bag.compute(id,(key,n)->Math.subtractExact(n,count)));}
                     long left=op.amount-(fluid?stock.fluids(bag,true):bag).getOrDefault(op.identity,0L);
-                    if(left>0){return stock.take(op.identity,fluid,left);}
+                    if(left>0){return stock.take(op.identity,fluid,left,held);}
                 }
                 // 取齐实际原料后再到站复核模具。包括预装和本轮借用的模具，不把输入槽当作来源。
                 if((op.kind==Kind.FEED||op.kind==Kind.FLUID_FEED)&&checkedMolds<molds.size()){

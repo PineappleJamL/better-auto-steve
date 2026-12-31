@@ -21,6 +21,7 @@ final class RemoteOp {
     final long amount;
     final WorkbenchSelection recipe;
     final List<String> acceptedTargetItems;
+    Map<String,Long> reservedItems=Collections.emptyMap();
     final List<Integer> readSlots,catalystSlots;
 
     RemoteOp(Kind kind,Endpoint item,GenericFluidPort.Address fluid,String identity,long amount,WorkbenchSelection recipe){

@@ -43,10 +43,15 @@ final class CatalystPreflight {
             }
             if(result.runs.getOrDefault(stage.recipe.id,0L)>0){remaining.add(stage);}
         }
+        available.putAll(availableAfterInputs(result,inventory));
+    }
+    static Map<String,Long> availableAfterInputs(SerialRecipePlan.Result result,Map<String,Long> inventory){
+        Map<String,Long> free=new LinkedHashMap<>();
         inventory.forEach((id,count)->{
             long spent=result.committedItems.getOrDefault(id,0L)-result.retained(id,false);
-            available.put(id,Math.max(0,count-spent));
+            free.put(id,Math.max(0,count-spent));
         });
+        return free;
     }
     // 每组的槽位已绑定同一台机器。仅重排现场读取，候选分配和缺料清单仍按原配方顺序。
     void orderFrom(Endpoint origin){

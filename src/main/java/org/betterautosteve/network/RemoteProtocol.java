@@ -13,12 +13,14 @@ import org.betterautosteve.task.TaskConfiguration.Endpoint;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.LinkedHashMap;
 import java.nio.charset.StandardCharsets;
 
 /** 双端库存与近距物流。准备只核实目标，提交仅消费同一会话的一次许可。 */
 public final class RemoteProtocol {
-    public static final int VERSION=5;
-    public static final String CHANNEL="bas-stock-v5";
+    public static final int VERSION=6;
+    public static final String CHANNEL="bas-stock-v6";
     private static final class Channel { static final SimpleNetworkWrapper VALUE=NetworkRegistry.INSTANCE.newSimpleChannel(CHANNEL); }
     public static SimpleNetworkWrapper network(){return Channel.VALUE;}
     public interface Receiver {void accept(Object handler,IMessage message);}
@@ -173,6 +175,7 @@ public final class RemoteProtocol {
         public boolean deposit;
         public long amount,permit;
         public final List<String> acceptedTargetItems=new ArrayList<>();
+        public final Map<String,Long> reservedItems=new LinkedHashMap<>();
         public Move(){}
         public Move(long session,long id,Port port,String identity,long amount,boolean deposit,long permit){
             target.session=session;target.requestId=id;target.port=port;
@@ -187,6 +190,10 @@ public final class RemoteProtocol {
                         ||new java.util.HashSet<>(acceptedTargetItems).size()!=acceptedTargetItems.size()){return false;}
                 for(String item:acceptedTargetItems){if(item==null||item.isEmpty()){return false;}}
             }else if(!acceptedTargetItems.isEmpty()){return false;}
+            if(reservedItems.size()>36||target.kind!=1&&!reservedItems.isEmpty()){return false;}
+            for(Map.Entry<String,Long> item:reservedItems.entrySet()){
+                if(item.getKey()==null||item.getKey().isEmpty()||item.getValue()==null||item.getValue()<=0){return false;}
+            }
             return target.survey==0&&!target.onSite&&target.kind!=2&&target.valid()&&target.catalysts.isEmpty()&&target.input==null&&target.slots.size()<=1&&identity!=null&&!identity.isEmpty()
                     &&amount>0&&permit>=0&&permit<target.requestId;
         }
@@ -194,17 +201,28 @@ public final class RemoteProtocol {
             return prepared!=null&&prepared.permit==0&&permit==prepared.target.requestId
                     &&target.session==prepared.target.session&&target.port.equals(prepared.target.port)
                     &&target.automaticItemSide==prepared.target.automaticItemSide&&acceptedTargetItems.equals(prepared.acceptedTargetItems)
+                    &&reservedItems.equals(prepared.reservedItems)
                     &&deposit==prepared.deposit&&amount==prepared.amount&&identity.equals(prepared.identity);
         }
         public void fromBytes(ByteBuf b){
             target.fromBytes(b);identity=readText(b);amount=b.readLong();deposit=b.readBoolean();permit=b.readLong();
             int count=bounded(b.readInt(),0,64);
             for(int i=0;i<count;i++){acceptedTargetItems.add(readText(b));}
+            int reserved=bounded(b.readInt(),0,36);
+            for(int i=0;i<reserved;i++){
+                String item=readText(b);
+                long held=b.readLong();
+                if(item.isEmpty()||held<=0||reservedItems.putIfAbsent(item,held)!=null){
+                    throw new IllegalArgumentException("整件保留身份或数量无效");
+                }
+            }
         }
         public void toBytes(ByteBuf b){
             target.toBytes(b);writeText(b,identity);b.writeLong(amount);b.writeBoolean(deposit);b.writeLong(permit);
             b.writeInt(bounded(acceptedTargetItems.size(),0,64));
             for(String item:acceptedTargetItems){writeText(b,item);}
+            b.writeInt(bounded(reservedItems.size(),0,36));
+            reservedItems.forEach((item,held)->{writeText(b,item);b.writeLong(held);});
         }
     }
     public static final class Moved implements IMessage {

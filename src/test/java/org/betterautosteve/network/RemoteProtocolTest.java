@@ -70,7 +70,45 @@ public final class RemoteProtocolTest {
         check(copySnapshot.rows.get(0).contents.partial&&copySnapshot.rows.get(0).contents.amountMb==1000,"携液内容往返");
         snapshot.reason=new String(new char[31000]);
         check(!RemoteProtocol.fits(snapshot),"超长回执不能发送或截断");
-        System.out.println("RemoteProtocolTest: 19 checks passed");
+        reservations(probe.port,port);
+        System.out.println("RemoteProtocolTest passed");
+    }
+    private static void reservations(RemoteProtocol.Port fluid,RemoteProtocol.Port item){
+        check(RemoteProtocol.VERSION==6&&RemoteProtocol.CHANNEL.equals("bas-stock-v6"),"旧协议不能忽略载体预留");
+        RemoteProtocol.Move prepare=new RemoteProtocol.Move(93,10,fluid,"5:water:null",500,true,0);
+        prepare.reservedItems.put("cell",1L);
+        RemoteProtocol.Move copy=new RemoteProtocol.Move();roundTrip(prepare,copy);
+        check(copy.valid()&&copy.reservedItems.equals(prepare.reservedItems),"整件保留应完整往返");
+        RemoteProtocol.Move commit=new RemoteProtocol.Move(93,11,fluid,"5:water:null",500,true,10);
+        check(!commit.commits(copy),"提交不能删除保留");
+        commit.reservedItems.put("cell",2L);
+        check(!commit.commits(copy),"提交不能更改保留量");
+        commit.reservedItems.put("cell",1L);
+        check(commit.valid()&&commit.commits(copy),"保留与准备一致时允许提交");
+        RemoteProtocol.Move take=new RemoteProtocol.Move(93,12,fluid,"5:water:null",500,false,0);
+        take.reservedItems.put("empty",1L);
+        check(take.valid(),"取液也应保护整件");
+        RemoteProtocol.Move ore=new RemoteProtocol.Move(93,13,item,"ore",1,false,0);
+        ore.reservedItems.put("cell",1L);
+        check(!ore.valid(),"物品搬运不允许附带载体保留");
+        prepare.reservedItems.put("cell",0L);
+        check(!prepare.valid(),"保留量必须为正");
+        prepare.reservedItems.clear();prepare.reservedItems.put("",1L);
+        check(!prepare.valid(),"不可保留空身份");
+        prepare.reservedItems.clear();
+        for(int i=0;i<36;i++){prepare.reservedItems.put("cell"+i,1L);}
+        check(prepare.valid(),"36 个主背包槽均可受保护");
+        prepare.reservedItems.put("cell36",1L);
+        check(!prepare.valid()&&!RemoteProtocol.fits(prepare),"预留身份不能超过主背包容量");
+        ByteBuf buffer=Unpooled.buffer();
+        try{
+            copy.toBytes(buffer);
+            int entry=4+4+8;
+            buffer.setInt(buffer.writerIndex()-entry-4,2);
+            buffer.writeInt(4).writeBytes(new byte[]{99,101,108,108}).writeLong(2L);
+            try{new RemoteProtocol.Move().fromBytes(buffer);throw new AssertionError("重复保留身份不能覆盖");}
+            catch(IllegalArgumentException expected){/* 拒绝重复键。 */}
+        }finally{buffer.release();}
     }
     private static void roundTrip(cpw.mods.fml.common.network.simpleimpl.IMessage from,cpw.mods.fml.common.network.simpleimpl.IMessage to){ByteBuf buffer=Unpooled.buffer();from.toBytes(buffer);to.fromBytes(buffer);}
     private static void check(boolean value,String message){if(!value){throw new AssertionError(message);}}

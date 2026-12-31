@@ -22,6 +22,19 @@ public final class ServerFluidTransferTest {
     private ServerFluidTransferTest(){}
 
     public static void main(String[] args)throws Exception {
+        List<Stack> cells=new ArrayList<>(Collections.nCopies(36,EMPTY));
+        cells.set(0,new Stack("A",1,64,64));cells.set(1,new Stack("B",1,64,64));
+        check(ServerFluidTransfer.reservedCarriers(cells,Collections.singletonMap("A",1L)).equals(Collections.singleton("A")),
+                "整件 A 预留时不能先排 A，B 仍可用");
+        cells.set(3,new Stack("A",2,64,64));
+        check(ServerFluidTransfer.reservedCarriers(cells,Collections.singletonMap("A",2L)).isEmpty(),
+                "按同身份全部背包槽汇总，多出的一件可以搬运");
+        check(ServerFluidTransfer.reservedCarriers(cells,Collections.singletonMap("A",3L)).contains("A"),
+                "保留恰等于全背包库存时不能用该载体");
+        try{
+            ServerFluidTransfer.reservedCarriers(cells,Collections.singletonMap("A",4L));
+            throw new AssertionError("预约后整件消失时须在搬运前停止");
+        }catch(ServerFluidTransfer.Blocked blocked){check(blocked.getMessage().contains("A × 1"),"应报告缺料数量");}
         Access access=new Access();
         GenericFluidPort port=new GenericFluidPort(access,"world");
         check(ServerFluidTransfer.limit(port.capture(access.address,WATER,true),2000,true)==300,"注液只认输入罐余量");

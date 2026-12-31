@@ -235,7 +235,21 @@ final class RemoteScheduleStock {
         return result;
     }
 
+    // 先按整件总需求扣仓储，再确定主背包中必须保留的件数。只把当前实有身份发送给服务端。
+    Map<String,Long> protectedBag(Map<String,Long> held){
+        Map<String,Long> bag=carried(),total=items(),reserved=new LinkedHashMap<>();
+        bag.forEach((id,n)->{
+            long keep=held.getOrDefault(id,0L)-(total.get(id)-n);
+            if(keep>0){reserved.put(id,keep);}
+        });
+        return Collections.unmodifiableMap(reserved);
+    }
     RemoteOp take(String id,boolean fluid,long amount){
+        return take(id,fluid,amount,Collections.emptyMap());
+    }
+    RemoteOp take(String id,boolean fluid,long amount,Map<String,Long> held){
+        Map<String,Long> total=fluid?items():Collections.emptyMap();
+        Map<String,Long> bag=fluid?carried():Collections.emptyMap();
         for(Endpoint at:sources.values()){
             Stack stack=source(at);
             if(stack==null||stack.count==0){continue;}
@@ -247,7 +261,8 @@ final class RemoteScheduleStock {
             if(fluid&&carrier!=null&&id.equals(carrier.identity)&&(carrier.partial||carrier.amountMb<=amount)){
                 // 可部分排液的容器按件向上取整，实际注液仍只允许本次缺量，余液留在背包。
                 long count=carrier.partial?1+(amount-1)/carrier.amountMb:amount/carrier.amountMb;
-                return RemoteOp.take(from,stack.item,Math.min(stack.count,count),machine);
+                long free=total.get(stack.item)-held.getOrDefault(stack.item,0L)-bag.getOrDefault(stack.item,0L);
+                if(free>0){return RemoteOp.take(from,stack.item,Math.min(free,Math.min(stack.count,count)),machine);}
             }
         }
         if(fluid){

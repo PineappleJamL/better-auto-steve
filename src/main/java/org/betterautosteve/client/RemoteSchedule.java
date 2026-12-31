@@ -97,14 +97,14 @@ final class RemoteSchedule {
             }
             ready.addAll(deferred);
             if(current!=null){
-                pending=current.next(tick);
+                pending=current.next(tick,plan.heldItems());
                 status=(current.collecting()?"收货 · ":"准备配方 · ")+current.label();
                 if(pending==null){yieldBatch();}
                 return pending;
             }
             for(int i=waiting.size();i>0;i--){
                 current=waiting.removeFirst();
-                pending=current.next(tick);
+                pending=current.next(tick,plan.heldItems());
                 if(pending!=null){status="收货或归还模具 · "+current.label();return pending;}
                 yieldBatch();
             }

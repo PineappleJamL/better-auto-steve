@@ -363,6 +363,42 @@ public final class RemoteScheduleTest {
                 .withRecipes(new SerialRecipeConfiguration(Collections.singletonList(group)));
         return new Job(scope(0),plan,route,null,StationBindings.empty(plan,"world","episode",PLAYER,0),null);
     }
+    private static void protectCarrier(boolean stored){
+        String water="5:water:null";
+        Address tank=new Address("world",0,2,4,1,1);
+        ExecutionPlan.Node recipe=new ExecutionPlan.Node(0,"mixed","plate",1,1,Collections.singletonMap("cell",1L),
+                Collections.emptyMap(),Collections.singletonMap(water,500L),Collections.emptyList(),true);
+        Map<String,Capacity> limits=new LinkedHashMap<>();
+        limits.put(SerialRecipeConfiguration.itemKey(at(2,0),"cell"),Capacity.item(64,64));
+        limits.put(SerialRecipeConfiguration.itemKey(at(2,1),"plate"),Capacity.item(64,64));
+        limits.put(SerialRecipeConfiguration.fluidKey(tank,water),Capacity.fluid(4000));
+        Job main=machine(recipe,Arrays.asList(new SerialRoute.Node("wet",SerialRoute.Kind.FLUID_INPUT,water,500,null,tank),
+                new SerialRoute.Node("in",SerialRoute.Kind.ITEM_INPUT,"cell",1,at(2,0),null),
+                new SerialRoute.Node("out",SerialRoute.Kind.ITEM_OUTPUT,"plate",1,at(2,1),null)),limits);
+        StationBindings stations=main.stations.putStorageContainer(at(10,0),2,Collections.singletonList(0));
+        RemoteSchedule schedule=start(new Job(main.scope,main.plan,main.route,null,stations,null));
+        Map<String,Contents> samples=new LinkedHashMap<>();
+        samples.put("cell",new Contents(water,500,true));samples.put("other",new Contents(water,500,true));
+        boolean fetched=!stored;
+        for(int i=0;i<10;i++){
+            RemoteOp op=next(schedule);
+            if(op.kind==Kind.FLUID_FEED){
+                check(fetched&&op.reservedItems.equals(Collections.singletonMap("cell",1L)),"注液必须在写前排除已预留整件");
+                schedule.accept(ok(500,stack("cell",1),stack("empty",1)));
+                check(next(schedule).kind==Kind.FEED,"预留容器仍可整件投入");return;
+            }
+            if(op.kind==Kind.TAKE){
+                check(!fetched&&"other".equals(op.identity),"只可补取未预留载体");
+                fetched=true;
+            }else{check(!op.write(),"不得先执行其它投料");}
+            schedule.accept(new RemoteOp.Result(fetched?Arrays.asList(stack("cell",1),stack("other",1)):
+                    Collections.singletonList(stack("cell",1)),op.item==null?Collections.emptyMap():
+                    Collections.singletonMap(op.item.slot,op.x()==10&&!fetched?stack("other",1):stack(null,0)),
+                    Collections.emptyMap(),samples,op.write()?1:0,null,
+                    op.fluid==tank?Tank.fromIdentity(null,0,4000):null));
+        }
+        throw new AssertionError("没有发出受保护的注液请求");
+    }
     private static void wholeCarrier(boolean enough){
         String water="5:water:null";
         Address tank=new Address("world",0,2,4,1,1);
@@ -503,12 +539,12 @@ public final class RemoteScheduleTest {
         Constructor<Tank> constructor=Tank.class.getDeclaredConstructor(String.class,String.class,int.class,int.class);
         constructor.setAccessible(true);return constructor.newInstance(name,"null",amount,4000);
     }
-    private static void competingMolds(){
+    private static void competingMolds(boolean rawCandidate){
         Endpoint first=Endpoint.inventory("world",0,8,4,0,4,0,1),second=first.inventorySlot(4,1,1);
         Endpoint input=first.inventorySlot(4,2,1),out=first.inventorySlot(4,3,1);
         Map<String,Long> molds=new LinkedHashMap<>();molds.put("wide",1L);molds.put("narrow",1L);
         Map<String,List<String>> alternatives=new LinkedHashMap<>();
-        alternatives.put("wide",Arrays.asList("wide","shared","other"));
+        alternatives.put("wide",Arrays.asList("wide",rawCandidate?"kept":"shared","other"));
         alternatives.put("narrow",Arrays.asList("narrow","shared"));
         ExecutionPlan.Node recipe=new ExecutionPlan.Node(0,"press","made",1,1,Collections.singletonMap("raw",1L),
                 Collections.emptyMap(),Collections.emptyMap(),Collections.emptyList(),true,ExecutionPlan.OutputKind.ITEM_COUNT,
@@ -523,16 +559,18 @@ public final class RemoteScheduleTest {
         Map<String,Endpoint> slots=new LinkedHashMap<>();slots.put("wide",first);slots.put("narrow",second);
         SerialRoute route=base.route.withCatalystBindings(Collections.singletonList(
                 CatalystRouteBindings.Binding.forSlots(0,"press",slots,"setup")));
-        RemoteSchedule schedule=start(new Job(base.scope,base.plan,route,null,base.stations,null));
-        check(next(schedule).kind==Kind.BAG,"模具树先核目标背包");schedule.accept(ok(0));
+        ExecutionPlan plan=rawCandidate?ExecutionPlan.compile("kept-root",Collections.singletonList(recipe),Arrays.asList(0,1),
+                Collections.singletonMap(1,"kept"),Collections.singletonMap(1,1L)):base.plan;
+        RemoteSchedule schedule=start(new Job(base.scope,plan,route,null,null,null));
+        if(!rawCandidate){check(next(schedule).kind==Kind.BAG,"模具树先核目标背包");schedule.accept(ok(0));}
         Map<Integer,Stack> empty=new LinkedHashMap<>();
         for(int slot:next(schedule).readSlots){empty.put(slot,stack(null,0));}
         schedule.accept(answer(0,empty,null));
         check(next(schedule).kind==Kind.BAG,"复核背包");
-        schedule.accept(ok(0,stack("raw",1),stack("shared",1),stack("other",1)));
+        schedule.accept(ok(0,stack("raw",1),stack("shared",1),stack("other",1),stack("kept",1)));
         RemoteOp wide=next(schedule);
-        check(wide.kind==Kind.INSTALL&&"other".equals(wide.identity),"宽槽不能抢走窄槽唯一模具");
-        schedule.accept(ok(1,stack("raw",1),stack("shared",1)));
+        check(wide.kind==Kind.INSTALL&&"other".equals(wide.identity),"宽槽不能抢走保留成品或窄槽唯一模具");
+        schedule.accept(ok(1,stack("raw",1),stack("shared",1),stack("kept",1)));
         RemoteOp narrow=next(schedule);
         check(narrow.kind==Kind.INSTALL&&"shared".equals(narrow.identity),"窄槽使用保留的模具");
     }
@@ -624,7 +662,7 @@ public final class RemoteScheduleTest {
     public static void main(String[] args)throws Exception{
         wholeTaskShortage(false);wholeTaskShortage(true);outputPermissions();sharedSlot();earlyGoal();earlyFluidGoal();partialCarrier();stalledBatch();
         unavailable(true,false);unavailable(false,false);unavailable(false,true);
-        parallel(false);parallel(true);supply();workbench();wholeCarrier(false);wholeCarrier(true);fluid(false);fluid(true);fluidSides();competingMolds();catalyst(true);catalyst(false);candidatePool();
+        parallel(false);parallel(true);supply();workbench();protectCarrier(false);protectCarrier(true);wholeCarrier(false);wholeCarrier(true);fluid(false);fluid(true);fluidSides();competingMolds(true);competingMolds(false);catalyst(true);catalyst(false);candidatePool();
         System.out.println("RemoteScheduleTest passed");
     }
 }
