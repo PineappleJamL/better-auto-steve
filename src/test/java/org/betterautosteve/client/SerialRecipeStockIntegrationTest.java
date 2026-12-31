@@ -693,6 +693,7 @@ public final class SerialRecipeStockIntegrationTest {
                         Arrays.asList(steel,ash),Collections.emptyList())))).withRecipes(new SerialRecipeConfiguration(
                         Collections.singletonList(new SerialRecipeConfiguration.Group(0,recipe.recipeKey,
                                 Arrays.asList("in","out"),capacities,output,Collections.emptyMap()))));
+        RemoteScheduleTest.incidental(new ChainPreflight.Job("main",plan,route,null,null,null));
         SerialRecipePlan.Result preflight=SerialRecipePlan.preflight(plan,route,Collections.singletonMap("ore",8L),Collections.emptyMap());
         check(preflight.incidentalBatches.equals(Collections.singletonList(0))&&preflight.missing.size()==1&&"ash".equals(preflight.missing.get(0).identity)
                 &&preflight.runs.equals(Collections.singletonMap(0,1L)),"只允许已需的炼钢批，灰烬始终是实物缺口");

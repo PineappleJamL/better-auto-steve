@@ -76,7 +76,9 @@ final class RemoteSchedulePlan {
         }
     }
     private Map<String,Long> physicalItems,physicalTanks,heldItems,heldFluids;
-    List<RemoteScheduleBatch> batches(Job root){
+    private Map<Integer,Long> incidentalRunsLeft;
+    List<RemoteScheduleBatch> batches(Job root,Map<Integer,Long> incidentalRunsLeft){
+        this.incidentalRunsLeft=incidentalRunsLeft;
         physicalItems=stock.items();
         physicalTanks=stock.fluids(Collections.emptyMap(),false);
         Budget left=inspect(root,0,new Budget());
@@ -122,22 +124,34 @@ final class RemoteSchedulePlan {
             if(!checked.unverified.isEmpty()){throw new IllegalStateException(checked.unverified.values().iterator().next());}
             if(!checked.capacityIssues.isEmpty()){throw new IllegalStateException("配方 "+(checked.capacityIssues.get(0).recipeId+1)+" 的绑定容量不足");}
             if(checked.dependencyFailure!=null){throw new IllegalStateException(checked.dependencyFailure.getMessage());}
-            if(checked.missing.isEmpty()){
+            int incidental=job.target==null?checked.incidentalBatches.stream()
+                    .filter(id->incidentalRunsLeft.getOrDefault(id,1L)>0).findFirst().orElse(-1):-1;
+            if(checked.missing.isEmpty()||incidental>=0){
                 Result actual=SerialRecipePlan.calculate(job.plan,job.route,items,fluids,rules,targets);
-                if(!actual.missing.isEmpty()){throw new IllegalStateException("预检与实际配方缺口不一致");}
+                if(!actual.missing.isEmpty()&&!actual.incidentalBatches.contains(incidental)){
+                    throw new IllegalStateException("预检与实际配方缺口不一致");
+                }
                 for(Map.Entry<Integer,Long> entry:actual.runs.entrySet()){
                     int id=entry.getKey();
+                    if(incidental>=0&&id!=incidental){continue;}
                     WorkbenchSelection bench=rules.benches.get(id);
-                    Batch batch=batch(job,actual,id,bench==null?entry.getValue():1);
+                    long runs=bench==null?entry.getValue():1;
+                    if(incidental>=0){runs=Math.min(runs,incidentalRunsLeft.getOrDefault(id,runs));}
+                    Batch batch=batch(job,actual,id,runs);
                     if(batch==null){continue;}
                     RemoteScheduleBatch step=new RemoteScheduleBatch(job,batch,bench,stock,actual,items);
                     if(!step.available(items,fluids)){continue;}
                     // 同一机器的批次保留到前批收齐后再启动。丢弃会漏执行已配置分支。
+                    if(incidental>=0){
+                        incidentalRunsLeft.put(id,incidentalRunsLeft.getOrDefault(id,entry.getValue())-batch.runs);
+                        step.incidental(batch,actual.missing);
+                    }
                     budget.ready.add(step);
                     if(budget.ready.size()>=16){break;}
                 }
             }
             budget.reserve(job,checked,view);
+            if(incidental>=0&&!budget.ready.isEmpty()){return budget;}
             for(SerialRecipePlan.Missing need:checked.supplyMissing){
                 budget=supply(job,checked,need,budget);
             }

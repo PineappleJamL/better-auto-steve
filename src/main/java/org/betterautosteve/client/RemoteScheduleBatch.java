@@ -42,7 +42,7 @@ final class RemoteScheduleBatch {
         final List<String> identities;
         int cursor;
         long remaining,collectible=-1;
-        boolean retryGrowth;
+        boolean retryGrowth,optional;
         Output(List<Endpoint> items,List<Address> fluids,String id,long amount){
             this(items,fluids,Collections.singletonList(id),amount);
         }
@@ -177,6 +177,25 @@ final class RemoteScheduleBatch {
         return new RemoteOp(Kind.FEED,node.item,null,node.identity,amount,null);
     }
 
+    // 仅主树已需的正常批次才可能顺带掉落副产物。收完保证产物后只核对一次已配置的收货范围。
+    void incidental(SerialRecipePlan.Batch batch,List<SerialRecipePlan.Missing> missing){
+        Map<String,Endpoint> ports=new LinkedHashMap<>();
+        for(Node node:batch.nodes){
+            if(node.kind==SerialRoute.Kind.ITEM_OUTPUT){ports.putIfAbsent(node.item.stockSlotId(),node.item);}
+            if(node.kind.collection()){
+                for(Endpoint slot:node.collection.itemSlots){ports.putIfAbsent(slot.stockSlotId(),slot);}
+            }
+        }
+        if(ports.isEmpty()){return;}
+        Set<String> checked=new HashSet<>();
+        for(SerialRecipePlan.Missing need:missing){
+            if(need.fluid||!recipe.optionalItemsPerRun.containsKey(need.identity)||!checked.add(need.identity)){continue;}
+            Output extra=new Output(new ArrayList<>(ports.values()),Collections.emptyList(),need.identity,need.amount);
+            extra.optional=true;
+            outputs.add(extra);
+        }
+    }
+
     private long required(SerialRecipePlan.Batch batch,Node n,String identity,long count){
         return n.id.equals(batch.chanceCollectionId)&&recipe.output.equals(identity)?batch.guaranteedPrimaryItems:count;
     }
@@ -264,7 +283,9 @@ final class RemoteScheduleBatch {
             output.collectible=-1;output.retryGrowth=false;
             output.remaining-=Math.min(output.remaining,result.moved);
             if(output.remaining>0){
-                if(result.moved==0){
+                if(output.optional){
+                    if(!output.advance()){outputs.addFirst(output);}
+                }else if(result.moved==0){
                     boolean wrapped=output.advance();
                     if(wrapped){outputs.addLast(output);}else{outputs.addFirst(output);}
                     if(wrapped&&++polls>=outputs.size()){polls=0;retryAt=tick+20;}

@@ -129,6 +129,44 @@ public final class RemoteScheduleTest {
         stock.update(store,answer(0,Collections.singletonMap(0,stack("iron",1)),null));
         check(stock.items().get("iron")==1&&!stock.take("iron",false,1).automaticItemSide,"整仓授权保持原始访问路径");
     }
+    static void incidental(Job main){
+        for(int variant=0;variant<3;variant++){
+            RemoteSchedule schedule=start(main);
+            RemoteOp ports=next(schedule);
+            check(ports.kind==Kind.READ&&ports.readSlots.equals(Arrays.asList(1,2)),"先核已配置钢和副产物槽");
+            Map<Integer,Stack> slots=new LinkedHashMap<>();
+            slots.put(1,stack(null,0));slots.put(2,stack(null,0));
+            schedule.accept(answer(0,slots,null));
+            check(next(schedule).kind==Kind.BAG,"补查背包");
+            if(variant==2){
+                schedule.accept(ok(0,stack("steel",1),stack("ore",8)));
+                try{schedule.next();throw new AssertionError("不能为灰烬重新炼钢");}
+                catch(IllegalStateException stopped){check(stopped.getMessage().contains("ash"),stopped.toString());}
+                continue;
+            }
+            schedule.accept(ok(0,stack("ore",8)));
+            RemoteOp first=next(schedule);
+            check(first.kind==Kind.FEED&&first.amount==1,"只投原计划的一份钢");
+            schedule.accept(ok(1,stack("ore",7)));
+            RemoteOp collect=next(schedule);
+            check(collect.kind==Kind.COLLECT&&"steel".equals(collect.identity),"先收实产钢");
+            schedule.accept(ok(1,stack("ore",7),stack("steel",1)));
+            boolean ash=false;
+            for(int i=0;i<4;i++){
+                RemoteOp op;
+                try{op=schedule.next();}
+                catch(IllegalStateException stop){
+                    check(variant==0&&stop.getMessage().contains("ash"),stop.toString());break;
+                }
+                if(op==null){break;}
+                check(op.kind==Kind.COLLECT&&"ash".equals(op.identity),"副产物只核原收货范围，不得重投");
+                ash=variant==1&&op.item.slot==2;
+                schedule.accept(ash?ok(1,stack("ore",7),stack("steel",1),stack("ash",1)):
+                        ok(0,stack("ore",7),stack("steel",1)));
+            }
+            check(variant==1?ash&&schedule.done():!schedule.done()&&schedule.next()==null,"有灰按实收，没有则整单停");
+        }
+    }
     private static void sharedSlot(){
         Job main=job(0,new int[]{2},new String[]{"iron"},new String[]{"plate"});
         Endpoint store=Endpoint.inventory("world",0,2,4,1,2,0,3);

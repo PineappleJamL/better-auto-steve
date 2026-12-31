@@ -11,6 +11,7 @@ import org.betterautosteve.task.SupplyLink;
 /** 联机调度只接收已核实的窗口回执。未收齐的批次保留在队列中，不能再次参与投料规划。 */
 final class RemoteSchedule {
     private final Job root;
+    private final Map<Integer,Long> incidentalRunsLeft=new LinkedHashMap<>();
     private final Map<String,Long> goals=new LinkedHashMap<>();
     private final boolean fluidGoals;
     private final RemoteScheduleStock stock;
@@ -76,7 +77,7 @@ final class RemoteSchedule {
                 // 上一批已收齐，后续批次必须按新回执重算。旧候选失去实物时不能陷入等待零批次。
                 ready.clear();
                 plan=new RemoteSchedulePlan(stock,links,choices);
-                ready.addAll(plan.batches(root));
+                ready.addAll(plan.batches(root,incidentalRunsLeft));
                 planned=true;
                 if(ready.isEmpty()){done=true;status="目标已满足";return null;}
             }
@@ -124,7 +125,7 @@ final class RemoteSchedule {
                 if(current.collecting()){yieldBatch();}
                 // 合成可能改变工具身份和容器。放弃旧分配，收齐已投批次后再按新背包计算。
                 if(pending.kind==RemoteOp.Kind.CRAFT){ready.clear();}
-                if(pending.write()){plan.confirm(pending,result);}
+                plan.confirm(pending,result);
             }
             pending=null;
             if(finished){planned=false;}
