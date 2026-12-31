@@ -5820,7 +5820,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         return grid;
     }
 
-    private static long guaranteedReturn(List<Stack> returns,String identity){
+    static long guaranteedReturn(List<Stack> returns,String identity){
         long count=0;
         for(Stack returned:returns){
             if(!identity.equals(returned.item)){continue;}

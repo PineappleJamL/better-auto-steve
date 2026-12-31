@@ -58,7 +58,8 @@ public final class RemoteActionsTest {
         RemoteActions.checkFixedReturns(expected,Collections.singletonMap("bucket",1L));
         RemoteActions.checkFixedReturns(buckets,Collections.singletonMap("bucket",2L));
         RemoteActions.checkFixedReturns(Collections.singletonList(bucket),Collections.emptyMap());
-        for(List<Stack> invalid:Arrays.asList(buckets,Collections.singletonList(electric),
+        RemoteActions.checkFixedReturns(buckets,Collections.singletonMap("bucket",1L));
+        for(List<Stack> invalid:Arrays.asList(Collections.singletonList(electric),
                 Collections.singletonList(charged.withAlternativeReturn(bucket)))){
             try{
                 RemoteActions.checkFixedReturns(invalid,Collections.singletonMap("bucket",1L));

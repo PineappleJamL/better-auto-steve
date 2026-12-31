@@ -370,16 +370,7 @@ final class RemoteActions {
     }
     static void checkFixedReturns(List<Stack> returns,Map<String,Long> required){
         required.forEach((id,count)->{
-            long total=0;
-            for(Stack stack:returns){
-                int n=id.equals(stack.item)?stack.count:0;
-                Stack alternative=stack.alternativeReturn;
-                if(alternative!=null){
-                    require(n==(id.equals(alternative.item)?alternative.count:0),"合成固定返还物数量不确定");
-                }
-                total+=n;
-            }
-            require(total==count,"合成固定返还物数量不符");
+            require(SerialRouteWorldPort.guaranteedReturn(returns,id)>=count,"合成固定返还物数量不足");
         });
     }
     // 原生取出可能直接把返还物放入背包，也可能留在格内。只冻结已核实的实际分支，收齐后再核一次。
