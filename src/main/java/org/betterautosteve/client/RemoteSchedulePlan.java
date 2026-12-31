@@ -33,21 +33,30 @@ final class RemoteSchedulePlan {
         this.stock=stock;this.links=links;this.choices=choices;
     }
 
-    private static final class Budget {
-        final Map<String,Long> items,fluids;
+    private final class Budget {
+        final ChainStock ledger;
+        final Map<String,Long> claimedItems=new LinkedHashMap<>(),claimedFluids=new LinkedHashMap<>();
         final Map<String,Tank> inputs;
         final Map<SupplyLink,Long> surplus=new LinkedHashMap<>();
         final List<RemoteScheduleBatch> ready=new ArrayList<>();
-        Budget(RemoteScheduleStock stock){
-            items=stock.items();fluids=stock.fluids(items,false);inputs=new LinkedHashMap<>(stock.inputs);
+        Budget(){
+            ledger=new ChainStock();inputs=new LinkedHashMap<>(stock.inputs);
         }
         Budget(Budget source){
-            items=new LinkedHashMap<>(source.items);fluids=new LinkedHashMap<>(source.fluids);
+            ledger=source.ledger.copy();
+            claimedItems.putAll(source.claimedItems);claimedFluids.putAll(source.claimedFluids);
             inputs=new LinkedHashMap<>(source.inputs);surplus.putAll(source.surplus);ready.addAll(source.ready);
         }
-        void reserve(Job job,Result result){
-            items.replaceAll((id,total)->result.unassigned(id,false));
-            fluids.replaceAll((id,total)->result.unassigned(id,true));
+        ChainStock.View view(){
+            ChainStock.View view=new ChainStock.View(ledger);
+            physicalItems.forEach((id,count)->view.item(ledger,"item:"+id,id,count,stock.contents.get(id)));
+            physicalTanks.forEach((id,count)->view.tank(ledger,"tank:"+id,id,count));
+            return view;
+        }
+        void reserve(Job job,Result result,ChainStock.View view){
+            view.commitSources(ledger,result);
+            result.committedItems.forEach((id,n)->claim(id,false,n-view.reused(result,id,false)));
+            result.committedFluids.forEach((id,n)->claim(id,true,n-view.reused(result,id,true)));
             for(SerialRoute.Node node:job.route.nodes){
                 long used=result.inputFluidCredits.getOrDefault(node.id,0L);
                 if(used>0){
@@ -62,21 +71,17 @@ final class RemoteSchedulePlan {
                 }
             }
         }
+        void claim(String id,boolean fluid,long amount){
+            if(amount>0){(fluid?claimedFluids:claimedItems).merge(id,amount,Math::addExact);}
+        }
     }
-    // 只保留单人配方预检已经占用的实物。未产出的物品、暂借模具和规划余量不作新库存。
-    private final Map<String,Long> heldItems=new LinkedHashMap<>(),heldFluids=new LinkedHashMap<>();
+    private Map<String,Long> physicalItems,physicalTanks,heldItems,heldFluids;
     List<RemoteScheduleBatch> batches(Job root){
-        Budget initial=new Budget(stock);
-        Budget left=inspect(root,0,new Budget(initial));
-        reserve(heldItems,initial.items,left.items);
-        reserve(heldFluids,initial.fluids,left.fluids);
+        physicalItems=stock.items();
+        physicalTanks=stock.fluids(Collections.emptyMap(),false);
+        Budget left=inspect(root,0,new Budget());
+        heldItems=left.claimedItems;heldFluids=left.claimedFluids;
         return left.ready;
-    }
-    private static void reserve(Map<String,Long> held,Map<String,Long> initial,Map<String,Long> left){
-        initial.forEach((id,count)->{
-            long amount=count-left.getOrDefault(id,0L);
-            if(amount>0){held.put(id,amount);}
-        });
     }
     private static void spent(Map<String,Long> held,String id,long count){
         held.computeIfPresent(id,(key,total)->total>count?total-count:null);
@@ -92,7 +97,10 @@ final class RemoteSchedulePlan {
         // 取料只是改变位置。先按本次回执复核全链，不能跳过缺料分支继续下一个动作。
         Map<String,Long> actual=stock.items();
         stock.requireEnough(actual,heldItems,false);
-        if(!heldFluids.isEmpty()){stock.requireEnough(stock.fluids(actual,false),heldFluids,true);}
+        if(!heldFluids.isEmpty()){
+            heldItems.forEach((id,count)->spent(actual,id,count));
+            stock.requireEnough(stock.fluids(actual,false),heldFluids,true);
+        }
     }
     private Budget inspect(Job job,long demand,Budget budget){
         if(++branches>128||ancestors.size()>16){throw new IllegalStateException("联机补料核算达到本轮上限");}
@@ -106,27 +114,30 @@ final class RemoteSchedulePlan {
                 for(int id:job.plan.treeRoots){targets.put(id,id==job.target.id?demand:0L);}
                 if(!targets.containsKey(job.target.id)){throw new IllegalStateException("补料目标已不属于该书签根节点");}
             }
-            Rules rules=new Rules(job,budget);
-            Result checked=SerialRecipePlan.preflight(job.plan,job.route,budget.items,budget.fluids,rules,targets);
+            ChainStock.View view=budget.view();
+            Rules rules=new Rules(job,budget,view);
+            Map<String,Long> items=new LinkedHashMap<>(view.items),fluids=new LinkedHashMap<>(view.fluids);
+            Result checked=CarrierAllocation.calculate(stock.contents,rules.drainable,fluids,view,
+                    id->view.carrierCounts.getOrDefault(id,0L),()->view.preflight(job.plan,job.route,items,fluids,rules,targets));
             if(!checked.unverified.isEmpty()){throw new IllegalStateException(checked.unverified.values().iterator().next());}
             if(!checked.capacityIssues.isEmpty()){throw new IllegalStateException("配方 "+(checked.capacityIssues.get(0).recipeId+1)+" 的绑定容量不足");}
             if(checked.dependencyFailure!=null){throw new IllegalStateException(checked.dependencyFailure.getMessage());}
             if(checked.missing.isEmpty()){
-                Result actual=SerialRecipePlan.calculate(job.plan,job.route,budget.items,budget.fluids,rules,targets);
+                Result actual=SerialRecipePlan.calculate(job.plan,job.route,items,fluids,rules,targets);
                 if(!actual.missing.isEmpty()){throw new IllegalStateException("预检与实际配方缺口不一致");}
                 for(Map.Entry<Integer,Long> entry:actual.runs.entrySet()){
                     int id=entry.getKey();
                     WorkbenchSelection bench=rules.benches.get(id);
                     Batch batch=batch(job,actual,id,bench==null?entry.getValue():1);
                     if(batch==null){continue;}
-                    RemoteScheduleBatch step=new RemoteScheduleBatch(job,batch,bench,stock,actual,budget.items);
-                    if(!step.available(budget.items,budget.fluids)){continue;}
+                    RemoteScheduleBatch step=new RemoteScheduleBatch(job,batch,bench,stock,actual,items);
+                    if(!step.available(items,fluids)){continue;}
                     // 同一机器的批次保留到前批收齐后再启动。丢弃会漏执行已配置分支。
                     budget.ready.add(step);
                     if(budget.ready.size()>=16){break;}
                 }
             }
-            budget.reserve(job,checked);
+            budget.reserve(job,checked,view);
             for(SerialRecipePlan.Missing need:checked.supplyMissing){
                 budget=supply(job,checked,need,budget);
             }
@@ -154,7 +165,11 @@ final class RemoteSchedulePlan {
             if(link==null){break;}
             tried.add(link);
             Budget branch=new Budget(budget);
-            long required=material.outputs.get(link.output),extra=branch.surplus.getOrDefault(link,0L);
+            long spare=SupplyMaterial.reservedAlternative(missing,link.output);
+            long unavailable=spare==0?0:branch.view().reserve(branch.ledger,link.output,need.fluid,spare);
+            branch.claim(link.output,need.fluid,spare-unavailable);
+            long required=Math.addExact(material.outputs.get(link.output),unavailable);
+            long extra=branch.surplus.getOrDefault(link,0L);
             if(extra>=required){branch.surplus.put(link,extra-required);return branch;}
             branch.surplus.remove(link);
             try{return inspect(valid.get(link),required-extra,branch);}
@@ -189,11 +204,13 @@ final class RemoteSchedulePlan {
     }
 
     private final class Rules extends WorkbenchStockRules {
+        final Map<String,Long> drainable=new LinkedHashMap<>();
         private final Job job;
         private final Budget budget;
-        Rules(Job job,Budget budget){
+        private final ChainStock.View view;
+        Rules(Job job,Budget budget,ChainStock.View view){
             super(new LinkedHashMap<>(),stock.bag);
-            this.job=job;this.budget=budget;
+            this.job=job;this.budget=budget;this.view=view;
             for(WorkbenchSelection selection:choices.getOrDefault(job.scope,Collections.emptyList())){benches.put(selection.nodeId,selection);}
         }
         @Override public Tank inputTank(SerialRoute.Node node){return budget.inputs.get(RemoteScheduleStock.fluidKey(node.fluid));}
@@ -213,6 +230,10 @@ final class RemoteSchedulePlan {
         }
         @Override public String containedFluid(String item){
             Contents liquid=stock.contents.get(item);return liquid==null?null:liquid.identity;
+        }
+        @Override public long excludedMb(String item){
+            Long free=drainable.get(item);
+            return free==null?0:Math.multiplyExact(view.carrierCounts.getOrDefault(item,0L)-free,containedMb(item));
         }
         @Override public int containedMb(String item){return stock.contents.get(item).amountMb;}
     }

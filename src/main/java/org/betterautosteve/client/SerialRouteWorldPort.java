@@ -2332,14 +2332,8 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
     }
     /** 当前槽替代量已按本树剩余现货折减。兄弟树先领走的零头要加回实际待补量。 */
     long reserveAlternative(ChainStock branch,SerialRouteRun.Missing need,String output){
-        if(output.equals(need.identity)){return 0;}
-        for(Map<String,Object> row:need.reasonItems){
-            if(!need.identity.equals(row.get("identity"))||!Integer.valueOf(need.nodeIndex).equals(row.get("nodeIndex"))
-                    ||!(row.get("unassigned") instanceof Map<?,?>)){continue;}
-            Object spare=((Map<?,?>)row.get("unassigned")).get(output);
-            if(spare instanceof Long){return preflightSources.reserve(branch,output,need.fluid,(Long)spare);}
-        }
-        return 0;
+        long spare=SupplyMaterial.reservedAlternative(need,output);
+        return spare==0?0:preflightSources.reserve(branch,output,need.fluid,spare);
     }
 
     /** 一次统一现场余额只用于本轮规划；各批次操作仍重新核权限和实物。 */
@@ -3283,39 +3277,13 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
     private SerialRecipePlan.Result calculateStock(Map<String,Long> items,Map<String,Long> fluids,
             SerialRecipePlan.StockRules rules,Map<Integer,Long> roots){
         if(preflight==null){return SerialRecipePlan.calculate(plan,route,items,fluids,rules,roots);}
-        for(int pass=0;pass<8;pass++){
-            SerialRecipePlan.Result result=SerialRecipePlan.preflight(plan,route,items,fluids,rules,roots);
-            boolean changed=preflightSources.restrictTools(result,items,false);
-            if(!preflightSources.restrictTools(result,fluids,true)&&!changed){return result;}
-        }
-        throw new ChainStock.Changed("本次无法确定跨任务的工具占用，请重新核对");
+        return preflightSources.preflight(plan,route,items,fluids,rules,roots);
     }
     private SerialRecipePlan.Result allocateCarriers(RecipeStock stock,Map<String,Long> items,Map<String,Long> fluids,
             SerialRecipePlan.StockRules rules,Map<Integer,Long> roots){
-        CarrierStock pool=stock.carriers;
-        SerialRecipePlan.Result result=calculateStock(items,fluids,rules,roots);
-        if(pool.contents.isEmpty()){return result;}
-        // 完整件一经占用就扣除其内部流体。新增的上游需求可能再占用其它整件。
-        for(int pass=0;pass<8;pass++){
-            boolean changed=false;
-            for(Map.Entry<String,Contents> entry:pool.contents.entrySet()){
-                String item=entry.getKey();
-                long held=result.committedItems.getOrDefault(item,0L);
-                if(preflight!=null){held-=preflightSources.reused(result,item,false);}
-                if(held==0){continue;}
-                Contents liquid=entry.getValue();
-                long total=carrierCount(stock,item);
-                long available=pool.drainable.getOrDefault(item,total);
-                long allowed=Math.max(0L,total-held);
-                if(allowed>=available){continue;}
-                long debit=Math.multiplyExact(available-allowed,liquid.amountMb);
-                fluids.compute(liquid.identity,(key,value)->Math.max(0,(value==null?0:value)-debit));
-                pool.drainable.put(item,allowed);changed=true;
-            }
-            if(!changed){return result;}
-            result=calculateStock(items,fluids,rules,roots);
-        }
-        throw new IllegalArgumentException("容器整件和内部流体的共享用量无法在本次预算内确定");
+        return CarrierAllocation.calculate(stock.carriers.contents,stock.carriers.drainable,fluids,
+                preflight==null?null:preflightSources,item->carrierCount(stock,item),
+                ()->calculateStock(items,fluids,rules,roots));
     }
     private static void copyBudgets(Map<Integer,Map<String,Map<String,Long>>> source,Map<Integer,Map<String,Map<String,Long>>> target){
         target.clear();

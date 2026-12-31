@@ -154,6 +154,17 @@ final class SupplyMaterial {
         return null;
     }
 
+    static long reservedAlternative(SerialRouteRun.Missing need,String output){
+        if(output.equals(need.identity)){return 0;}
+        for(Map<String,Object> row:need.reasonItems){
+            if(!need.identity.equals(row.get("identity"))||!Integer.valueOf(need.nodeIndex).equals(row.get("nodeIndex"))
+                    ||!(row.get("unassigned") instanceof Map<?,?>)){continue;}
+            Object spare=((Map<?,?>)row.get("unassigned")).get(output);
+            if(spare instanceof Long){return (Long)spare;}
+        }
+        return 0;
+    }
+
     static SerialRouteRun.Missing preflightNeed(ExecutionPlan plan,SerialRoute route,SerialRecipePlan.Result result,
             SerialRecipePlan.Missing missing){
         int index=inputIndex(route,missing);

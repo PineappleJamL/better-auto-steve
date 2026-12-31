@@ -598,6 +598,18 @@ final class ChainStock {
         }
         void commit(ChainStock ledger,SerialRecipePlan.Result result){
             commitInputs(ledger,result.inputFluidCredits,result.inputFluidIdentities);
+            commitSources(ledger,result);
+        }
+        SerialRecipePlan.Result preflight(ExecutionPlan plan,org.betterautosteve.task.SerialRoute route,
+                Map<String,Long> items,Map<String,Long> fluids,SerialRecipePlan.StockRules rules,Map<Integer,Long> roots){
+            for(int pass=0;pass<8;pass++){
+                SerialRecipePlan.Result result=SerialRecipePlan.preflight(plan,route,items,fluids,rules,roots);
+                boolean changed=restrictTools(result,items,false);
+                if(!restrictTools(result,fluids,true)&&!changed){return result;}
+            }
+            throw new ChainStock.Changed("本次无法确定跨任务的工具占用，请重新核对");
+        }
+        void commitSources(ChainStock ledger,SerialRecipePlan.Result result){
             claim(ledger,result,result.committedItems,false);
             claim(ledger,result,result.committedFluids,true);
         }

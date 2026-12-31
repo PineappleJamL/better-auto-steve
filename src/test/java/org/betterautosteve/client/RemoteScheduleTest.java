@@ -325,6 +325,37 @@ public final class RemoteScheduleTest {
                 .withRecipes(new SerialRecipeConfiguration(Collections.singletonList(group)));
         return new Job(scope(0),plan,route,null,StationBindings.empty(plan,"world","episode",PLAYER,0),null);
     }
+    private static void wholeCarrier(boolean enough){
+        String water="5:water:null";
+        Address tank=new Address("world",0,2,4,1,1);
+        ExecutionPlan.Node recipe=new ExecutionPlan.Node(0,"mixed","plate",1,1,Collections.singletonMap("cell",1L),
+                Collections.emptyMap(),Collections.singletonMap(water,500L),Collections.emptyList(),true);
+        Map<String,Capacity> limits=new LinkedHashMap<>();
+        limits.put(SerialRecipeConfiguration.itemKey(at(2,0),"cell"),Capacity.item(64,64));
+        limits.put(SerialRecipeConfiguration.itemKey(at(2,1),"plate"),Capacity.item(64,64));
+        limits.put(SerialRecipeConfiguration.fluidKey(tank,water),Capacity.fluid(4000));
+        Job main=machine(recipe,Arrays.asList(new SerialRoute.Node("in",SerialRoute.Kind.ITEM_INPUT,"cell",1,at(2,0),null),
+                new SerialRoute.Node("wet",SerialRoute.Kind.FLUID_INPUT,water,500,null,tank),
+                new SerialRoute.Node("out",SerialRoute.Kind.ITEM_OUTPUT,"plate",1,at(2,1),null)),limits);
+        RemoteSchedule schedule=start(main);
+        for(int i=0;i<9;i++){
+            RemoteOp op;
+            try{op=schedule.next();}
+            catch(IllegalStateException stop){
+                check(!enough&&stop.getMessage().contains(water),stop.toString());return;
+            }
+            if(op.write()){
+                check(enough&&op.kind==Kind.FEED,"一件满容器不能同时当物品和液体投入");
+                schedule.accept(ok(1,stack("cell",1)));
+                check(next(schedule).kind==Kind.FLUID_FEED,"整件投出后另一件可注液");return;
+            }
+            schedule.accept(new RemoteOp.Result(Collections.singletonList(stack("cell",enough?2:1)),
+                    op.item==null?Collections.emptyMap():Collections.singletonMap(1,stack(null,0)),
+                    Collections.emptyMap(),Collections.singletonMap("cell",new Contents(water,500,true)),0,null,
+                    op.fluid==null?null:Tank.fromIdentity(null,0,4000)));
+        }
+        throw new AssertionError("没有完成整件与载液核对");
+    }
     private static void fluid(boolean legacy){
         String water="5:water:null",distilled="9:distilled:null";
         Address tank=new Address("world",0,4,4,1,1);
@@ -522,7 +553,7 @@ public final class RemoteScheduleTest {
     public static void main(String[] args)throws Exception{
         wholeTaskShortage(false);wholeTaskShortage(true);outputPermissions();sharedSlot();earlyGoal();earlyFluidGoal();partialCarrier();stalledBatch();
         unavailable(true,false);unavailable(false,false);unavailable(false,true);
-        parallel(false);parallel(true);supply();workbench();fluid(false);fluid(true);fluidSides();catalyst(true);catalyst(false);candidatePool();
+        parallel(false);parallel(true);supply();workbench();wholeCarrier(false);wholeCarrier(true);fluid(false);fluid(true);fluidSides();catalyst(true);catalyst(false);candidatePool();
         System.out.println("RemoteScheduleTest passed");
     }
 }
