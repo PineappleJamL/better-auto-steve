@@ -24,7 +24,7 @@ final class RemoteTaskMonitor {
         monitor.goals(items,fluids);
     }
     TaskMonitor.Snapshot snapshot(){return monitor.snapshot();}
-    void status(String text){monitor.target(text,null,"");}
+    void status(String text,String machine){monitor.target(text,null,machine);}
     void shortage(String id,boolean fluid,long amount){monitor.shortage(id,fluid,amount);}
     void report(ChainReport report){
         monitor.chain(Collections.emptyMap(),report.totals);

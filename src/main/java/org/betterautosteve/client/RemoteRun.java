@@ -5,6 +5,7 @@ import org.betterautosteve.inventory.GenericFluidPort;
 import org.betterautosteve.inventory.GenericFluidTransfer.Contents;
 import org.betterautosteve.network.RemoteProtocol;
 import org.betterautosteve.task.TaskConfiguration.Endpoint;
+import org.betterautosteve.task.TaskRuntime;
 import org.betterautosteve.task.SupplyLink;
 import java.nio.file.Path;
 import java.util.Collections;
@@ -30,8 +31,15 @@ final class RemoteRun {
     private RemoteChain chain;
     private Map<String,List<SupplyLink>> selections=Collections.emptyMap();
     private boolean checked;
+    private BindingReview.Check bindings;
+    private RemoteBinding probe;
+    private BindingReview reviewed;
+    BindingReview takeReview(){
+        BindingReview result=reviewed;reviewed=null;return result;
+    }
     private RemoteTaskMonitor monitor;
     private RemoteSchedule schedule;
+    java.util.Set<String> catalystScopes=Collections.emptySet();
     private RemoteOp op;
     private RemoteDispatch dispatch;
     private BoundedWalkingNavigator walk;
@@ -55,16 +63,37 @@ final class RemoteRun {
         window=new RemoteWindow(client);
         navigation=new RemoteWalking(dimension);
     }
-    boolean needsPreflight(){return running()&&!checked&&schedule!=null&&schedule.initialStockReady();}
+    boolean needsPreflight(){return running()&&!checked&&bindings==null&&schedule!=null&&!schedule.stock.findingMolds()&&schedule.initialStockReady();}
     TaskMonitor.Snapshot snapshot(){
-        monitor.status(reason);
+        monitor.status(reason,schedule==null?"":schedule.machineName());
         return monitor.snapshot();
     }
     void report(ChainReport value){monitor.report(value);}
     RemoteChain catalog(){return chain;}
     RemoteReportStock reportStock(){return schedule.reportStock();}
+    private int bagReplans;
+    private long surveyAfter;
+    private boolean bagVerified;
+    boolean verifyBag(RemoteReportStock receipts){
+        if(bagVerified){return true;}
+        if(!needsPreflight()||sequence!=0){throw new IllegalStateException("背包复核已不属于本次预检");}
+        RemoteOp bag=new RemoteOp(RemoteOp.Kind.BAG,null,null,null,0,null);
+        if(query==null){query=RemoteProtocolClient.beginRun(worldKey,dimension,surveyAfter);}
+        RemoteProtocol.Snapshot snapshot=query.poll();
+        if(snapshot==null){return false;}
+        query=null;
+        if(!receipts.matchesBag(chain.jobs(),serverRead(snapshot,bag))){
+            if(++bagReplans>3){throw new IllegalStateException("背包库存持续变化，多次重查后仍无法确认材料和可用空间");}
+            // 只废弃本轮试算及预留。已选链接不变，实物重新取证，未派发任何写动作。
+            schedule=null;
+            reason="背包库存变化，重新核对材料和空间";
+            return false;
+        }
+        bagVerified=true;
+        return true;
+    }
     void verified(){
-        if(!needsPreflight()||!chain.problems().isEmpty()){throw new IllegalStateException("盘点未核实，不能授权执行");}
+        if(!bagVerified||!needsPreflight()||!chain.problems().isEmpty()){throw new IllegalStateException("盘点未核实，不能授权执行");}
         checked=true;
     }
     void recheck(ChainPreflight.Job root,Map<String,List<SupplyLink>> links){
@@ -75,7 +104,7 @@ final class RemoteRun {
         selections=Collections.unmodifiableMap(new LinkedHashMap<>(links));
         chain=new RemoteChain(stations,files,episode,root,recipes,selections);
         monitor=new RemoteTaskMonitor(root.plan);
-        schedule=null;reason="正在核对主任务和补料链接";
+        bagVerified=false;bagReplans=0;schedule=null;reason="正在核对主任务和补料链接";
     }
     boolean running(){return "NODE".equals(phase);}
     boolean windowActive(){return running()&&window.active();}
@@ -93,7 +122,7 @@ final class RemoteRun {
     }
     void stop(String cause,boolean failed){
         if(!running()){return;}
-        RemoteProtocolClient.cancel();query=null;
+        RemoteProtocolClient.endRun();query=null;
         boolean uncertain=dispatch!=null&&dispatch.uncertain();
         unknown=unknown||uncertain;
         phase=failed||unknown?"BLOCKED":"PAUSED";
@@ -128,16 +157,37 @@ final class RemoteRun {
         if(schedule==null){
             if(!chain.tick()){return;}
             List<ChainPreflight.Job> jobs=chain.jobs();
+            surveyAfter=RemoteProtocolClient.surveyStart();
             schedule=new RemoteSchedule(jobs,chain.links(),chain.choices(),selections);
+            bindings=new BindingReview.Check(episode,jobs);
+            probe=new RemoteBinding();
+            schedule.requireServerGuards();
             schedule.monitor(monitor);
         }
+        if(bindings!=null){
+            reason="正在核对机器和端口绑定";
+            BindingReview report=probe.poll(bindings);
+            if(report==null){return;}
+            bindings=null;probe=null;
+            reviewed=report;
+            if(report.invalid()){
+                stop("机器或端口已失效，请重新配置，尚未投料",true);
+                return;
+            }
+        }
         // 首轮最后一份盘点和首个写动作之间必须完成整链预检。等待玩家选择期间不派发。
+        if(!schedule.stock.savedMoldsReady()){reason="正在核对已保存的模具槽";return;}
         if(needsPreflight()){return;}
         if(op==null){
-            if(schedule.done()){phase="COMPLETED";reason=confirmed==0?schedule.status():"任务已完成 · 已确认 "+confirmed+" 次操作";return;}
+            if(schedule.done()){RemoteProtocolClient.endRun();phase="COMPLETED";reason=confirmed==0?schedule.status():"任务已完成 · 已确认 "+confirmed+" 次操作";return;}
+            RemoteOp approach=schedule.approach();
+            if(approach!=null){
+                reason="机器区块未加载，正在靠近 ("+approach.x()+","+approach.y()+","+approach.z()+")";
+                if(!arrived(approach)){return;}
+            }
             op=schedule.next();reason=schedule.status();
             if(op==null){return;}
-            if(schedule.checkingMold()){onSite=true;}
+            if(schedule.checkingMold()&&op.item!=null&&(op.inputCleanup||!op.catalystSlots.isEmpty())){onSite=true;}
             if(op.kind!=RemoteOp.Kind.BAG&&(!worldKey.equals(op.item==null?op.fluid.worldKey:op.item.worldKey)
                     ||op.dimension()!=dimension)){throw new IllegalStateException("端口不属于本次服务器或维度");}
         }
@@ -145,7 +195,7 @@ final class RemoteRun {
         if(!op.write()){
             if(onSite&&query==null){
                 reason=target()+"正在靠近 · 服务端现场核验";
-                if(!arrived()){return;}
+                if(!arrived(op)){return;}
             }
             reason=target()+"服务端核验库存";
             if(query==null){query=RemoteProtocolClient.query(op,worldKey,dimension,onSite,schedule.survey());}
@@ -158,12 +208,13 @@ final class RemoteRun {
             }
             // 现场核验和远距核验均由服务端读取。客户端不能把同步显示槽充作真实库存。
             try{result=checked?serverRead(snapshot,op):surveyRead(snapshot,op);}
-            catch(OccupiedTank occupied){stop(occupied.getMessage(),true);return;}
             catch(RuntimeException invalid){unknown=true;stop("UNKNOWN · "+detail(invalid),true);return;}
         }else{
             if(dispatch==null){
                 reason="正在靠近 · "+target()+schedule.status();
-                if(!arrived()){return;}
+                if(!arrived(op)){return;}
+                if(!schedule.stock.recheckMold(op,stations,catalystScopes,files)){reason="正在复核原模具槽授权";return;}
+                if(!schedule.machine().verify(op)){reason=target()+"正在复核机器归属和残料";return;}
                 dispatch=begin(op,++sequence);actionTicks=0;
             }
             reason=target()+schedule.status();
@@ -176,23 +227,26 @@ final class RemoteRun {
             if(op.kind==RemoteOp.Kind.FEED||op.kind==RemoteOp.Kind.FLUID_FEED||op.kind==RemoteOp.Kind.CRAFT){fed=true;}
         }
         schedule.accept(result);op=null;dispatch=null;onSite=false;
+        if(!checked&&schedule.initialStockReady()){schedule.stock.findSavedMolds(stations,catalystScopes,files);}
         reason=schedule.status();
     }
     private RemoteDispatch begin(RemoteOp request,int serial)throws Exception {
-        RemoteActions actions=request.serverMove()?null:new RemoteActions(window);
+        boolean circuit=request.kind==RemoteOp.Kind.CIRCUIT;
+        RemoteActions actions=request.serverMove()||circuit?null:new RemoteActions(window);
         RemoteMove move=request.serverMove()?new RemoteMove(request):null;
         return new RemoteDispatch(request,new RemoteDispatch.IO(){
             public Future<?> record(String state,long moved){
                 Path destination=journal;
                 return files.submit(()->{RemoteDispatch.append(destination,request,serial,state,moved);return null;});
             }
-            public RemoteOp.Result poll()throws Exception {return move==null?actions.poll(request):move.poll();}
-            public boolean dispatched(){return move==null?actions.dispatched():move.dispatched();}
+            private boolean sent;
+            public RemoteOp.Result poll()throws Exception {
+                if(!circuit){return move==null?actions.poll(request):move.poll();}
+                sent=true;
+                return schedule.machine().circuit(request.item,Math.toIntExact(request.amount))?schedule.circuitReceipt():null;
+            }
+            public boolean dispatched(){return circuit?sent:move==null?actions.dispatched():move.dispatched();}
         });
-    }
-    private static final class OccupiedTank extends IllegalStateException {
-        private static final long serialVersionUID=1L;
-        OccupiedTank(){super("输入罐中有其它流体，已停止投料");}
     }
     // 仅首轮盘点的明确拒绝可转为预检问题。提交回执和未知读数仍按原协议立即中止。
     static RemoteOp.Result surveyRead(RemoteProtocol.Snapshot snapshot,RemoteOp request){
@@ -201,10 +255,15 @@ final class RemoteRun {
             return new RemoteOp.Result(Collections.emptyList(),Collections.emptyMap(),Collections.emptyMap(),
                     Collections.emptyMap(),0,snapshot.reason);
         }
-        return serverRead(snapshot,request);
+        return serverRead(snapshot,request,true);
     }
     static RemoteOp.Result serverRead(RemoteProtocol.Snapshot snapshot,RemoteOp request){
+        return serverRead(snapshot,request,false);
+    }
+    private static RemoteOp.Result serverRead(RemoteProtocol.Snapshot snapshot,RemoteOp request,boolean survey){
         if(snapshot.status!=1){throw new IllegalStateException(snapshot.reason);}
+        if(snapshot.nativeCleanup&&!request.inputCleanup){throw new IllegalStateException("回执不是当前旧输入槽");}
+        request.nativeCleanup=snapshot.nativeCleanup;
         Map<Integer,WorkbenchTransaction.Stack> slots=new LinkedHashMap<>();
         Map<String,Contents> contents=new LinkedHashMap<>();
         Map<String,Long> fluids=new LinkedHashMap<>();
@@ -218,7 +277,9 @@ final class RemoteRun {
                 throw new IllegalStateException("库存回执的槽位数量不符");
             }
             for(RemoteProtocol.Row row:snapshot.rows){
-                WorkbenchTransaction.Stack stack=new WorkbenchTransaction.Stack(row.item,row.count,row.stackLimit,row.slotLimit);
+                Endpoint at=request.item.inventorySlot(request.item.inventorySlots,row.slot,request.item.side);
+                WorkbenchTransaction.Stack stack=WorkbenchTransaction.Stack.external(
+                        new TaskRuntime.Slot(at,row.item,row.count,row.slotLimit,row.stackLimit));
                 if(slots.put(row.slot,stack)!=null){throw new IllegalStateException("库存回执重复槽位");}
                 if(row.contents!=null){
                     if(row.item==null){throw new IllegalStateException("空槽不能携液");}
@@ -236,14 +297,18 @@ final class RemoteRun {
                     throw new IllegalStateException("流体回执身份或数量不符");
                 }
                 if(request.identity!=null){
-                    if(row.identity!=null&&!request.identity.equals(row.identity)){throw new OccupiedTank();}
+                    if(!survey&&row.identity!=null&&!request.identity.equals(row.identity)){
+                        throw new IllegalStateException("输入罐中有其它流体，已停止投料");
+                    }
+                    request.separateInput=row.separateInput;
                     tank=value;
-                }else if(row.identity!=null){fluids.merge(row.identity,(long)row.amount,Math::addExact);}
+                }else if(row.separateInput){throw new IllegalStateException("普通来源回执混入机器输入罐");}
+                else if(row.identity!=null){fluids.merge(row.identity,(long)row.amount,Math::addExact);}
             }
         }
         return new RemoteOp.Result(Collections.emptyList(),slots,fluids,contents,0,null,tank);
     }
-    private boolean arrived()throws Exception {
+    private boolean arrived(RemoteOp op)throws Exception {
         if(field(player,"worldObj","field_70170_p")!=world){throw new IllegalStateException("联机导航所属世界已变化");}
         if(walk==null){
             if(op.item!=null&&op.item.doubleChestAxis!=0
@@ -292,16 +357,18 @@ final class RemoteRun {
         String action;
         switch(op.kind){
             case READ:action="盘点";break;
+            case STOW:action="暂存本轮余料";break;
             case TAKE:action="取料";break;
             case FEED:action="投料";break;
             case COLLECT:action="收货";break;
+            case FLUID_CLEAR:action="取回输入罐异液";break;
             case FLUID_TAKE:action="取液";break;
             case FLUID_FEED:action="注液";break;
             case FLUID_COLLECT:action="收液";break;
-            case CIRCUIT:action="设置电路";break;
+            case CIRCUIT:action=op.amount<0?"清空编程电路":"设置电路";break;
             case CRAFT:action="工作台合成";break;
             case INSTALL:action="安装催化剂";break;
-            case RETURN:action="取回催化剂";break;
+            case ITEM_CLEAR:case RETURN:action=op.inputCleanup?"取回旧输入":"取回催化剂";break;
             default:throw new IllegalStateException("未知动作");
         }
         return action+" ("+op.x()+","+op.y()+","+op.z()+")"+(op.item==null?" 流体接口":" 槽 "+op.item.slot)+" · ";

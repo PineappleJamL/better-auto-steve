@@ -22,14 +22,14 @@ public final class RemoteReceiptTest {
     private static RemoteProtocol.Snapshot receipt(int slot,int tanks){
         ByteBuf b=Unpooled.buffer();
         try{
-            b.writeLong(9);b.writeLong(1);b.writeByte(1);text(b,"");
+            b.writeLong(9);b.writeLong(1);b.writeByte(1);b.writeBoolean(false);text(b,"");
             b.writeInt(slot<0?0:1);
             if(slot>=0){
                 b.writeInt(slot);b.writeBoolean(true);text(b,"iron");b.writeInt(2);b.writeInt(64);b.writeInt(64);b.writeBoolean(false);
             }
             b.writeInt(tanks);
             for(int i=0;i<tanks;i++){
-                b.writeBoolean(true);text(b,"5:water:null");b.writeInt(300);b.writeInt(1000);
+                b.writeBoolean(true);text(b,"5:water:null");b.writeInt(300);b.writeInt(1000);b.writeBoolean(false);
             }
             RemoteProtocol.Snapshot result=new RemoteProtocol.Snapshot();result.fromBytes(b);return result;
         }finally{b.release();}
@@ -42,12 +42,43 @@ public final class RemoteReceiptTest {
         try{RemoteMove.receipt(op,reply);throw new AssertionError("无效搬运回执不能推进本轮");}
         catch(IllegalStateException expected){/* 现场不明时不得重发。 */}
     }
+    private static void stowDenied(Endpoint endpoint){
+        RemoteOp stow=RemoteOp.stow(endpoint,"iron",0,2,72);
+        RemoteProtocol.Moved reply=new RemoteProtocol.Moved();
+        reply.state=receipt(-1,0);reply.state.status=5;reply.state.reason="仓储槽不可存取";
+        for(int i=0;i<36;i++){reply.bag.add(receipt(i,0).rows.get(0));}
+        RemoteOp.Result zero=RemoteMove.receipt(stow,reply);
+        assert zero.moved==0&&zero.bag.size()==36&&zero.slots.isEmpty()&&zero.unavailable==null;
+        rejectMove(reply,RemoteOp.take(endpoint,"iron",2,false));
+        reply.moved=1;rejectMove(reply,stow);reply.moved=0;
+        reply.state.status=0;rejectMove(reply,stow);
+        reply.state.status=4;rejectMove(reply,stow);
+        reply.state.status=1;rejectMove(reply,stow);
+        reply.state=receipt(6,0);reply.state.status=5;reply.state.reason="已拒绝";rejectMove(reply,stow);
+        reply.state=receipt(-1,0);reply.state.status=5;reply.state.reason="已拒绝";
+        reply.bag.remove(35);rejectMove(reply,stow);
+    }
     private static void checkTransfer(Endpoint endpoint){
         RemoteOp take=new RemoteOp(RemoteOp.Kind.TAKE,endpoint,null,"iron",2,null);
         RemoteProtocol.Moved reply=new RemoteProtocol.Moved();
         reply.state=receipt(6,0);reply.moved=2;
         for(int i=0;i<36;i++){reply.bag.add(receipt(i,0).rows.get(0));}
         assert RemoteMove.receipt(take,reply).slots.get(6).count==2;
+        reply.state.nativeCleanup=true;
+        rejectMove(reply,take);
+        reply.state.nativeCleanup=false;
+        RemoteProtocol.Row storage=reply.state.rows.get(0);
+        storage.count=130;storage.slotLimit=Integer.MAX_VALUE;
+        assert RemoteMove.receipt(take,reply).slots.get(6).count==130;
+        RemoteProtocol.Row hand=reply.bag.get(0);
+        hand.count=130;hand.slotLimit=Integer.MAX_VALUE;
+        try{RemoteMove.receipt(take,reply);throw new AssertionError("外部库存容量不能用于背包");}
+        catch(IllegalArgumentException expected){/* 背包仍按可携带单栈核验。 */}
+        hand.count=2;hand.slotLimit=64;
+        storage.slotLimit=129;
+        try{RemoteMove.receipt(take,reply);throw new AssertionError("超过外部槽容量不得接纳");}
+        catch(IllegalArgumentException expected){/* 底层数量不能超出实际容量。 */}
+        storage.count=2;storage.slotLimit=64;
         reply.moved=3;rejectMove(reply,take);
         reply.moved=-1;rejectMove(reply,take);
         reply.moved=2;reply.state=receipt(5,0);rejectMove(reply,take);
@@ -59,6 +90,7 @@ public final class RemoteReceiptTest {
     public static void main(String[] args)throws Exception {
         RemoteOp item=new RemoteOp(RemoteOp.Kind.READ,Endpoint.inventory("world",0,1,2,3,27,6,-1),null,null,0,null);
         checkTransfer(item.item);
+        stowDenied(item.item);
         assert RemoteRun.serverRead(receipt(6,0),item).slots.get(6).count==2;
         rejected(receipt(0,0),item);
         RemoteProtocol.Snapshot unknown=receipt(6,0);unknown.status=0;rejected(unknown,item);
@@ -74,7 +106,10 @@ public final class RemoteReceiptTest {
         RemoteOp input=new RemoteOp(RemoteOp.Kind.READ,null,at,"5:water:null",1,null);
         assert RemoteRun.serverRead(receipt(-1,1),input).tank.amountMb==300;
         rejected(receipt(-1,2),input);
-        rejected(receipt(-1,1),new RemoteOp(RemoteOp.Kind.READ,null,at,"3:oil:null",1,null));
+        RemoteOp other=new RemoteOp(RemoteOp.Kind.READ,null,at,"3:oil:null",1,null);
+        rejected(receipt(-1,1),other);
+        RemoteOp.Result displaced=RemoteRun.surveyRead(receipt(-1,1),other);
+        assert displaced.tank.identity.equals("5:water:null")&&displaced.fluids.isEmpty():"异液仅供复核，不能计作可用来源";
         Client mc=new Client();RemoteProtocolClient.connect(mc,"first");
         assert RemoteProtocolClient.waiting();
         Field session=RemoteProtocolClient.class.getDeclaredField("session");session.setAccessible(true);

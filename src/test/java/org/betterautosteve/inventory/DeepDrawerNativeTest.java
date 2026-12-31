@@ -65,6 +65,8 @@ public final class DeepDrawerNativeTest {
             Endpoint remote=Endpoint.inventory("world",0,41,0,0,3,0,3);
             DeepStorageSlot alias=DeepStorageSlot.read(controller,0,player,world);
             Endpoint observed=DeepStorageSlot.observed(remote,alias);
+            serverRead(local,direct,true);
+            serverRead(remote,alias,false);
             check(observed.stockSlotId().equals(DeepStorageSlot.observed(local,direct).stockSlotId())
                     &&observed.sameInventorySlot(remote)&&!observed.sameInventorySlot(local)
                     &&observed.toData().equals(remote.toData()),"实物键统一，权限和序列化仍指向控制器");
@@ -120,6 +122,33 @@ public final class DeepDrawerNativeTest {
 
     private static void check(boolean value, String why) { checks++; if(!value) throw new AssertionError(why); }
 
+    private static void serverRead(Endpoint at,DeepStorageSlot source,boolean direct)throws Exception {
+        GenericInventoryPort.Access access=(GenericInventoryPort.Access)java.lang.reflect.Proxy.newProxyInstance(
+                GenericInventoryPort.Access.class.getClassLoader(),new Class<?>[]{GenericInventoryPort.Access.class},
+                (proxy,method,args)->{
+                    switch(method.getName()){
+                        case "resolve":return source.owner;
+                        case "nanoTime":return 0L;
+                        case "projectedInventory":case "moved":return false;
+                        case "size":return at.inventorySlots;
+                        case "limit":return Integer.MAX_VALUE;
+                        case "virtualSlot":return -1;
+                        case "accessible":return new int[]{at.slot};
+                        case "stack":return source;
+                        case "freeze":return args[0];
+                        case "describe":return new GenericInventoryPort.Value("ore",
+                                args[0]==source?source.count:1,64,Integer.MAX_VALUE);
+                        case "copy":return source.prototype;
+                        case "stable":case "sameFrozenContents":case "passiveScope":case "extractAllowed":return true;
+                        default:throw new AssertionError(method.getName());
+                    }
+                });
+        try{
+            int total=ServerStockReader.items(new GenericInventoryPort(access,"world"),at,Arrays.asList(at.slot),
+                    new HashMap<>(),item->null).get(at.slot).count;
+            check(direct&&total==130,"不能把未去重的控制器投影当作另一份实物");
+        }catch(ServerItemTransfer.Blocked denied){check(!direct,"直连标准抽屉可按底层实数核验");}
+    }
     private static Group group(ClassLoader loader, World world, int x) throws Exception {
         Group group = (Group)loader.loadClass(TILE+"TileEntityDrawersStandard").getDeclaredConstructor().newInstance();
         group.worldObj = world; group.xCoord = x;

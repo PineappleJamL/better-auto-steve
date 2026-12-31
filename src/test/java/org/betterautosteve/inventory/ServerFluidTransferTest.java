@@ -35,6 +35,7 @@ public final class ServerFluidTransferTest {
             ServerFluidTransfer.reservedCarriers(cells,Collections.singletonMap("A",4L));
             throw new AssertionError("预约后整件消失时须在搬运前停止");
         }catch(ServerFluidTransfer.Blocked blocked){check(blocked.getMessage().contains("A × 1"),"应报告缺料数量");}
+        cleanup();
         Access access=new Access();
         GenericFluidPort port=new GenericFluidPort(access,"world");
         check(ServerFluidTransfer.limit(port.capture(access.address,WATER,true),2000,true)==300,"注液只认输入罐余量");
@@ -80,6 +81,32 @@ public final class ServerFluidTransferTest {
         joint(false,false);
         joint(true,true);
         System.out.println("ServerFluidTransferTest: "+checks+" checks");
+    }
+
+    private static void cleanup()throws Exception {
+        Access access=new Access();
+        GenericFluidPort port=new GenericFluidPort(access,"world");
+        try{
+            ServerStockReader.cleanup(port,access.address,true);
+            throw new AssertionError("未知物理输入罐不能借输出罐");
+        }catch(ReflectiveOperationException expected){checks++;}
+        access.inputProved=true;
+        GenericFluidPort.Observation observed=ServerStockReader.cleanup(port,access.address,true);
+        check(observed.tanks.get(0)==access.input&&observed.tanks.get(1)==access.output,
+                "同液双罐仅核实输入罐，不能将输出量相加");
+        check(ServerFluidTransfer.cleanupAmount(observed,WATER,700)==700,"只取原输入实物");
+        check(ServerFluidTransfer.cleanupAmount(observed,WATER,400,700,-1000)==400,"按需求只取回 400 mB，保留 300 mB");
+        for(int[] args:new int[][]{{400,600,-1000},{400,700,1000},{400,700,-900},{750,700,-1000},{400,0,-1000}}){
+            try{ServerFluidTransfer.cleanupAmount(observed,WATER,args[0],args[1],args[2]);throw new AssertionError("实量、分罐、容量或整罐权限变化");}
+            catch(ServerFluidTransfer.Blocked expected){checks++;}
+        }
+        try{ServerFluidTransfer.cleanupAmount(observed,WATER,750);throw new AssertionError("不能把同液输出算入输入");}
+        catch(ServerFluidTransfer.Blocked expected){checks++;}
+        try{ServerFluidTransfer.cleanupAmount(observed,"5:water:tag",700);throw new AssertionError("不同标签不能抽取");}
+        catch(ServerFluidTransfer.Blocked expected){checks++;}
+        access.mutate=true;
+        try{ServerStockReader.cleanup(port,access.address,true);throw new AssertionError("实体核验回调期间改罐必须拒绝");}
+        catch(ReflectiveOperationException expected){checks++;}
     }
 
     private static void joint(boolean fill,boolean invalidate)throws Exception {
@@ -137,7 +164,11 @@ public final class ServerFluidTransferTest {
         final Address address=new Address("world",180,10,68,11,3);
         final Tank input=new Tank("water","null",700,1000);
         Tank output=new Tank("water","null",50,1000);
-        boolean directed=true,allowed=true;
+        boolean directed=true,allowed=true,inputProved,mutate;
+        public Object inputCleanupTarget(Object tile,Address at,List<Tank> tanks,boolean separate){
+            if(mutate){output=new Tank("water","null",49,1000);}
+            return inputProved&&separate&&tanks.size()==2?input:null;
+        }
         public Object resolve(Address at){if(at!=address){throw new AssertionError("不能换面");}return this;}
         public boolean passiveScope(Object tile,Address at){return at==address;}
         public Object currentTile(Address at){return this;}

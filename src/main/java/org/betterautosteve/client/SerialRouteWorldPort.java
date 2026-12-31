@@ -1307,7 +1307,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         SerialRecipeConfiguration.Group group=route.recipes==null||id==null?null:route.recipes.groupFor(id);
         return machineName(group);
     }
-    private static String machineName(SerialRecipeConfiguration.Group group){
+    static String machineName(SerialRecipeConfiguration.Group group){
         if(group!=null){
             try{
                 com.google.gson.JsonObject recipe=com.google.gson.JsonParser.parseString(group.recipeKey).getAsJsonObject();

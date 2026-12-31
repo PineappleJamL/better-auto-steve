@@ -43,6 +43,25 @@ final class MachineIsolation {
         private final Map<Node,Integer> matchingInputs;
         private final int residueCount;
         boolean conflicts(Result other){return !Collections.disjoint(claims,other.claims);}
+        // 双端提交前只检查本批已确认过的真实虚拟槽，不复用旧的设置结果。
+        void requireCircuit(Endpoint point,int expected,Access access){
+            String key=id(point.dimension,point.x,point.y,point.z);
+            Object meta=live.get(key);
+            try{
+                require(meta!=null&&Boolean.TRUE.equals(call(meta,"allowSelectCircuit")),"无法确认本批编程电路所属机器");
+                Object[] slots=(Object[])field(meta,"mInventory");
+                int index=(Integer)call(meta,"getCircuitSlot");
+                require(index>=0&&index<slots.length,"编程电路槽已变化");
+                Object stack=slots[index];
+                require(expected==0?stack==null:stack!=null
+                        &&access.type("gregtech.common.items.ItemIntegratedCircuit").isInstance(call(stack,"getItem","func_77973_b"))
+                        &&number(stack,"stackSize","field_77994_a")==0&&field(stack,"stackTagCompound","field_77990_d")==null
+                        &&Integer.valueOf(expected).equals(call(stack,"getItemDamage","func_77960_j")),
+                        "本批编程电路已被改变，已停止投料");
+            }catch(ReflectiveOperationException|LinkageError error){
+                throw new IllegalStateException("投料前无法复核本批编程电路",error);
+            }
+        }
         boolean claimsPort(String port){return claims.contains(port);}
         /** 核对本次到站保留的整罐实量，不能用部分抵扣额度放行其它残留。 */
         boolean onlyRetainedInputs(Map<Node,Integer> retained){

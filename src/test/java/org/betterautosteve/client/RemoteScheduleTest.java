@@ -63,6 +63,36 @@ public final class RemoteScheduleTest {
         return new RemoteOp.Result(Arrays.asList(bag),slots,Collections.emptyMap(),Collections.emptyMap(),moved,reason);
     }
     private static RemoteOp.Result ok(long moved,Stack... bag){return answer(moved,Collections.emptyMap(),null,bag);}
+    private static void fullBag(){
+        RemoteSchedule schedule=start(job(0,new int[]{2},new String[]{"iron"},new String[]{"plate"}));
+        Stack[] bag=new Stack[36];Arrays.fill(bag,stack("private",64));
+        check(next(schedule).kind==Kind.BAG,"开始先核背包");schedule.accept(ok(0,bag));
+        RemoteOp store=next(schedule);
+        schedule.accept(answer(0,Collections.singletonMap(store.item.slot,stack("iron",2)),null,bag));
+        while(!schedule.initialStockReady()){
+            RemoteOp op=next(schedule);
+            schedule.accept(op.kind==Kind.BAG?ok(0,bag):empty(op,bag));
+        }
+        check(next(schedule).kind==Kind.BAG,"满背包先只读，不发取料");
+        schedule.accept(ok(0,bag));
+        for(int i=0;i<15;i++){check(schedule.next()==null&&!schedule.done(),"等待空间不能误判完成或推进批次");}
+        for(int i=0;i<40;i++){
+            RemoteOp op=schedule.next();if(op==null){continue;}
+            check(op.kind==Kind.BAG,"未获空间前只读重查背包");
+            bag[35]=stack(null,0);schedule.accept(ok(0,bag));
+            check(next(schedule).kind==Kind.TAKE,"有空位后从原动作继续");return;
+        }
+        throw new AssertionError("等待腾位未重查");
+    }
+    private static void finalBag(){
+        Job main=job(0,new int[]{2},new String[]{"iron"},new String[]{"plate"});
+        RemoteScheduleStock stock=new RemoteScheduleStock(Collections.singletonList(main));
+        stock.bag=Arrays.asList(stack("iron",1),stack("unrelated",1));
+        RemoteReportStock report=new RemoteReportStock(stock,Collections.emptyMap());
+        check(report.matchesBag(Collections.singletonList(main),ok(0,stack("iron",1),stack("other",1))),"无关物品等量变化不阻止启动");
+        check(!report.matchesBag(Collections.singletonList(main),ok(0,stack("other",1),stack("unrelated",1))),"预检期间材料变化必须重新试算");
+        check(!report.matchesBag(Collections.singletonList(main),ok(0,stack("iron",1),stack(null,0))),"空间变化须重算");
+    }
     private static void earlyGoal(){
         Job main=job(0,new int[]{2},new String[]{"iron"},new String[]{"plate"});
         RemoteSchedule schedule=start(main);
@@ -430,6 +460,15 @@ public final class RemoteScheduleTest {
         }
         throw new AssertionError("没有完成整件与载液核对");
     }
+    private static void displacedFluid(){
+        Address tank=new Address("world",0,4,4,1,1);
+        SerialRoute.Node input=new SerialRoute.Node("in",SerialRoute.Kind.FLUID_INPUT,"5:water:null",1000,null,tank);
+        check(RemoteMachine.displaced(input,Tank.fromIdentity("5:water:null",500,4000),true)==null,"同液保留抵扣");
+        RemoteOp old=RemoteMachine.displaced(input,Tank.fromIdentity("3:oil:null",700,4000),true);
+        check(old.kind==Kind.FLUID_CLEAR&&old.amount==700&&old.cleanupCapacity==-4000&&old.serverMove()
+                &&!old.deposit()&&old.identity.equals("3:oil:null"),"异液只取已核验的独立输入量");
+        check(old.withAmount(200).cleanupCapacity==-4000,"分次取回不可丢失分罐要求");
+    }
     private static void fluid(boolean legacy){
         String water="5:water:null",distilled="9:distilled:null";
         Address tank=new Address("world",0,4,4,1,1);
@@ -660,7 +699,7 @@ public final class RemoteScheduleTest {
         check(schedule.next()==null&&schedule.done(),"候选产物合计满足后停止");
     }
     public static void main(String[] args)throws Exception{
-        wholeTaskShortage(false);wholeTaskShortage(true);outputPermissions();sharedSlot();earlyGoal();earlyFluidGoal();partialCarrier();stalledBatch();
+        displacedFluid();fullBag();finalBag();wholeTaskShortage(false);wholeTaskShortage(true);outputPermissions();sharedSlot();earlyGoal();earlyFluidGoal();partialCarrier();stalledBatch();
         unavailable(true,false);unavailable(false,false);unavailable(false,true);
         parallel(false);parallel(true);supply();workbench();protectCarrier(false);protectCarrier(true);wholeCarrier(false);wholeCarrier(true);fluid(false);fluid(true);fluidSides();competingMolds(true);competingMolds(false);catalyst(true);catalyst(false);candidatePool();
         System.out.println("RemoteScheduleTest passed");

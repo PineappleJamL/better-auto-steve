@@ -155,10 +155,12 @@ public final class TaskRuntimeHost implements AutoCloseable {
     private Map<String,Object> chainReview=Collections.emptyMap();
     private BindingReview bindingReview;
     private BindingReview.Check bindingRefresh;
+    private RemoteBinding remoteRefresh;
     private String bindingWarning="";
     private List<String> bindingNotes=Collections.emptyList();
 
     private void clearBindingReview(){
+        if(remoteRefresh!=null){RemoteProtocolClient.cancel();remoteRefresh=null;}
         bindingReview=null;bindingRefresh=null;bindingWarning="";bindingNotes=Collections.emptyList();
     }
     void dismissBindings(BindingReview report){
@@ -174,12 +176,32 @@ public final class TaskRuntimeHost implements AutoCloseable {
             return true;
         }finally{walkLock.unlock();}
     }
+    private void showBindingWarnings(BindingReview result){
+        bindingWarning="";bindingNotes=Collections.emptyList();
+        if(!result.issues.isEmpty()){
+            BindingScan.Issue first=result.issues.get(0);
+            bindingWarning="暂无法核实 "+result.issues.size()+" 项绑定，按需复核。"+first.kind+" "+first.position+" "+first.reason;
+            List<String> notes=new ArrayList<>();
+            for(BindingScan.Issue row:result.issues){
+                String name=row.job.title()+" · 配方 "+(row.recipeId+1)+" · "+row.kind;
+                String[] positions=row.position.split("\n"),reasons=row.reason.split("\n");
+                notes.add("待核实 "+name);
+                for(int i=0;i<positions.length;i++){
+                    notes.add(positions[i]+" "+reasons[reasons.length==positions.length?i:0]);
+                }
+            }
+            bindingNotes=Collections.unmodifiableList(notes);
+            LOG.info("event=unverified_bindings run="+serialSupplyRunId+" count="+result.issues.size());
+        }
+    }
     private void pollBindingRefresh(){
         if(bindingRefresh==null||configurationLease!=null||serialOwnsTask()||!defaultContainerReady()){return;}
         try{
-            BindingReview result=bindingRefresh.poll(new BindingProbe(player,world,ready.worldKey));
+            if(remoteSession()&&remoteRefresh==null){remoteRefresh=new RemoteBinding();}
+            BindingReview result=remoteRefresh==null?bindingRefresh.poll(new BindingProbe(player,world,ready.worldKey)):
+                    remoteRefresh.poll(bindingRefresh);
             if(result==null){return;}
-            bindingReview=result;bindingRefresh=null;
+            bindingReview=result;bindingRefresh=null;remoteRefresh=null;
             serialFailure=result.invalid()?"仍有失效节点，请重新配置":"已完成复核，请手动重新开始任务";
         }catch(Exception|LinkageError error){
             LOG.warn("event=binding_recheck_failed",error);
@@ -696,6 +718,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
                 try{
                     if(remoteSession()){
                         startRemoteRoute(plan,route,saved,runningEpisode,recipes,scope);
+                        remoteRun.catalystScopes=scopes;
                     }else{
                         startSerialRoute(plan,route,saved,runningEpisode,recipes);
                         catalystScopes=scopes;
@@ -1791,21 +1814,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
                 serialFailure="机器或端口已失效，请重新配置，尚未投料";
                 return true;
             }
-            if(!result.issues.isEmpty()){
-                BindingScan.Issue first=result.issues.get(0);
-                bindingWarning="暂无法核实 "+result.issues.size()+" 项绑定，按需复核。"+first.kind+" "+first.position+" "+first.reason;
-                List<String> notes=new ArrayList<>();
-                for(BindingScan.Issue row:result.issues){
-                    String name=row.job.title()+" · 配方 "+(row.recipeId+1)+" · "+row.kind;
-                    String[] positions=row.position.split("\n"),reasons=row.reason.split("\n");
-                    notes.add("待核实 "+name);
-                    for(int i=0;i<positions.length;i++){
-                        notes.add(positions[i]+" "+reasons[reasons.length==positions.length?i:0]);
-                    }
-                }
-                bindingNotes=Collections.unmodifiableList(notes);
-                LOG.info("event=unverified_bindings run="+serialSupplyRunId+" count="+result.issues.size());
-            }
+            showBindingWarnings(result);
             return false;
         }
         boolean service(SupplyInput input)throws Exception{
@@ -1889,6 +1898,10 @@ public final class TaskRuntimeHost implements AutoCloseable {
                 return true;
             }
             if(!check.done()){return true;}
+            if(remote!=null&&!remote.verifyBag(receipts)){
+                if(!remote.needsPreflight()){cancel();chain=null;}
+                return true;
+            }
             if(!check.ready()){
                 report=usage.poll(check,this);
                 if(report==null){return true;}
@@ -3325,7 +3338,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
                 if(configurationLease!=null&&remoteRun!=null&&remoteRun.running()){pauseSerialRoute();}
                 if(!serviceConfiguration()){
                     serviceCommand();
-                    if(!serviceStopRequest()){serviceRemoteRun();}
+                    if(!serviceStopRequest()){serviceRemoteRun();pollBindingRefresh();}
                 }
             }
             if(remoteRun!=null&&!remoteRun.running()&&chain!=null){clearSupplyState();}
@@ -3347,6 +3360,11 @@ public final class TaskRuntimeHost implements AutoCloseable {
                 return;
             }
             remoteRun.tick();
+            BindingReview review=remoteRun.takeReview();
+            if(review!=null){
+                if(review.invalid()){bindingReview=review;}
+                else{showBindingWarnings(review);}
+            }
         }catch(RemoteScheduleStock.Shortage missing){
             remoteRun.shortage(missing);
             clearSupplyState();

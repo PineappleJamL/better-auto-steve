@@ -46,12 +46,11 @@ public final class RemoteWalkingTest {
         assert !InteractionReach.canReachFrom(mc.theWorld,.5,mc.posY+mc.getEyeHeight(),.5,4.5,5,65,0);
         RemoteRun run=new RemoteRun(mc,mc.thePlayer,mc.theWorld,Paths.get("."),null,"episode",root,Collections.emptyList());
         Endpoint at=Endpoint.inventory("world",0,5,65,0,27,0,1);
-        set(run,"op",new RemoteOp(RemoteOp.Kind.READ,at,null,null,0,null));
-        Method arrived=RemoteRun.class.getDeclaredMethod("arrived");arrived.setAccessible(true);
-        assert Boolean.TRUE.equals(arrived.invoke(run)):"客户端本已能触及目标，不应再寻路";
+        RemoteOp request=new RemoteOp(RemoteOp.Kind.READ,at,null,null,0,null);
+        Method arrived=RemoteRun.class.getDeclaredMethod("arrived",RemoteOp.class);arrived.setAccessible(true);
+        assert Boolean.TRUE.equals(arrived.invoke(run,request)):"客户端本已能触及目标，不应再寻路";
         RemoteRun stale=new RemoteRun(mc,mc.thePlayer,new Object(),Paths.get("."),null,"episode",root,Collections.emptyList());
-        set(stale,"op",new RemoteOp(RemoteOp.Kind.READ,at,null,null,0,null));
-        try{arrived.invoke(stale);throw new AssertionError("位置可达不能继承前一世界的动作");}
+        try{arrived.invoke(stale,request);throw new AssertionError("位置可达不能继承前一世界的动作");}
         catch(java.lang.reflect.InvocationTargetException rejected){assert rejected.getCause() instanceof IllegalStateException;}
     }
     private static void failureDetail(){

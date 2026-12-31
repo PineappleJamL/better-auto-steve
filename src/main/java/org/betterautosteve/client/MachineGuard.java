@@ -40,6 +40,10 @@ final class MachineGuard {
         this.run=run;this.active=active;this.serialRecipes=serialRecipes;this.probe=probe;
     }
 
+    MachineIsolation.Result currentProof(){
+        if(proof==null||!proof.known){throw changed();}
+        return proof;
+    }
     boolean waiting(){return !conflict.isEmpty();}
     String reason(){return conflict;}
     boolean verified(){return !exclusive&&!owners.isEmpty();}

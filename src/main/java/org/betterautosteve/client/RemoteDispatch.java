@@ -56,6 +56,10 @@ final class RemoteDispatch {
         row.put("side",op.item==null?op.fluid.side:op.item.side);
         if(op.item!=null){row.put("slot",op.item.slot);}
         if(op.recipe!=null){row.put("recipe",op.recipe.recipeKey);}
+        if(op.craft!=null){row.put("grid",op.craft.grid);}
+        if(op.kind==RemoteOp.Kind.INSTALL){row.put("installed",op.installed);}
+        if(op.cleanupCapacity!=0){row.put("cleanupCapacity",op.cleanupCapacity);}
+        if(op.kind==RemoteOp.Kind.STOW){row.put("bagSlot",op.bagSlot);row.put("bagTotal",op.bagTotal);}
         row.put("identity",op.identity);row.put("requested",op.amount);row.put("moved",moved);
         ByteBuffer data=StandardCharsets.UTF_8.encode(JSON.toJson(row)+"\n");
         try(FileChannel out=FileChannel.open(file,StandardOpenOption.CREATE,StandardOpenOption.WRITE,

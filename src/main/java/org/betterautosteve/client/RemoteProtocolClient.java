@@ -22,10 +22,12 @@ public final class RemoteProtocolClient {
     private static String episode;
     private static int ticks;
     private static long session,serial;
-    private static boolean sent;
+    private static boolean sent,machineSession;
     private static HelloReply handshake;
     private static Query pending;
+    private static RemoteOpening.Request pendingOpen;
     private static RemoteWalking.Request pendingWalk;
+    private static RemoteMachine.Request pendingMachine;
     private RemoteProtocolClient(){}
     public static void initialize(){
         FMLCommonHandler.instance().bus().register(INSTANCE);
@@ -68,28 +70,63 @@ public final class RemoteProtocolClient {
         }catch(Exception|LinkageError error){block("握手不可用");}
     }
     private static void block(String cause){
-        pending=null;pendingWalk=null;handshake=null;
+        pending=null;pendingOpen=null;pendingWalk=null;pendingMachine=null;handshake=null;
         state=BLOCKED;reason="联机无法启动 · "+cause+"，请在服务端和客户端安装同一版本";
     }
     static synchronized void disconnect(){
-        cancel();
+        endRun();
         connection=null;episode=null;handshake=null;pending=null;sent=false;ticks=0;
-        state=DISABLED;reason="";
+        state=DISABLED;reason="";machineSession=false;
     }
     public static int state(){return state;}
     public static String status(){return reason;}
     static boolean ready(){return state==READY;}
     static boolean waiting(){return state==HANDSHAKING;}
-    static synchronized void cancel(){
-        if(pending==null&&pendingWalk==null){return;}
-        pending=null;pendingWalk=null;
+    static synchronized void cancel(){cancel(false);}
+    static synchronized void endRun(){
+        cancel(machineSession);machineSession=false;
+    }
+    private static void cancel(boolean endRun){
+        if(!endRun&&pending==null&&pendingOpen==null&&pendingWalk==null&&pendingMachine==null){return;}
+        pending=null;pendingOpen=null;pendingWalk=null;pendingMachine=null;
         if(ready()){
-            try{RemoteProtocol.network().sendToServer(new RemoteProtocol.Cancel(session,serial));}
+            RemoteProtocol.Cancel request=new RemoteProtocol.Cancel(session,serial);
+            request.endRun=endRun;
+            try{RemoteProtocol.network().sendToServer(request);}
             catch(RuntimeException|LinkageError unavailable){block("无法撤销旧请求");}
         }
     }
+    static synchronized RemoteOpening.Reply open(RemoteOpening.Request request){
+        if(!ready()||pending!=null||pendingMachine!=null||pendingWalk!=null){throw new IllegalStateException("开窗会话不可用");}
+        if(request.id==0){
+            if(pendingOpen!=null){throw new IllegalStateException("上一开窗请求尚未核实");}
+            request.id=++serial;request.session=session;
+            pendingOpen=request;
+            RemoteProtocol.network().sendToServer(request);
+            return null;
+        }
+        if(pendingOpen!=request||request.session!=session){throw new IllegalStateException("开窗请求已失效");}
+        if(request.reply!=null){pendingOpen=null;}
+        return request.reply;
+    }
+    static synchronized void cancelOpen(RemoteOpening.Request request){
+        if(request!=null&&pendingOpen==request){cancel();}
+    }
+    static synchronized RemoteMachine.Reply machine(RemoteMachine.Request request){
+        if(!ready()||pending!=null||pendingOpen!=null||pendingWalk!=null){throw new IllegalStateException("机器核验会话不可用");}
+        if(request.id==0){
+            if(pendingMachine!=null){throw new IllegalStateException("上一机器请求尚未核实");}
+            request.id=++serial;request.session=session;
+            pendingMachine=request;machineSession=true;
+            RemoteProtocol.network().sendToServer(request);
+            return null;
+        }
+        if(pendingMachine!=request||request.session!=session){throw new IllegalStateException("机器请求已失效");}
+        if(request.reply!=null){pendingMachine=null;}
+        return request.reply;
+    }
     static synchronized RemoteWalking.Reply walk(RemoteWalking.Request request){
-        if(!ready()||pending!=null){throw new IllegalStateException("导航会话不可用");}
+        if(!ready()||pending!=null||pendingOpen!=null||pendingMachine!=null){throw new IllegalStateException("导航会话不可用");}
         if(request.id==0){
             if(pendingWalk!=null){throw new IllegalStateException("上一导航请求尚未核实");}
             request.id=++serial;request.session=session;
@@ -102,9 +139,12 @@ public final class RemoteProtocolClient {
         return request.reply;
     }
     static synchronized Query move(RemoteOp op,long permit){
-        if(!ready()||pending!=null||pendingWalk!=null||!op.serverMove()){throw new IllegalStateException("没有有效的双端搬运会话");}
+        if(!ready()||pending!=null||pendingOpen!=null||pendingWalk!=null||pendingMachine!=null||!op.serverMove()){throw new IllegalStateException("没有有效的双端搬运会话");}
         Port port=op.item==null?Port.fluid(op.fluid):Port.item(op.item);
         RemoteProtocol.Move request=new RemoteProtocol.Move(session,++serial,port,op.identity,op.amount,op.deposit(),permit);
+        request.inputCleanup=op.kind==RemoteOp.Kind.ITEM_CLEAR;
+        request.cleanupCapacity=op.cleanupCapacity;request.expectedInputAmount=op.expectedInputAmount;
+        request.bagSlot=op.bagSlot;request.bagCount=op.bagCount;request.bagTotal=op.bagTotal;
         request.reservedItems.putAll(op.reservedItems);
         request.acceptedTargetItems.clear();request.acceptedTargetItems.addAll(op.acceptedTargetItems);
         if(!RemoteProtocol.fits(request)){throw new IllegalStateException("搬运请求超过协议容量");}
@@ -113,15 +153,32 @@ public final class RemoteProtocolClient {
         RemoteProtocol.network().sendToServer(request);
         return pending;
     }
+    static synchronized long surveyStart(){return serial;}
+    static synchronized Query beginRun(String world,int dimension,long surveyAfter){
+        RemoteProtocol.Query bag=RemoteProtocol.Query.bag(0,0,world,dimension);bag.kind=4;bag.surveyAfter=surveyAfter;
+        return submit(bag);
+    }
+    static synchronized Query binding(RemoteProtocol.Query request){
+        if(request.kind!=3){throw new IllegalArgumentException("端口复核类型错误");}
+        return submit(request);
+    }
+    private static Query submit(RemoteProtocol.Query request){
+        if(!ready()||pending!=null||pendingOpen!=null||pendingWalk!=null||pendingMachine!=null
+                ||!RemoteProtocol.fits(request)){throw new IllegalStateException("端口复核会话不可用");}
+        request.session=session;request.requestId=++serial;
+        pending=new Query(serial,false);
+        RemoteProtocol.network().sendToServer(request);
+        return pending;
+    }
     static synchronized Query query(RemoteOp op,String world,int dimension,boolean onSite,int survey){
-        if(!ready()||pending!=null||pendingWalk!=null||op.write()){throw new IllegalStateException("未取得只读核验能力");}
+        if(!ready()||pending!=null||pendingOpen!=null||pendingWalk!=null||pendingMachine!=null||op.write()){throw new IllegalStateException("未取得只读核验能力");}
         RemoteProtocol.Query request;
         if(op.kind==RemoteOp.Kind.BAG){
             request=RemoteProtocol.Query.bag(session,++serial,world,dimension);
         }else{
             Port port=op.item==null?Port.fluid(op.fluid):Port.item(op.item);
             request=new RemoteProtocol.Query(session,++serial,port,op.readSlots,op.fluid==null?null:op.identity);
-            request.survey=survey;request.automaticItemSide=op.automaticItemSide;request.onSite=onSite;request.catalysts.addAll(op.catalystSlots);
+            request.inputCleanup=op.inputCleanup;request.verifyDisplaced=op.verifyDisplaced;request.survey=survey;request.automaticItemSide=op.automaticItemSide;request.onSite=onSite;request.catalysts.addAll(op.catalystSlots);
         }
         if(!RemoteProtocol.fits(request)){throw new IllegalStateException("库存请求超过协议容量");}
         pending=new Query(serial,false);
@@ -133,6 +190,12 @@ public final class RemoteProtocolClient {
         if(message instanceof HelloReply){
             HelloReply reply=(HelloReply)message;
             if(state==HANDSHAKING&&sent&&reply.session==session&&handshake==null){handshake=reply;}
+        }else if(message instanceof RemoteOpening.Reply){
+            RemoteOpening.Reply value=(RemoteOpening.Reply)message;
+            if(ready()&&pendingOpen!=null&&value.matches(pendingOpen)){pendingOpen.reply=value;}
+        }else if(message instanceof RemoteMachine.Reply){
+            RemoteMachine.Reply value=(RemoteMachine.Reply)message;
+            if(ready()&&pendingMachine!=null&&pendingMachine.accepts(value)){pendingMachine.reply=value;}
         }else if(message instanceof RemoteWalking.Reply){
             RemoteWalking.Reply value=(RemoteWalking.Reply)message;
             if(ready()&&pendingWalk!=null&&pendingWalk.accepts(value)){pendingWalk.reply=value;}

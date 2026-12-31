@@ -54,7 +54,14 @@ final class RemoteMove {
         return bag;
     }
     static RemoteOp.Result receipt(RemoteOp op,Moved reply){
+        // 仅专用拒绝回执证明暂存尚未进入物品写前记录，必须同时带回完整、最新的背包。
+        if(op.kind==RemoteOp.Kind.STOW&&reply.state.status==5&&reply.moved==0&&!reply.state.nativeCleanup
+                &&reply.state.rows.isEmpty()&&reply.state.fluids.isEmpty()&&!reply.state.reason.isEmpty()){
+            Map<String,Contents> fresh=new LinkedHashMap<>();
+            return new RemoteOp.Result(bag(reply.bag,fresh),Collections.emptyMap(),Collections.emptyMap(),fresh,0,null);
+        }
         if(reply.state.status!=1){throw new IllegalStateException(reply.state.reason);}
+        if(op.kind==RemoteOp.Kind.STOW&&reply.moved!=op.amount){throw new IllegalStateException("暂存整栈数量未确认");}
         if(!op.serverMove()||reply.moved<0||reply.moved>op.amount||reply.bag.size()!=36){
             throw new IllegalStateException("服务端搬运数量或背包布局未确认");
         }
@@ -62,7 +69,7 @@ final class RemoteMove {
         List<Stack> bag=bag(reply.bag,contents);
         Map<Integer,Stack> slots=Collections.emptyMap();
         Map<String,Long> fluids=Collections.emptyMap();
-        if(op.deposit()){
+        if(op.kind==RemoteOp.Kind.FLUID_CLEAR||op.expectedInputAmount>0||op.deposit()&&op.kind!=RemoteOp.Kind.STOW){
             if(!reply.state.rows.isEmpty()||!reply.state.fluids.isEmpty()){
                 throw new IllegalStateException("投入回执含额外库存");
             }

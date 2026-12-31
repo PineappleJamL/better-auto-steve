@@ -19,7 +19,13 @@ import org.betterautosteve.task.WorkbenchTransaction.Stack;
 public final class TransferObservationTest {
     private static final String WATER="5:water:null";
     private static final class Source implements TransferObservation.Source {
-        int reads,items,fluids,carriers;
+        int reads,items,fluids,carriers,inputs;
+        Stack remaining=new Stack("ore",2,64,64);
+        @Override public Stack input(Endpoint endpoint){
+            assert endpoint.slot==4&&endpoint.doubleChestAxis==0;
+            inputs++;
+            return remaining;
+        }
         boolean changed,overflow;
         @Override public List<Stack> bag(){
             List<Stack> slots=new ArrayList<>(Collections.nCopies(36,new Stack(null,0,64,64)));
@@ -32,6 +38,7 @@ public final class TransferObservationTest {
             return new Contents(WATER,1000,false);
         }
         @Override public Stack item(Endpoint endpoint,Map<String,Contents> contents){
+            assert endpoint.doubleChestAxis!=0:"清理后的输入不能按输出槽读取";
             assert endpoint.slot==53&&endpoint.doubleChestAxis==1;
             items++;
             return new Stack("ore",3,64,64);
@@ -69,6 +76,16 @@ public final class TransferObservationTest {
         Source source=new Source();Moved result=observe(take,source);
         assert source.items==1&&source.fluids==0&&result.state.rows.size()==1;
         assert result.state.rows.get(0).slot==53&&result.state.rows.get(0).count==3;
+        Move cleanup=new Move(5,3,Port.item(Endpoint.inventory("world",180,1,64,1,7,4,3)),"ore",3,false,2);
+        cleanup.inputCleanup=true;cleanup.target.automaticItemSide=true;
+        source=new Source();result=observe(cleanup,source);
+        assert source.inputs==1&&source.items==0&&result.state.rows.size()==1;
+        assert result.state.rows.get(0).slot==4&&result.state.rows.get(0).count==2&&result.state.rows.get(0).contents==null;
+        source=new Source();source.remaining=new Stack("other",2,64,64);refused(cleanup,source);
+        source=new Source();source.remaining=new Stack("ore",1,64,64);refused(cleanup,source);
+        source=new Source();source.changed=true;refused(cleanup,source);
+        source=new Source();cleanup.amount=1;source.remaining=new Stack(null,0,64,64);
+        assert observe(cleanup,source).state.rows.get(0).count==0;
         Move drain=new Move(5,4,fluid,WATER,300,false,3);
         source=new Source();result=observe(drain,source);
         assert source.items==0&&source.fluids==1&&result.state.fluids.get(0).amount==1700;

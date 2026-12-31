@@ -1,6 +1,7 @@
 package org.betterautosteve.client;
 
 import org.betterautosteve.inventory.InteractionReach;
+import org.betterautosteve.inventory.WorkbenchAdapter;
 import org.betterautosteve.inventory.VanillaDoubleChest;
 import org.betterautosteve.inventory.FurnaceReader;
 import org.betterautosteve.inventory.GenericFluidPort;
@@ -489,6 +490,11 @@ final class NativeConfigurationWindow {
     private static String message(Throwable error){return error.getClass().getSimpleName()+": "+String.valueOf(error.getMessage());}
     private static IllegalStateException failure(String message){return new IllegalStateException(message);}
 
+    static Method activationMethod(Object block)throws ReflectiveOperationException {
+        return method(block.getClass(),new Class<?>[]{Class.forName("net.minecraft.world.World"),int.class,int.class,int.class,
+                Class.forName("net.minecraft.entity.player.EntityPlayer"),int.class,float.class,float.class,float.class},
+                "onBlockActivated","func_149727_a");
+    }
     static boolean knownWindowActivation(String owner){
         return "cpw.mods.ironchest.BlockIronChest".equals(owner)||"net.minecraft.block.BlockHopper".equals(owner)
                 ||"net.minecraft.block.BlockDispenser".equals(owner)||"net.minecraft.block.BlockBrewingStand".equals(owner);
@@ -506,6 +512,71 @@ final class NativeConfigurationWindow {
         Method entry=meta.getClass().getMethod("openGui",playerType);
         if(Modifier.isStatic(entry.getModifiers())||entry.getReturnType()!=void.class){throw failure("GT原生开窗入口类型无效");}
         entry.invoke(meta,player);
+    }
+
+    /** 双端快捷栏已满时复用单人的权限与开窗检查。绝不调用玩家持有物品的使用逻辑。 */
+    static int openRemote(Object player,Object world,RemoteOpening.Request target)throws Exception {
+        int x=target.x,y=target.y,z=target.z,d=target.dimension;
+        ReflectiveAccess access=new ReflectiveAccess(player,world);
+        Object defaults=access.defaultContainer();
+        if(access.world()!=world||integer(value(player,"dimension","field_71093_bK"))!=d
+                ||Boolean.TRUE.equals(value(player,"isDead","field_70128_L"))
+                ||!InteractionReach.canReach(player,x,y,z)||!access.canUsePosition(x,y,z)
+                ||access.currentContainer()!=defaults||!access.cursorEmpty()||!access.clean(defaults)){return 0;}
+        Object block=coords(world,x,y,z,"getBlock","func_147439_a");
+        Object tile=coords(world,x,y,z,"getTileEntity","func_147438_o");
+        if(RemoteOpening.kind(world,block,tile,x,y,z)!=target.kind){return 0;}
+        Object uuid=value(player,"entityUniqueID","field_96093_i");
+        String key="remote-window";
+        boolean bench=target.kind==RemoteOpening.BENCH,gt=target.kind==RemoteOpening.GT;
+        boolean inventory=gt||target.kind==RemoteOpening.INVENTORY;
+        VanillaDoubleChest pair=target.kind==RemoteOpening.CHEST
+                ?VanillaDoubleChest.find(world,tile,Endpoint.inventory(key,d,x,y,z,27,0,-1)):null;
+        ConfigurationRead.Kind kind=bench?ConfigurationRead.Kind.WORKBENCH:inventory?ConfigurationRead.Kind.INVENTORY
+                :target.kind==RemoteOpening.CHEST?ConfigurationRead.Kind.CHEST:ConfigurationRead.Kind.FURNACE;
+        ConfigurationRead.Request request=ConfigurationRead.Request.nativeSlotWindow(key,key,key,uuid.toString(),key,
+                d,x,y,z,target.id,kind,-1,inventory,pair==null?null:pair.anchor);
+        WorkbenchAdapter table=bench
+                ?new WorkbenchAdapter(player,key):null;
+        Object owner=null;
+        for(int pass=0;pass<2;pass++){
+            if(bench){
+                table.validate(Endpoint.block(key,d,x,y,z,WorkbenchAdapter.WORKBENCH,1,0,-1));
+            }else{
+                if(gt){GenericInventoryPort.requireExistingGtOwner(tile,uuid);}
+                Object observed=access.validate(request);
+                if(observed==null||pass>0&&owner!=observed||pair==null&&observed!=tile){return 0;}
+                owner=observed;
+            }
+            if(pass==0){access.checkActivation(request,false);}
+        }
+        access.verifyActivation(request);
+        if(access.activationTile!=tile||access.activationBlock!=block||access.currentContainer()!=defaults
+                ||access.defaultContainer()!=defaults||!access.cursorEmpty()||!access.clean(defaults)
+                ||Boolean.TRUE.equals(value(player,"isDead","field_70128_L"))){return 0;}
+        if(bench||target.kind==RemoteOpening.CHEST){
+            // 原版箱子必须由原生方块检查遮挡。匠魂仅允许 WorkbenchAdapter 已核准的合成站。
+            InteractionReach.Hit hit=access.activation;
+            Method activate=activationMethod(block);
+            String source=activate.getDeclaringClass().getName();
+            if(!"net.minecraft.block.BlockWorkbench".equals(source)&&!"net.minecraft.block.BlockChest".equals(source)
+                    &&!"mantle.blocks.abstracts.InventoryBlock".equals(source)){return 0;}
+            if(!Boolean.TRUE.equals(activate.invoke(block,world,x,y,z,player,hit.side,
+                    (float)(hit.x-x),(float)(hit.y-y),(float)(hit.z-z)))){return 0;}
+        }else{access.open(request,owner);}
+        Object opened=access.currentContainer();
+        if(opened==defaults||opened==null||access.world()!=world||!access.cursorEmpty()||!access.clean(opened)
+                ||!Boolean.TRUE.equals(call(opened,new Class<?>[]{access.playerType},new Object[]{player},"canInteractWith","func_75145_c"))){return 0;}
+        if(bench){
+            if(tile==null?!"net.minecraft.inventory.ContainerWorkbench".equals(opened.getClass().getName())
+                    :!"tconstruct.tools.inventory.CraftingStationContainer".equals(opened.getClass().getName())
+                    ||value(opened,"logic")!=tile){return 0;}
+        }else if(target.kind==RemoteOpening.CHEST||gt){
+            // 原版双箱会在开窗时重新包装组合库存。对照两个实际方块而非包装对象地址。
+            if(!ServerWindowIdentity.matches(opened,access.bag,tile,pair)){return 0;}
+        }else if(!access.owns(opened,owner,kind)){return 0;}
+        access.verifyActivation(request);
+        return access.currentContainer()==opened?access.windowId.getInt(opened):0;
     }
 
     private static final class ReflectiveAccess implements Access {

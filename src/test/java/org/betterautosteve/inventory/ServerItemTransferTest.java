@@ -43,6 +43,10 @@ public final class ServerItemTransferTest {
         preview.machine[4]=new Value("canonical",2,64,64);
         rejectFeed(preview,candidates);
         splitFeed(candidates);
+        deepStorage();
+        temporaryStorage();
+        inputCleanup();
+        cleanupLayout();
         Access a=new Access();
         a.machine[53]=ore(25);a.bag[34]=ore(62);a.bag[35]=other();
         check(a.move(LAST,7,false)==2&&a.machine[53].count==23&&a.bag[34].count==64
@@ -71,6 +75,157 @@ public final class ServerItemTransferTest {
         reject(full,INPUT,true);
         check(full.takes==0,"背包满或材料不足必须明确停止，不得先扣物品");
         System.out.println("ServerItemTransferTest: "+checks+" checks passed");
+    }
+    private static void cleanupLayout()throws Exception {
+        Access ordinary=new Access();
+        check(!ServerStockReader.nativeCleanup(new GenericInventoryPort(ordinary,"world"),INPUT),"普通输入必须核验真实提取许可");
+        Basic gt=new Basic();
+        check(ServerStockReader.nativeInput(gt,gt,Basic.class,INPUT),"已核实的 GT 实体输入必须走原生窗口");
+        check(!ServerStockReader.nativeInput(gt,gt,Basic.class,INPUT.inventorySlot(54,6,3)),"输出槽不能伪装为已核实的原生输入");
+        try{ServerStockReader.nativeInput(gt,gt,Basic.class,INPUT.inventorySlot(55,4,3));throw new AssertionError("布局变化");}
+        catch(ReflectiveOperationException expected){checks++;}
+        try{ServerStockReader.nativeInput(gt,new Basic(),Basic.class,INPUT);throw new AssertionError("机器归属不符");}
+        catch(ReflectiveOperationException expected){checks++;}
+    }
+    public static final class Basic {
+        public int getInputSlot(){return 4;}
+        public int getOutputSlot(){return 6;}
+        public int getSizeInventory(){return 54;}
+        public Object getBaseMetaTileEntity(){return this;}
+    }
+    private static void inputCleanup()throws Exception {
+        Access a=new Access();
+        a.machine[4]=ore(7);a.bag[0]=ore(62);a.bag[35]=other();
+        a.record=intent->check(intent.kind==org.betterautosteve.task.TaskSession.Kind.INPUT_CLEANUP
+                &&intent.source.sameInventorySlot(INPUT)&&intent.sourceBefore==7&&intent.target.slot==1
+                &&intent.count==7&&a.takes==0,"清槽应先记录原输入槽和能完整接收的背包槽");
+        check(a.cleanup(7)==7&&a.machine[4]==null&&a.bag[0].equals(ore(62))&&a.bag[1].equals(ore(7))
+                &&a.bag[35].equals(other())&&a.takes==1&&a.writes==1,"取回旧输入保留背包已有份额");
+        Access full=new Access();
+        Arrays.fill(full.bag,other());full.machine[4]=ore(7);
+        rejectCleanup(full);full.bag[0]=ore(62);
+        check(full.cleanup(7)==2&&full.machine[4].equals(ore(5))&&full.bag[0].equals(ore(64)),"仅按实际空间清理并回执");
+        Access after=new Access(){
+            @Override public boolean sameFrozenContents(Object first,Object last){return java.util.Objects.equals(first,last);}
+            @Override public boolean extractAllowed(Object inventory,Endpoint e,Object raw){throw new AssertionError("清槽终读不能要求再次取出");}
+            @Override public Object stack(Object inventory,int slot){
+                if(slot!=4){throw new AssertionError("清槽终读不能扫描其它槽");}
+                return super.stack(inventory,slot);
+            }
+        };
+        after.machine[4]=ore(5);
+        GenericInventoryPort port=new GenericInventoryPort(after,"world");
+        check(ServerStockReader.cleanedInput(port,INPUT).count==5,"不要求新提取许可即可核对已清槽位余量");
+        after.machine[4]=null;
+        check(ServerStockReader.cleanedInput(port,INPUT).count==0,"清空后仍应核对原槽");
+        Access revoked=new Access(){
+            int probes;
+            @Override public int[] accessible(Object inventory,int side,int size){
+                return ++probes==1?new int[]{4}:new int[0];
+            }
+        };
+        try{ServerStockReader.cleanedInput(new GenericInventoryPort(revoked,"world"),INPUT);throw new AssertionError("终读期间槽位已隐藏");}
+        catch(ReflectiveOperationException expected){checks++;}
+        after.virtual=true;
+        try{ServerStockReader.cleanedInput(port,INPUT);throw new AssertionError("不能改读虚拟槽");}
+        catch(ReflectiveOperationException expected){checks++;}
+        after.virtual=false;after.denied=true;
+        try{ServerStockReader.cleanedInput(port,INPUT);throw new AssertionError("不能越权终读输入槽");}
+        catch(ReflectiveOperationException expected){checks++;}
+        Access denied=new Access();
+        denied.machine[4]=other();
+        rejectCleanup(denied);
+        denied.machine[4]=ore(8);rejectCleanup(denied);
+        denied.machine[4]=ore(6);rejectCleanup(denied);
+        denied.machine[4]=ore(7);denied.denyExtract=true;rejectCleanup(denied);
+        denied.denyExtract=false;denied.denied=true;rejectCleanup(denied);
+        denied.denied=false;denied.virtual=true;rejectCleanup(denied);
+        denied.virtual=false;denied.record=intent->denied.denyExtract=true;rejectCleanup(denied);
+        denied.denyExtract=false;denied.record=intent->{throw new IllegalStateException("写前失败");};
+        try{denied.cleanup(7);throw new AssertionError("清槽记录失败不得拆栈");}
+        catch(IllegalStateException expected){check("写前失败".equals(expected.getMessage())&&denied.takes==0,"清槽保留写前屏障");}
+        Access changed=new Access();changed.machine[4]=ore(7);changed.mutate=true;changed.bag[35]=other();
+        try{changed.cleanup(7);throw new AssertionError("拆栈后异常不得继续");}
+        catch(ReflectiveOperationException expected){
+            check(!(expected instanceof ServerItemTransfer.Blocked)&&changed.takes==1&&changed.writes==0,"拆栈后变化须保留未知结果");
+        }
+    }
+    private static void rejectCleanup(Access a)throws Exception {
+        try{a.cleanup(7);throw new AssertionError("无库存许可或空间不得清理");}
+        catch(ReflectiveOperationException expected){check(a.takes==0&&a.writes==0,"清槽拒绝时禁止写入");}
+    }
+    private static void temporaryStorage()throws Exception {
+        Access a=new Access();
+        a.bag[0]=ore(9);a.bag[22]=ore(3);a.bag[35]=other();
+        a.machine[53]=ore(2);
+        a.record=intent->check(intent.kind==org.betterautosteve.task.TaskSession.Kind.DEPOSIT
+                &&intent.source.slot==22&&intent.count==3&&intent.target.slot==53&&intent.sourceReserved==0
+                &&a.takes==0,"暂存必须在拆栈前记录选中整栈和原仓储槽");
+        rejectStow(a,2,22,3,12);
+        rejectStow(a,3,-1,3,12);
+        rejectStow(a,3,36,3,12);
+        rejectStow(a,3,22,3,11);
+        rejectStow(a,3,0,3,12);
+        rejectStow(a,3,35,3,12);
+        a.bag[22]=ore(2);a.bag[0]=ore(10);
+        rejectStow(a,3,22,3,12);
+        a.bag[22]=ore(3);a.bag[0]=ore(9);
+        a.machine[53]=ore(62);rejectStow(a,3,22,3,12);
+        a.machine[53]=other();rejectStow(a,3,22,3,12);
+        a.machine[53]=ore(2);a.denyInsert=true;rejectStow(a,3,22,3,12);a.denyInsert=false;
+        Access locked=new Access(){
+            @Override public boolean extractAllowed(Object inventory,Endpoint e,Object raw){return inventory!=machine;}
+        };
+        locked.bag[22]=ore(3);rejectStow(locked,3,22,3,3);
+        check(a.stow(3,22,3,12)==3&&a.bag[22]==null&&a.bag[0].count==9&&a.bag[35].equals(other())
+                &&a.machine[53].count==5&&a.takes==1&&a.writes==1,"只暂存选中槽整栈，不动前面的同种私人份额");
+        Access changed=new Access();
+        changed.bag[22]=ore(3);changed.record=intent->changed.bag[0]=ore(1);
+        rejectStow(changed,3,22,3,3);
+        Access revoked=new Access();
+        revoked.bag[22]=ore(3);revoked.record=intent->revoked.denyExtract=true;
+        rejectStow(revoked,3,22,3,3);
+        Access failed=new Access();
+        failed.bag[22]=ore(3);failed.record=intent->{throw new IllegalStateException("写前日志不可用");};
+        try{failed.stow(3,22,3,3);throw new AssertionError("暂存写前日志失败后不得继续");}
+        catch(IllegalStateException expected){
+            check("写前日志不可用".equals(expected.getMessage())&&failed.takes==0&&failed.writes==0,"无日志不得拆栈");
+        }
+    }
+    private static void rejectStow(Access a,long amount,int index,int count,long total)throws Exception {
+        try{a.stow(amount,index,count,total);throw new AssertionError("不允许暂存失效份额");}
+        catch(ReflectiveOperationException|IllegalArgumentException rejected){
+            check(a.takes==0&&a.writes==0,"失效份额或无权限仓储不能先拆栈");
+        }
+    }
+    private static void deepStorage()throws Exception {
+        Endpoint source=Endpoint.inventory("world",180,5,63,6,54,1,-1);
+        Access a=new Access(){
+            @Override public int limit(Object owner){return owner==machine?Integer.MAX_VALUE:64;}
+            @Override public Value describe(Object raw,int limit){
+                if(raw==null){return super.describe(null,limit);}
+                Value value=(Value)raw;
+                return new Value(value.item,value.count,value.stackLimit,limit);
+            }
+            @Override public boolean sameFrozenContents(Object first,Object last){return first==last;}
+            @Override public Object resolveRemote(Endpoint at)throws ReflectiveOperationException{return resolve(at);}
+            @Override public boolean passiveRemoteScope(Object owner,Endpoint at){return owner==machine;}
+        };
+        a.machine[1]=new Value("ore",130,64,Integer.MAX_VALUE);
+        GenericInventoryPort remote=new GenericInventoryPort(a,"world",false,true);
+        List<Integer> slots=Arrays.asList(1,2);
+        check(ServerStockReader.items(remote,source,slots,new java.util.LinkedHashMap<>(),item->null).get(1).count==130,
+                "远读保留抽屉底层总量，空槽也按外部库存容量核验");
+        a.record=intent->check(intent.sourceBefore==130&&intent.sourceLimit==Integer.MAX_VALUE&&intent.count==64,
+                "写前记录区分仓储总量与单次携带量");
+        check(a.move(source,130,false)==64&&a.machine[1].count==66&&a.bag[0].count==64,
+                "深储一次只搬一栈，剩余实物留在原槽");
+        check(ServerStockReader.items(new GenericInventoryPort(a,"world"),source,slots,new java.util.LinkedHashMap<>(),
+                item->null).get(1).count==66,"到站搬运回执保留超栈剩余量");
+        a.record=intent->{};
+        a.denyExtract=true;
+        reject(a,source,false);
+        check(a.takes==1&&a.writes==1,"禁取深储不得扣料");
     }
     private static void reject(Access a,Endpoint point,boolean input)throws Exception {
         try{a.move(point,1,input);throw new AssertionError("应当在未确认操作前失败");}
@@ -145,10 +300,21 @@ public final class ServerItemTransferTest {
         }
         long move(Endpoint point,long count,boolean input,List<String> candidates)throws Exception {
             GenericInventoryPort port=new GenericInventoryPort(this,"world");
+            return ServerItemTransfer.move(port,adapter(port),PLAYER,point,"ore",count,input,candidates,point==INPUT,record);
+        }
+        long cleanup(long amount)throws Exception {
+            GenericInventoryPort port=new GenericInventoryPort(this,"world");
+            return ServerItemTransfer.cleanup(port,adapter(port),PLAYER,INPUT,"ore",amount,record);
+        }
+        long stow(long amount,int index,int count,long total)throws Exception {
+            GenericInventoryPort port=new GenericInventoryPort(this,"world");
+            return ServerItemTransfer.stow(port,adapter(port),PLAYER,LAST,"ore",amount,index,count,total,record);
+        }
+        private InventoryLogisticsAdapter adapter(GenericInventoryPort port){
             InventoryLogisticsAdapter.Access unsupported=(InventoryLogisticsAdapter.Access)Proxy.newProxyInstance(
                     getClass().getClassLoader(),new Class<?>[]{InventoryLogisticsAdapter.Access.class},
                     (proxy,method,args)->{throw new AssertionError("不得退回旧库存分支");});
-            return ServerItemTransfer.move(port,new InventoryLogisticsAdapter(unsupported,"world",port),PLAYER,point,"ore",count,input,candidates,point==INPUT,record);
+            return new InventoryLogisticsAdapter(unsupported,"world",port);
         }
         public Object resolve(Endpoint e)throws ReflectiveOperationException {
             if(denied||e.dimension!=180||e.playerUuid!=null&&!PLAYER.equals(e.playerUuid)){throw new ReflectiveOperationException("已拒绝");}

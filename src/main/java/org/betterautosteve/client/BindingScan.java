@@ -43,6 +43,7 @@ final class BindingScan {
     }
 
     static final class Finding {
+        static final Finding PENDING=new Finding("等待服务端复核",true);
         final String reason;
         final boolean unknown;
         private Finding(String reason,boolean unknown){this.reason=reason;this.unknown=unknown;}
@@ -129,6 +130,8 @@ final class BindingScan {
             Finding finding=observed.get(key);
             if(finding==null&&!observed.containsKey(key)){
                 finding=probe.inspect(target);
+                // 等待期间保留同一目标，不把缺失回执写入本次检查结果。
+                if(finding==Finding.PENDING){return false;}
                 if(observed.size()<8192){observed.put(key,finding);}
             }
             if(finding!=null){

@@ -85,6 +85,11 @@ public final class RemoteActionsTest {
         check(!RemoteActions.matches(tin,"ore",1));
         check(!RemoteActions.matches(ore,"ore",19));
         check(RemoteActions.matches(ore,"ore",20));
+        RemoteOp prior=new RemoteOp(RemoteOp.Kind.RETURN,
+                org.betterautosteve.task.TaskConfiguration.Endpoint.inventory("w",0,0,64,0,27,0,-1),null,"ore",19,null);
+        check(RemoteActions.returnMatches(prior,ore));
+        prior.inputCleanup=true;
+        check(!RemoteActions.returnMatches(prior,ore)&&RemoteActions.returnMatches(prior,stack("ore",19)));
         check(RemoteGt.nextCircuit(-1,0)==1&&RemoteGt.nextCircuit(-1,1)==24);
         check(RemoteGt.nextCircuit(1,1)==-1&&RemoteGt.nextCircuit(24,0)==-1);
         for(int i=-1;i<=24;i++){

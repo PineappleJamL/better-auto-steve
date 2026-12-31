@@ -12,7 +12,7 @@ import java.util.Map;
 
 /** 每次仅派发一个目标，区分普通服务端物流和需要原生窗口的特殊操作。 */
 final class RemoteOp {
-    enum Kind { BAG, READ, TAKE, FEED, COLLECT, FLUID_TAKE, FLUID_FEED, FLUID_COLLECT, CIRCUIT, CRAFT, INSTALL, RETURN }
+    enum Kind { BAG, READ, TAKE, FEED, COLLECT, FLUID_TAKE, FLUID_FEED, FLUID_COLLECT, CIRCUIT, CRAFT, INSTALL, RETURN, STOW, FLUID_CLEAR, ITEM_CLEAR }
     final Kind kind;
     final boolean automaticItemSide;
     final Endpoint item;
@@ -22,6 +22,20 @@ final class RemoteOp {
     final WorkbenchSelection recipe;
     final List<String> acceptedTargetItems;
     Map<String,Long> reservedItems=Collections.emptyMap();
+    RemoteCraft craft;
+    int installed;
+    boolean inputCleanup,nativeCleanup;
+    // 0 是普通搬运。清理只使用原输入罐容量，负号表示同机有输出、必须核实物理分罐。
+    int cleanupCapacity,expectedInputAmount;
+    boolean separateInput,verifyDisplaced;
+    int bagSlot=-1,bagCount;
+    long bagTotal;
+    static RemoteOp stow(Endpoint store,String identity,int slot,int count,long total){
+        RemoteOp op=new RemoteOp(Kind.STOW,store,null,identity,count,null,Collections.emptyList(),
+                Collections.emptyList(),Collections.singletonList(identity),false);
+        op.bagSlot=slot;op.bagCount=count;op.bagTotal=total;
+        return op;
+    }
     final List<Integer> readSlots,catalystSlots;
 
     RemoteOp(Kind kind,Endpoint item,GenericFluidPort.Address fluid,String identity,long amount,WorkbenchSelection recipe){
@@ -53,11 +67,14 @@ final class RemoteOp {
                 Collections.unmodifiableList(new ArrayList<>(accepted)));
     }
     RemoteOp withAmount(long remaining){
-        return new RemoteOp(kind,item,fluid,identity,remaining,recipe,readSlots,catalystSlots,acceptedTargetItems,automaticItemSide);
+        RemoteOp next=new RemoteOp(kind,item,fluid,identity,remaining,recipe,readSlots,catalystSlots,acceptedTargetItems,automaticItemSide);
+        next.cleanupCapacity=cleanupCapacity;next.inputCleanup=inputCleanup;next.nativeCleanup=nativeCleanup;
+        if(kind==Kind.INSTALL){next.installed=Math.toIntExact(installed+amount-remaining);}
+        return next;
     }
     private RemoteOp(Kind kind,Endpoint item,GenericFluidPort.Address fluid,String identity,long amount,
             WorkbenchSelection recipe,List<Integer> readSlots,List<Integer> catalystSlots,List<String> acceptedTargetItems){
-        this(kind,item,fluid,identity,amount,recipe,readSlots,catalystSlots,acceptedTargetItems,kind==Kind.FEED||kind==Kind.COLLECT);
+        this(kind,item,fluid,identity,amount,recipe,readSlots,catalystSlots,acceptedTargetItems,kind==Kind.FEED||kind==Kind.ITEM_CLEAR||kind==Kind.COLLECT);
     }
     private RemoteOp(Kind kind,Endpoint item,GenericFluidPort.Address fluid,String identity,long amount,
             WorkbenchSelection recipe,List<Integer> readSlots,List<Integer> catalystSlots,List<String> acceptedTargetItems,
@@ -72,11 +89,11 @@ final class RemoteOp {
     }
     boolean serverMove(){
         switch(kind){
-            case TAKE:case FEED:case COLLECT:case FLUID_TAKE:case FLUID_FEED:case FLUID_COLLECT:return true;
+            case ITEM_CLEAR:case FLUID_CLEAR:case STOW:case TAKE:case FEED:case COLLECT:case FLUID_TAKE:case FLUID_FEED:case FLUID_COLLECT:return true;
             default:return false;
         }
     }
-    boolean deposit(){return kind==Kind.FEED||kind==Kind.FLUID_FEED;}
+    boolean deposit(){return kind==Kind.STOW||kind==Kind.FEED||kind==Kind.FLUID_FEED;}
     boolean write(){return kind!=Kind.BAG&&kind!=Kind.READ;}
     int x(){return item!=null?item.x:fluid.x;}
     int y(){return item!=null?item.y:fluid.y;}

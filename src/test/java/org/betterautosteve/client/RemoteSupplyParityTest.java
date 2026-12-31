@@ -151,7 +151,7 @@ public final class RemoteSupplyParityTest {
         int stores=0,tanks=0;
         for(int i=0;i<128;i++){
             if(schedule.initialStockReady()){
-                RemoteShortageUiTest.verify(stations,chain,schedule,available,action);
+                RemoteShortageUiTest.verify(stations,chain,schedule,available,action,bag);
                 if(available==1){return;}
             }
             RemoteOp op=schedule.next();

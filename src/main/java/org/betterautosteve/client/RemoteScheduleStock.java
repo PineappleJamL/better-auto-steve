@@ -6,7 +6,13 @@ import org.betterautosteve.inventory.GenericFluidPort.Address;
 import org.betterautosteve.inventory.GenericFluidPort.Tank;
 import org.betterautosteve.inventory.GenericFluidTransfer.Contents;
 import org.betterautosteve.network.RemoteProtocol;
+import org.betterautosteve.task.CatalystRouteBindings.Stage;
+import org.betterautosteve.task.SerialRecipeConfiguration;
 import org.betterautosteve.task.SerialRoute;
+import org.betterautosteve.task.SerialRouteStore;
+import java.nio.file.Path;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
 import org.betterautosteve.task.TaskConfiguration.Endpoint;
 import org.betterautosteve.task.WorkbenchTransaction.Stack;
 import java.util.ArrayDeque;
@@ -20,6 +26,7 @@ import java.util.Set;
 
 /** 每轮只接纳本次核验的库存回执。库存去重按物理槽，实际操作仍带原绑定。 */
 final class RemoteScheduleStock {
+    final RemoteBackpack backpack;
     final ArrayDeque<RemoteOp> visits=new ArrayDeque<>();
     private final Map<String,Map<Integer,Endpoint>> views=new LinkedHashMap<>();
     private final Map<RemoteOp,Integer> surveys=new LinkedHashMap<>();
@@ -31,6 +38,15 @@ final class RemoteScheduleStock {
     private final Map<String,Set<String>> restricted=new LinkedHashMap<>();
     private final Map<String,Map<String,Long>> liquids=new LinkedHashMap<>();
     private final Map<String,Stack> observed=new LinkedHashMap<>();
+    private final Map<String,List<Stage>> moldStages=new LinkedHashMap<>();
+    private final Map<String,Endpoint> moldSlots=new LinkedHashMap<>();
+    private final Map<String,Map<String,Endpoint>> savedMolds=new LinkedHashMap<>();
+    private final String player;
+    private Future<Map<String,Map<String,Endpoint>>> lookup;
+    private Future<Map<String,Endpoint>> recheck;
+    private RemoteOp checkedReturn;
+    final RemoteDisplacedInputs displaced=new RemoteDisplacedInputs();
+    boolean reservedInput(Address at,String id){return displaced.local(at,id);}
     final Map<String,Tank> inputs=new LinkedHashMap<>();
     final Map<String,Contents> contents=new LinkedHashMap<>();
     private final Map<String,Set<String>> failedOutputs=new LinkedHashMap<>();
@@ -38,11 +54,19 @@ final class RemoteScheduleStock {
     List<Stack> bag=Collections.emptyList();
 
     RemoteScheduleStock(List<Job> jobs){
+        player=jobs.isEmpty()?null:jobs.get(0).route.playerUuid;
         List<StationBindings> stations=new ArrayList<>();
         for(Job job:jobs){if(job.stations!=null){stations.add(job.stations);}}
         ChainStorage storage=new ChainStorage(stations,ChainStorageSearch.requiresCarriers(jobs));
         for(Job job:jobs){storage.excludeMachines(job.route);}
-        for(List<Endpoint> group:storage.items){for(Endpoint e:group){authorize(e,true);}}
+        List<Endpoint> destinations=new ArrayList<>();
+        for(List<Endpoint> group:storage.items){
+            for(Endpoint e:group){
+                authorize(e,true);
+                if(storage.canStoreAt(e)&&!e.hasDrawerSource()){destinations.add(e);}
+            }
+        }
+        backpack=new RemoteBackpack(this,destinations);
         // 整仓按方块去重。旧绑定本身仅授权指定液种，不能遮住同址另有的整仓授权。
         Map<String,Address> stores=new LinkedHashMap<>();
         for(StationBindings saved:stations){
@@ -67,13 +91,23 @@ final class RemoteScheduleStock {
         Map<String,RemoteOp> readInputs=new LinkedHashMap<>();
         Set<String> catalysts=new LinkedHashSet<>();
         for(Job job:jobs){
+            displaced.include(job);
             RecipeOutputSources.visit(job.plan,job.route,this::machineOutput,(recipe,at,id)->output(at,id));
             for(SerialRoute.Node n:job.route.nodes){
                 if(n.kind==SerialRoute.Kind.FLUID_INPUT){
                     readInputs.putIfAbsent(fluidKey(n.fluid)+"|"+n.identity,new RemoteOp(Kind.READ,null,n.fluid,n.identity,1,null));
                 }
             }
-            job.route.catalystBindings.forEach(binding->binding.catalystSlots.values().forEach(e->{authorize(e,false);catalysts.add(e.stockSlotId());}));
+            job.route.catalystBindings.forEach(binding->binding.catalystSlots.values().forEach(e->{
+                authorize(e,false);catalysts.add(e.stockSlotId());moldSlots.putIfAbsent(e.stockSlotId(),e);
+            }));
+            if(!job.route.catalystBindings.isEmpty()&&job.route.playerUuid.equals(player)){
+                for(Stage stage:new LinkedHashSet<>(SerialRecipeConfiguration.catalystStages(job.plan,job.route).values())){
+                    for(Endpoint at:stage.binding.catalystSlots.values()){
+                        moldStages.computeIfAbsent(at.stockSlotId(),k->new ArrayList<>()).add(stage);
+                    }
+                }
+            }
         }
         // 即使另一条链接误把模具输入槽也标作来源，只读模具证据也不能转为提取授权。
         catalysts.forEach(sources::remove);
@@ -153,12 +187,20 @@ final class RemoteScheduleStock {
         }
         if(op.kind!=Kind.READ||!result.bag.isEmpty()){bag=result.bag;}
         result.contents.forEach((item,liquid)->liquid.record(contents,item));
+        // 已核准输入的回执只更新背包，不授予相同坐标新的仓储来源权限。
+        if(op.inputCleanup){return;}
         if(op.item!=null){
             Map<Integer,Endpoint> fallback=new LinkedHashMap<>();
             for(Endpoint e:views.getOrDefault(view(op.item),Collections.emptyMap()).values()){
                 if(op.kind==Kind.READ?!op.readSlots.contains(e.slot):e.slot!=op.item.slot){continue;}
                 String key=e.stockSlotId();
                 Stack stack=result.slots.get(e.slot);
+                // 同一物理槽在多条已保存线路中可以使用不同面。初次盘点不能让后读覆盖矛盾的旧件证据。
+                Stack earlier=observed.get(key);
+                if(!visits.isEmpty()&&op.catalystSlots.contains(e.slot)&&earlier!=null&&stack!=null
+                        &&(earlier.count!=stack.count||!java.util.Objects.equals(earlier.item,stack.item))){
+                    throw new IllegalStateException("同一模具槽不同面的物品或数量已改变 "+where(op));
+                }
                 Endpoint fixed=sharedStores.get(key);
                 if(fixed!=null&&sources.containsKey(key)&&stack!=null&&op.kind==Kind.READ){
                     if(!op.automaticItemSide&&view(fixed).equals(view(op.item))){
@@ -172,7 +214,8 @@ final class RemoteScheduleStock {
                     observed.put(e.stockSlotId(),stack);
                 }else if(op.kind==Kind.READ&&op.readSlots.contains(e.slot)){
                     failedItem(e,where(new RemoteOp(Kind.READ,e,null,null,0,null))+" 服务器未同步槽位");
-                }else if(e.slot==op.item.slot&&result.moved>0){
+                }else if(e.slot==op.item.slot&&(result.moved>0||op.kind==Kind.STOW)){
+                    // 暂存被明确拒绝时，背包已复核，但原仓位不再有可用的实物证明。
                     observed.remove(e.stockSlotId());
                 }
             }
@@ -183,15 +226,19 @@ final class RemoteScheduleStock {
             }
         }else if(op.fluid!=null){
             String key=fluidKey(op.fluid);
-            if(op.kind==Kind.FLUID_FEED||op.kind==Kind.READ&&op.amount==1){
+            if(op.kind==Kind.FLUID_CLEAR||op.kind==Kind.FLUID_FEED||op.expectedInputAmount>0||op.kind==Kind.READ&&op.amount==1){
                 if(op.kind==Kind.READ&&result.tank!=null){
                     Tank before=inputs.put(key,result.tank);
+                    if(op.verifyDisplaced&&before==null){throw new IllegalStateException("缺少原绑定输入罐的盘点");}
                     if(before!=null&&(before.amountMb!=result.tank.amountMb||before.capacityMb!=result.tank.capacityMb
-                            ||!java.util.Objects.equals(before.identity,result.tank.identity))){
+                            ||!java.util.Objects.equals(before.identity,result.tank.identity)||op.separateInput!=displaced.separate(op.fluid))){
                         throw new IllegalStateException("同面输入罐回执不一致");
                     }
+                    displaced.observed(this,op,result.tank);
+                }else{
+                    displaced.moved(op,result.moved,inputs);
+                    if(op.expectedInputAmount==0){inputs.keySet().removeIf(other->other.startsWith(op.fluid.physicalOwnerId()+":"));}
                 }
-                else{inputs.keySet().removeIf(other->other.startsWith(op.fluid.physicalOwnerId()+":"));}
             }else{
                 Map<String,Long> allowed=new LinkedHashMap<>();
                 result.fluids.forEach((id,count)->{
@@ -206,6 +253,53 @@ final class RemoteScheduleStock {
         }
     }
 
+    // 仅回收旧件时查询同玩家、同维度、同物理槽的原授权。该证据不能增加仓储或本配方候选。
+    private Endpoint localReturn(Endpoint at,String id){
+        return CatalystPreflight.boundReturn(moldStages.getOrDefault(at.stockSlotId(),Collections.emptyList()),at,id);
+    }
+    Endpoint moldReturn(Endpoint at,String id){
+        Endpoint original=localReturn(at,id);
+        if(original==null){original=savedMolds.getOrDefault(at.stockSlotId(),Collections.emptyMap()).get(id);}
+        if(!at.sameInventorySlot(original)){throw new IllegalStateException("催化剂槽里有未授权取出的物品 "+id);}
+        return original;
+    }
+    void findSavedMolds(Path folder,Set<String> scopes,ExecutorService files){
+        if(scopes.isEmpty()||lookup!=null){return;}
+        List<Endpoint> missing=new ArrayList<>();
+        for(Endpoint at:moldSlots.values()){
+            Stack stack=at(at);
+            if(stack!=null&&stack.count>0&&localReturn(at,stack.item)==null){missing.add(at);}
+        }
+        if(missing.isEmpty()){return;}
+        lookup=files.submit(()->{
+            Map<String,Map<String,Endpoint>> result=new LinkedHashMap<>();
+            for(Endpoint at:missing){
+                result.put(at.stockSlotId(),SerialRouteStore.readSavedCatalystReturns(folder,player,at,scopes));
+            }
+            return result;
+        });
+    }
+    boolean findingMolds(){return lookup!=null;}
+    boolean savedMoldsReady()throws Exception{
+        if(lookup==null){return true;}
+        if(!lookup.isDone()){return false;}
+        savedMolds.putAll(lookup.get());lookup=null;
+        return true;
+    }
+    boolean recheckMold(RemoteOp op,Path folder,Set<String> scopes,ExecutorService files)throws Exception{
+        if(op.kind!=Kind.RETURN||!op.inputCleanup||checkedReturn==op||localReturn(op.item,op.identity)!=null
+                ||!savedMolds.containsKey(op.item.stockSlotId())){return true;}
+        if(recheck==null){recheck=files.submit(()->SerialRouteStore.readSavedCatalystReturns(folder,player,op.item,scopes));}
+        if(!recheck.isDone()){return false;}
+        Endpoint original=recheck.get().get(op.identity);recheck=null;
+        if(!op.item.sameInventorySlot(original)||original.side!=op.item.side){throw new IllegalStateException("原模具槽授权已变化");}
+        checkedReturn=op;
+        return true;
+    }
+    void returnedMold(Endpoint at,Stack stack){
+        if(stack==null||stack.count!=0){throw new IllegalStateException("取回旧模具后原槽未确认清空");}
+        observed.put(at.stockSlotId(),stack);
+    }
     Stack at(Endpoint at){return observed.get(at.stockSlotId());}
     Map<String,Long> at(Address at){return liquids.getOrDefault(fluidKey(at),Collections.emptyMap());}
     Map<String,Long> carried(){
@@ -221,21 +315,34 @@ final class RemoteScheduleStock {
         }
         return items;
     }
+    Map<String,Long> storedFluids(){
+        Map<String,Long> result=new LinkedHashMap<>();
+        // 面只决定访问许可。没有独立罐的证据时，同一方块的同种液体只算一次。
+        Map<String,Map<String,Long>> physical=new LinkedHashMap<>();
+        liquids.forEach((key,row)->{
+            String owner=key.substring(0,key.lastIndexOf(':'));
+            Map<String,Long> amounts=physical.computeIfAbsent(owner,k->new LinkedHashMap<>());
+            row.forEach((id,count)->amounts.merge(id,count,Math::max));
+        });
+        physical.values().forEach(row->row.forEach((id,count)->result.merge(id,count,Math::addExact)));
+        return result;
+    }
+    boolean hasPhysicalFluid(Address at,String id){
+        return liquids.entrySet().stream().anyMatch(row->row.getKey().startsWith(at.physicalOwnerId()+":")
+                &&row.getValue().getOrDefault(id,0L)>0);
+    }
     Map<String,Long> fluids(Map<String,Long> items,boolean carriedOnly){
+        return fluids(items,carriedOnly,null);
+    }
+    Map<String,Long> fluids(Map<String,Long> items,boolean carriedOnly,Job job){
         Map<String,Long> result=new LinkedHashMap<>();
         items.forEach((id,count)->{
             Contents content=contents.get(id);
             if(content!=null){result.merge(content.identity,Math.multiplyExact(count,content.amountMb),Math::addExact);}
         });
         if(!carriedOnly){
-            // 面只决定访问许可。没有独立罐的证据时，同一方块的同种液体只算一次。
-            Map<String,Map<String,Long>> physical=new LinkedHashMap<>();
-            liquids.forEach((key,row)->{
-                String owner=key.substring(0,key.lastIndexOf(':'));
-                Map<String,Long> amounts=physical.computeIfAbsent(owner,k->new LinkedHashMap<>());
-                row.forEach((id,count)->amounts.merge(id,count,Math::max));
-            });
-            physical.values().forEach(row->row.forEach((id,count)->result.merge(id,count,Math::addExact)));
+            storedFluids().forEach((id,count)->result.merge(id,count,Math::addExact));
+            displaced.totals(result,job);
         }
         return result;
     }
@@ -253,6 +360,9 @@ final class RemoteScheduleStock {
         return take(id,fluid,amount,Collections.emptyMap());
     }
     RemoteOp take(String id,boolean fluid,long amount,Map<String,Long> held){
+        return take(id,fluid,amount,held,null);
+    }
+    RemoteOp take(String id,boolean fluid,long amount,Map<String,Long> held,org.betterautosteve.task.RemoteMachineRoute scope){
         Map<String,Long> total=fluid?items():Collections.emptyMap();
         Map<String,Long> bag=fluid?carried():Collections.emptyMap();
         for(Endpoint at:sources.values()){
@@ -274,6 +384,10 @@ final class RemoteScheduleStock {
             for(Address at:tanks.values()){
                 long available=at(at).getOrDefault(id,0L);
                 if(available>0){return new RemoteOp(Kind.FLUID_TAKE,null,at,id,Math.min(available,amount),null);}
+            }
+            if(scope!=null){
+                RemoteOp source=displaced.take(scope,id,amount);
+                if(source!=null){return source;}
             }
         }
         throw shortage(id,fluid,amount);

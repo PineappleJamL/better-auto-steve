@@ -25,6 +25,8 @@ final class RemoteActions {
     private RemoteOp op;
     private Result finished;
     private Click pending;
+    private Cell fromCell,toCell;
+    private int moving;
     private boolean opened,dispatched,failed,closed;
     private long moved;
     private int wait,previousCircuit,nextCircuit;
@@ -64,6 +66,12 @@ final class RemoteActions {
             pending=null;
         }else{frame=window.frame();}
         if(queue.isEmpty()){
+            if(fromCell!=null){
+                Cell from=frame.slot(fromCell.windowSlot),to=frame.slot(toCell.windowSlot);
+                usable(from);usable(to);
+                require(movedExactly(fromCell.stack,toCell.stack,moving,from.stack,to.stack),"原生搬运后来源或目标数量变化");
+                fromCell=toCell=null;
+            }
             switch(stage){
                 case START:
                     if(op.kind==Kind.CIRCUIT){return circuit(frame);}
@@ -81,6 +89,12 @@ final class RemoteActions {
         if(stage==Stage.CRAFTED){checkPickup(frame,checkedGrid(frame));}
         pending=queue.removeFirst();
         pending.check(frame,false);
+        if(fromCell!=null&&pending.cursor==0){
+            Cell from=frame.slot(fromCell.windowSlot),to=frame.slot(toCell.windowSlot);
+            usable(from);usable(to);
+            require(from.stack.sameValue(fromCell.stack)&&to.stack.sameValue(toCell.stack)&&to.accepts(from.raw),
+                    "原生搬运前来源、目标或放入许可变化");
+        }
         dispatched=true;
         window.click(pending.slot,pending.button);
         return null;
@@ -169,15 +183,23 @@ final class RemoteActions {
     private static void usable(Cell cell){
         require(cell!=null&&cell.enabled&&!cell.phantom,"服务器未开放指定实体槽");
     }
-    private Cell destination(Frame frame,Stack stack,int minimum)throws Exception {
+    static boolean movedExactly(Stack from,Stack to,int amount,Stack left,Stack received){
+        return NativeCatalystSlot.canMove(from,to,from.item,amount)
+                &&left.slotLimit==from.slotLimit&&received.slotLimit==to.slotLimit
+                &&(left.count==0||left.stackLimit==from.stackLimit)&&received.stackLimit==from.stackLimit
+                &&matches(left,from.item,from.count-amount)&&matches(received,from.item,to.count+amount);
+    }
+    private Cell destination(Frame frame,Cell source,int minimum)throws Exception {
+        Stack stack=source.stack;
         Cell best=null;
         for(int pass=0;pass<2;pass++){
             for(int i=0;i<frame.bag.size();i++){
                 Cell cell=frame.bag(i);
                 if(cell==null||!cell.enabled||cell.phantom||(pass==0)!=(cell.stack.count>0)){continue;}
                 int free=room(stack,cell.stack);
-                if(free>=Math.max(minimum,stack.count)){return cell;}
-                if(free>=minimum&&(best==null||free>room(stack,best.stack))){best=cell;}
+                if(free<minimum||!cell.accepts(source.raw)){continue;}
+                if(free>=stack.count){return cell;}
+                if(best==null||free>room(stack,best.stack)){best=cell;}
             }
         }
         return best;
@@ -193,6 +215,7 @@ final class RemoteActions {
             require(n>=half,"原生输出槽禁止放回余量，无法精确取出指定件数");
             n=half;
         }
+        fromCell=source;toCell=target;moving=n;
         int picked=n<=half?half:from.count;
         queue.add(new Click(source,picked==from.count?0:1,from.item,from.count,from.count-picked,0,picked));
         if(picked==n){
@@ -208,6 +231,9 @@ final class RemoteActions {
         }
         return n;
     }
+    static boolean returnMatches(RemoteOp op,Stack stack){
+        return op.identity.equals(stack.item)&&(op.inputCleanup?stack.count==op.amount:stack.count>=op.amount);
+    }
     private Result item(Frame frame)throws Exception {
         Cell machine=frame.machine(op.item.slot);
         if(machine==null){return complete(frame,"服务器未提供已绑定槽 "+op.item.slot);}
@@ -219,11 +245,14 @@ final class RemoteActions {
                 if(cell!=null&&op.identity.equals(cell.stack.item)&&cell.canTake()){source=cell;break;}
             }
             if(source==null){return complete(frame,"背包中缺少本次投入物");}
-            if(machine.stack.count>0&&!op.identity.equals(machine.stack.item)){return complete(frame,"已绑定输入槽被其它物品占用");}
+            if(!matches(machine.stack,op.identity,op.installed)){return complete(frame,"已绑定催化剂槽的物品或数量变化");}
+            if(room(source.stack,machine.stack)<op.amount){return complete(frame,"催化剂槽容量不足");}
         }else{
-            if(!op.identity.equals(machine.stack.item)){return complete(frame,null);}
+            if(!returnMatches(op,machine.stack)){
+                return complete(frame,"机器中的催化剂已变化");
+            }
             source=machine;
-            target=destination(frame,source.stack,1);
+            target=destination(frame,source,Math.toIntExact(op.amount));
             if(target==null){return complete(frame,"背包没有可接收物品的空间");}
         }
         moved=move(source,target,op.amount);
@@ -276,7 +305,7 @@ final class RemoteActions {
         for(int i=0;i<9;i++){
             Cell cell=cells[i];
             if(cell.stack.count==0){continue;}
-            Cell target=destination(frame,cell.stack,1);
+            Cell target=destination(frame,cell,1);
             require(target!=null,"背包空间不足，无法取回合成格物品");
             int n=move(cell,target,cell.stack.count);
             expectedGrid[i]=counted(cell.stack,cell.stack.count-n,cell.stack.slotLimit);
@@ -286,12 +315,25 @@ final class RemoteActions {
             craftAdditions(beforePickup,frame.bag,Collections.emptyList(),expectedAdditions);
             moved=1;return complete(frame,null);
         }
-        sources=WorkbenchTransaction.selectGrid(op.recipe.grid,op.recipe.candidates,frame.bag,Collections.nCopies(36,0));
+        sources=op.craft.sources(frame.bag);
         for(int i=0;i<9;i++){
             if(op.recipe.grid.get(i)==null){continue;}
             int source=sources.get(i);
             if(source<0){return complete(frame,"背包缺少合成第 "+(i+1)+" 格可用材料");}
             materials[i]=frame.bag.get(source).item;
+        }
+        if(op.craft.runs>1){
+            List<Stack> tools=new ArrayList<>();
+            for(int i=0;i<9;i++){
+                if(materials[i]==null||WorkbenchTransaction.toolCandidateKey(materials[i])==null){continue;}
+                Cell material=frame.bag(sources.get(i));
+                usable(material);
+                Stack returned=WorkbenchAdapter.previewReturn(material.raw);
+                if(returned!=null){tools.add(returned);}
+            }
+            if(!op.craft.canFinishAfter(frame.bag,sources,tools)){
+                return complete(frame,"工作台工具本次会损坏，剩余合成缺少可用材料或备用工具");
+            }
         }
         stage=Stage.PLACE;
         return place(frame);

@@ -23,10 +23,14 @@ import java.util.Set;
 
 /** 一个批次只投一次。端口锁一直持有至收齐及归还借用模具。 */
 final class RemoteScheduleBatch {
+    final RemoteMachine machine;
+    final String machineName;
     private final Set<String> locks=new HashSet<>();
     private final ArrayDeque<RemoteOp> feed=new ArrayDeque<>(),returns=new ArrayDeque<>();
     private final List<RemoteOp> molds=new ArrayList<>();
     private int checkedMolds;
+    private final ArrayDeque<RemoteOp> oldMolds=new ArrayDeque<>();
+    private boolean oldMoldChecked;
     private final ArrayDeque<Output> outputs=new ArrayDeque<>();
     private final Map<String,Long> items=new LinkedHashMap<>(),fluids=new LinkedHashMap<>();
     private final RemoteScheduleStock stock;
@@ -76,6 +80,8 @@ final class RemoteScheduleBatch {
             SerialRecipePlan.Result actual,Map<String,Long> available,Map<String,String> selectedMolds){
         this.stock=stock;this.plan=job.plan;this.batch=batch;this.actual=actual;
         recipe=SerialRecipeConfiguration.recipe(job.plan,batch.recipeNodeId);
+        machine=new RemoteMachine(job.route,batch,recipe,actual,stock);
+        machineName=SerialRouteWorldPort.machineName(job.route.recipes.group(recipe.id));
         Map<String,ArrayDeque<RemoteOp>> setups=new LinkedHashMap<>();
         for(Binding binding:job.route.catalystBindings){
             if(binding.recipeNodeId!=recipe.id){continue;}
@@ -84,23 +90,30 @@ final class RemoteScheduleBatch {
                 long amount=recipe.catalysts.get(bound);
                 Stack previous=stock.at(at);
                 if(previous==null){throw new IllegalStateException("模具槽尚未核实 "+place(at));}
-                if(previous.count>0){
-                    if(!binding.candidates(recipe,bound).contains(previous.item)||previous.count<amount){
-                        throw new IllegalStateException("模具槽已有不匹配的物品 "+place(at)+" · "+previous.item);
-                    }
-                    molds.add(new RemoteOp(Kind.INSTALL,at,null,previous.item,amount,null));
-                    return;
+                List<String> candidates=binding.candidates(recipe,bound);
+                int installed=previous.count;
+                if(installed>0&&!candidates.contains(previous.item)){
+                    Endpoint original=stock.moldReturn(at,previous.item);
+                    RemoteOp prior=new RemoteOp(Kind.RETURN,original,null,previous.item,installed,null);
+                    prior.inputCleanup=true;
+                    oldMolds.add(prior);
+                    installed=0;
                 }
-                String selected=selectedMolds==null?null:selectedMolds.get(bound);
-                if(selected==null||!binding.candidates(recipe,bound).contains(selected)){
+                String selected=installed>=amount?previous.item:selectedMolds==null?null:selectedMolds.get(bound);
+                if(selected==null||!candidates.contains(selected)||installed>0&&!selected.equals(previous.item)){
                     throw new IllegalStateException("模具分配尚未核实 "+place(at));
                 }
-                items.merge(selected,amount,Math::addExact);
+                // 预装只抵扣当前槽。临投复核和收货后取回都按完整配方量，超额仍留在机器。
+                RemoteOp mold=new RemoteOp(Kind.RETURN,at,null,selected,amount,null);
+                molds.add(mold);
+                returns.add(mold);
+                long missing=amount-installed;
+                if(missing<=0){return;}
+                items.merge(selected,missing,Math::addExact);
                 String setup=binding.setup==null?binding.inputs.get(0):binding.setup;
-                RemoteOp install=new RemoteOp(Kind.INSTALL,at,null,selected,amount,null);
-                molds.add(install);
+                RemoteOp install=new RemoteOp(Kind.INSTALL,at,null,selected,missing,null);
+                install.installed=installed;
                 setups.computeIfAbsent(setup,key->new ArrayDeque<>()).add(install);
-                returns.add(new RemoteOp(Kind.RETURN,at,null,selected,amount,null));
             });
         }
         for(Node n:batch.nodes){
@@ -120,13 +133,14 @@ final class RemoteScheduleBatch {
                         itemFeed(n,amount,batch.recipeNodeId,job.route.recipes));
             }else if(n.kind.craft()){
                 if(bench==null||!recipe.recipeKey.equals(bench.recipeKey)){throw new IllegalStateException("工作台配方原生九格未核实");}
-                SerialCraftIngredients.Allocation allocation=SerialCraftIngredients.allocate(bench,1,available,stock.carried());
+                RemoteOp op=new RemoteOp(Kind.CRAFT,n.item,null,recipe.output,1,bench);
+                op.craft=new RemoteCraft(bench,actual.runs.get(recipe.id),actual.recipeItems.get(recipe.id),available,stock.carried());
                 for(int cell=0;cell<bench.grid.size();cell++){
                     if(bench.grid.get(cell)==null){continue;}
-                    String id=allocation.firstItem(cell);
+                    String id=op.craft.grid.get(cell);
                     if(id==null){ready=false;}else{items.merge(id,1L,Math::addExact);}
                 }
-                feed.add(new RemoteOp(Kind.CRAFT,n.item,null,recipe.output,1,bench));
+                feed.add(op);
             }else if(n.kind.collection()){
                 n.collection.itemSlots.forEach(this::lock);n.collection.fluidPorts.forEach(this::lock);
                 Set<String> pool=new LinkedHashSet<>();
@@ -206,7 +220,13 @@ final class RemoteScheduleBatch {
     private static String place(Endpoint at){return "("+at.x+","+at.y+","+at.z+") 槽 "+at.slot;}
     private void lock(Endpoint at){locks.add(at.x+","+at.y+","+at.z);}
     private void lock(Address at){locks.add(at.x+","+at.y+","+at.z);}
-    boolean conflicts(RemoteScheduleBatch other){return !Collections.disjoint(locks,other.locks);}
+    void authorizeInputs(Job job,ChainStock ledger){
+        stock.displaced.authorize(job,ledger,machine.scope);
+        machine.scope.displaced.values().forEach(source->lock(source.at));
+    }
+    boolean conflicts(RemoteScheduleBatch other){
+        return batch.nodes.stream().anyMatch(n->n.kind.craft())||!Collections.disjoint(locks,other.locks);
+    }
     boolean available(Map<String,Long> physicalItems,Map<String,Long> physicalFluids){
         return ready&&enough(physicalItems,items)&&enough(physicalFluids,fluids);
     }
@@ -229,6 +249,19 @@ final class RemoteScheduleBatch {
         return displayName;
     }
     RemoteOp next(long tick,Map<String,Long> held){
+        if(machine.cleanup()!=null){
+            RemoteOp cleanup=machine.cleanup();
+            if(cleanup.fluid!=null){cleanup.reservedItems=stock.protectedBag(held);}
+            return cleanup;
+        }
+        if(!oldMolds.isEmpty()){
+            RemoteOp prior=oldMolds.getFirst();
+            if(oldMoldChecked){return prior;}
+            Endpoint at=prior.item;
+            return new RemoteOp(Collections.singletonMap(at.slot,at),Collections.singleton(at.stockSlotId()));
+        }
+        Endpoint clear=machine.nextCircuit();
+        if(clear!=null){return new RemoteOp(Kind.CIRCUIT,clear,null,null,-1,null);}
         RemoteOp op=choose(tick,held);
         if(op!=null&&op.fluid!=null&&op.write()){op.reservedItems=stock.protectedBag(held);}
         return op;
@@ -248,7 +281,7 @@ final class RemoteScheduleBatch {
                     Map<String,Long> bag=stock.carried();
                     if(fluid){stock.protectedBag(held).forEach((id,count)->bag.compute(id,(key,n)->Math.subtractExact(n,count)));}
                     long left=op.amount-(fluid?stock.fluids(bag,true):bag).getOrDefault(op.identity,0L);
-                    if(left>0){return stock.take(op.identity,fluid,left,held);}
+                    if(left>0){return stock.take(op.identity,fluid,left,held,machine.scope);}
                 }
                 // 取齐实际原料后再到站复核模具。包括预装和本轮借用的模具，不把输入槽当作来源。
                 if((op.kind==Kind.FEED||op.kind==Kind.FLUID_FEED)&&checkedMolds<molds.size()){
@@ -264,10 +297,31 @@ final class RemoteScheduleBatch {
         return outputs.peek().next();
     }
     void accept(RemoteOp op,RemoteOp.Result result,long tick){
+        if(op.kind==Kind.CIRCUIT&&op.amount<0){
+            if(result.moved!=1){throw new IllegalStateException("清空电路未确认");}
+            if(monitor!=null){monitor.circuitCleared(op.item);}
+            return;
+        }
+        if(machine.cleaned(op,result)){return;}
+        if(!oldMolds.isEmpty()){
+            RemoteOp prior=oldMolds.getFirst();
+            Stack seen=result.slots.get(prior.item.slot);
+            if(!oldMoldChecked){
+                if(op.kind!=Kind.READ||!op.item.sameInventorySlot(prior.item)||op.item.side!=prior.item.side
+                        ||seen==null||seen.count!=prior.amount||!prior.identity.equals(seen.item)){
+                    throw new IllegalStateException("取回前旧模具已变化 "+place(prior.item));
+                }
+                oldMoldChecked=true;
+            }else{
+                if(op!=prior||result.moved!=prior.amount){throw new IllegalStateException("旧模具未按原数量取回");}
+                stock.returnedMold(prior.item,seen);
+                oldMolds.removeFirst();oldMoldChecked=false;
+            }
+            return;
+        }
         boolean wasCollecting=collecting;
         receive(op,result,tick);
         if(monitor==null){return;}
-        if(op.kind==Kind.CIRCUIT&&op.amount<0){monitor.circuitCleared(op.item);}
         if(op.kind==Kind.CRAFT){monitor.collected(recipe.output,false,recipe.outputPerRun);}
         else if(!wasCollecting&&collecting){monitor.fed(batch,recipe);}
         if(done()){monitor.batch(batch.runs,false);}
@@ -317,6 +371,9 @@ final class RemoteScheduleBatch {
                 }else{outputs.addFirst(output);polls=0;}
             }
             return;
+        }
+        if(op.kind==Kind.CRAFT&&!op.craft.grid.equals(result.grid)){
+            throw new IllegalStateException("工作台实际选材与本批分配不符");
         }
         if(result.moved==0){
             if(op.kind==Kind.TAKE||op.kind==Kind.FLUID_TAKE){requireRemaining();}

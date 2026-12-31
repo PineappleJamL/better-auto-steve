@@ -962,9 +962,13 @@ public final class GenericInventoryPort {
                 raw[i]=access.stack(inventory,slot);guards[i]=access.freeze(raw[i]);
                 Value value=access.describe(raw[i],limit);
                 if(!stable(guards[i])){throw failure("远端库存描述改变原栈");}
-                result.put(slot,new WorkbenchTransaction.Stack(value.item,value.count,value.stackLimit,value.slotLimit));
+                Endpoint target=point.inventorySlot(point.inventorySlots,slot,point.side);
+                // 物品回执只标明请求槽，不能丢掉控制器的下层来源后再算一份库存。
+                if(!DeepStorageSlot.matchesSource(target,raw[i])){
+                    throw new ServerItemTransfer.Blocked("抽屉控制器的实物来源尚未核实，请直接绑定抽屉");
+                }
+                result.put(slot,WorkbenchTransaction.Stack.external(value.slot(target)));
                 if(inputs==null&&value.count>0){
-                    Endpoint target=point.inventorySlot(point.inventorySlots,slot,point.side);
                     Object isolated=copy(raw[i],1,value),guard=access.freeze(isolated);
                     if(!access.extractAllowed(inventory,target,isolated)||!stable(guard)){throw failure("远端槽位抽取许可无法核实");}
                     GenericFluidTransfer.Contents carrier=carriers.inspect(isolated);
@@ -995,6 +999,11 @@ public final class GenericInventoryPort {
                     &&VanillaDoubleChest.find(field(inventory,"worldObj","field_145850_b"),inventory,point)!=null){
                 throw failure("原单箱现已组成双箱");
             }
+        }
+        /** 清槽后只证明原槽仍可见并核实余量，不能凭此将其登记为可提取的输出。 */
+        TaskRuntime.Slot finishCleanedInput()throws ReflectiveOperationException {
+            if(permission||!contains(visible,point.slot)){throw new InaccessibleStockSideException();}
+            return finish(null);
         }
         TaskRuntime.Slot finish(TaskRuntime.Slot expected)throws ReflectiveOperationException {
             begin();verifyLayout();

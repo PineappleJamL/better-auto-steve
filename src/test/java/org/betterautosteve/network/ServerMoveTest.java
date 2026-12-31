@@ -59,10 +59,12 @@ public final class ServerMoveTest {
         try{
             ServerMoveJournal journal=new ServerMoveJournal(dir,player,request);
             assert Files.readAllLines(file).get(0).contains("INTENT");
+            assert !journal.hasItemIntent();
             Endpoint hand=Endpoint.player("scope",180,player.toString(),
                     org.betterautosteve.inventory.NearbyInventoryAdapter.BACKPACK,1,15);
             journal.beforeItem(new org.betterautosteve.task.TransferIntent("task","snapshot",1,"action",1,"episode",1,
                     org.betterautosteve.task.TaskSession.Kind.TAKE,"ore",7,p.endpoint(),hand,20,3,64,64,0,0));
+            assert journal.hasItemIntent():"物品写前记录后禁止把失败改为零搬运";
             String pending=Files.readAllLines(file).get(1);
             assert pending.contains("ITEM_INTENT")&&pending.contains("\"transfer\"")&&pending.contains("\"sourceBefore\":20")
                     &&pending.contains("\"targetBefore\":3")&&pending.contains("\"slot\":15");

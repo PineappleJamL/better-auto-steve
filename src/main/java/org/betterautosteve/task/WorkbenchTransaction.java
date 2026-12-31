@@ -55,6 +55,12 @@ public final class WorkbenchTransaction {
             this.item = item; this.count = count; this.stackLimit = stackLimit; this.slotLimit = slotLimit;
             this.alternativeReturn=alternativeReturn;
         }
+        /** 外部库存已经按单人 Slot 规则核实。背包、加工和返还仍走单栈构造器。 */
+        public static Stack external(TaskRuntime.Slot observed){return new Stack(observed);}
+        private Stack(TaskRuntime.Slot observed){
+            item=observed.item;count=observed.count;stackLimit=observed.stackLimit;slotLimit=observed.slotLimit;
+            alternativeReturn=null;
+        }
         public Stack withAlternativeReturn(Stack alternative) {
             if (count!=1||stackLimit!=1||alternative==null||alternative.alternativeReturn!=null||alternativeReturn!=null
                     || toolCandidateKey(item)==null) { throw new IllegalArgumentException("电动工具的原生返还选项无效"); }

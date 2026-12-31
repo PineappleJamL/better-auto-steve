@@ -28,6 +28,7 @@ final class ServerMoveJournal {
         file=directory.resolve(player+".jsonl");this.request=request;
         append("INTENT",null);
     }
+    boolean hasItemIntent(){return intent!=null;}
     void beforeItem(org.betterautosteve.task.TransferIntent transfer){
         if(intent!=null||transfer==null||request.target.kind!=0){throw new IllegalStateException("物品写前记录重复或类型错误");}
         intent=transfer;

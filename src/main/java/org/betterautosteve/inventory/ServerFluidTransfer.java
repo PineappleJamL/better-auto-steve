@@ -32,6 +32,20 @@ public final class ServerFluidTransfer {
     }
     public static long move(Object player,Address point,String identity,long amount,boolean intoMachine,
             Map<String,Long> reservedItems)throws Exception {
+        return move(player,point,identity,amount,intoMachine?Direction.CARRIER_TO_TANK:Direction.TANK_TO_CARRIER,reservedItems,0,0);
+    }
+    public static long cleanup(Object player,Address point,String identity,long amount,Map<String,Long> reservedItems,
+            boolean separate)throws Exception {
+        return cleanup(player,point,identity,amount,reservedItems,separate,0,0);
+    }
+    public static long cleanup(Object player,Address point,String identity,long amount,Map<String,Long> reservedItems,
+            boolean separate,int expected,int capacity)throws Exception {
+        return move(player,point,identity,amount,separate?Direction.SEPARATE_INPUT_TANK_TO_CARRIER:
+                Direction.INPUT_TANK_TO_CARRIER,reservedItems,expected,capacity);
+    }
+    private static long move(Object player,Address point,String identity,long amount,Direction direction,
+            Map<String,Long> reservedItems,int expected,int capacity)throws Exception {
+        boolean intoMachine=direction==Direction.CARRIER_TO_TANK;
         if(point==null||identity==null||identity.isEmpty()||amount<1){
             throw new IllegalArgumentException("缺少流体目标、身份或正数需求");
         }
@@ -53,14 +67,15 @@ public final class ServerFluidTransfer {
             GenericInventoryPort.requireRemoteGtOwner(tile,player,uuid);
         }
         GenericFluidPort port=new GenericFluidPort(player,point.worldKey);
-        Observation seen=select(port,point,identity,intoMachine);
+        Observation seen=direction.inputCleanup()?ServerStockReader.cleanup(port,point,
+                direction==Direction.SEPARATE_INPUT_TANK_TO_CARRIER):select(port,point,identity,intoMachine);
         if(seen==null){return 0;}
         // 后续采样、写前记录、实物转移和回执均使用同一个已核实的面。
         point=seen.address;
-        int maximum=limit(seen,amount,intoMachine);
+        int maximum=direction.inputCleanup()?cleanupAmount(seen,identity,amount,expected,capacity):limit(seen,amount,intoMachine);
         if(maximum==0){return 0;}
         GenericFluidTransfer transfer=new GenericFluidTransfer(player,point.worldKey);
-        if(!intoMachine){transfer.rememberFillSample(point,identity,false);}
+        if(!intoMachine){transfer.rememberFillSample(point,identity,direction.inputCleanup());}
         Endpoint anchor=Endpoint.player(point.worldKey,point.dimension,uuid.toString(),NearbyInventoryAdapter.BACKPACK,1,0);
         GenericInventoryPort.PlayerRead search=new GenericInventoryPort(player,point.worldKey).beginBackpackSearch(anchor);
         List<Stack> bag=search.pollFresh();
@@ -76,8 +91,10 @@ public final class ServerFluidTransfer {
             if(quantity==maximum){break;}
         }
         search.requireSearchCurrent();
-        if(selected<0){return noCarrier(seen,amount,intoMachine);}
-        Direction direction=intoMachine?Direction.CARRIER_TO_TANK:Direction.TANK_TO_CARRIER;
+        if(selected<0){
+            if(direction.inputCleanup()){throw new Blocked("缺少能取回原输入液的载体或返还空间");}
+            return noCarrier(seen,amount,intoMachine);
+        }
         String task=UUID.randomUUID().toString();
         GenericFluidTransfer.Request request=transfer.prepare(task,task,task,task,1,0,0,0,point,direction,selected,identity,quantity,RESERVATIONS);
         if(!request.compatibleBackpack(bag)||!GenericFluidPort.sameOrdered(seen.tanks,request.tanksBefore)){
@@ -91,7 +108,8 @@ public final class ServerFluidTransfer {
                 throw new IllegalStateException("当前流体端口已变化");
             }
         });
-        if(result.confirmed){verifyDelta(seen,result.tanksAfter,intoMachine?quantity:-quantity);}
+        // 输入清理方向由单人的联合事务逐格核对输入差量及其它罐原值，不借用输出方向的检查。
+        if(result.confirmed&&!direction.inputCleanup()){verifyDelta(seen,result.tanksAfter,intoMachine?quantity:-quantity);}
         pending.finish(result.evidence);
         if(!result.confirmed||result.actualMb!=quantity){throw new IllegalStateException("流体转移未确认，禁止自动重发");}
         if(intoMachine){merge(player,folder,anchor,task);}
@@ -143,6 +161,19 @@ public final class ServerFluidTransfer {
         // 实查后新产出的流体可能刚好够装整件。原许可不能扩大，只确认零写入并随回执重读实物。
         if(!fill&&seen.matchingAmount(seen.checkedFluidIdentity)>amount){return 0;}
         throw new Blocked("没有能按请求数量搬运的载体或缺少返还空间");
+    }
+
+    static int cleanupAmount(Observation seen,String identity,long amount)throws Blocked {
+        return cleanupAmount(seen,identity,amount,0,0);
+    }
+    static int cleanupAmount(Observation seen,String identity,long amount,int expected,int capacity)throws Blocked {
+        Tank input=seen.tanks.get(0);
+        if(capacity!=0&&(input.capacityMb!=Math.abs(capacity)||expected>0&&(capacity<0)!=(seen.tanks.size()==2))
+                ||!identity.equals(input.identity)||input.amountMb!=(expected>0?expected:amount)
+                ||amount<1||amount>input.amountMb||expected<0){
+            throw new Blocked("取回前输入罐的流体身份或余量已变化");
+        }
+        return Math.toIntExact(amount);
     }
 
     static int limit(Observation seen,long amount,boolean fill)throws Exception {

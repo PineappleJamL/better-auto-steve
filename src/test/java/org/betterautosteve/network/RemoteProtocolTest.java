@@ -13,9 +13,11 @@ public final class RemoteProtocolTest {
     }
     public static final class World {
         int loadedThrough,reads;
-        Object tile;
+        Object tile,other;
+        boolean permitted=true;
+        public boolean canMineBlock(Player player,int x,int y,int z){return permitted;}
         public boolean func_72899_e(int x,int y,int z){return x<=loadedThrough;}
-        public Object func_147438_o(int x,int y,int z){reads++;if(tile!=null){return tile;}throw new AssertionError("无授权或未加载时不能读方块");}
+        public Object func_147438_o(int x,int y,int z){reads++;if(x==16&&other!=null){return other;}if(tile!=null){return tile;}throw new AssertionError("无授权或未加载时不能读方块");}
     }
     public static void main(String[] args){
         Endpoint endpoint=Endpoint.inventory("world",0,32,64,48,27,4,2);
@@ -36,45 +38,125 @@ public final class RemoteProtocolTest {
         copyQuery=new RemoteProtocol.Query();roundTrip(second,copyQuery);
         check(copyQuery.port.endpoint().doubleChestAxis==1,"跨区块双箱方向和后半槽位必须保留");
         Player player=new Player();
+        RemoteStockServer.Session empty=new RemoteStockServer.Session(93,player,player.field_70170_p);
         player.field_70170_p.loadedThrough=15;
-        check(RemoteStockServer.read(second,player,java.util.Collections.emptyMap()).status==3&&player.field_70170_p.reads==0,"后半区块未加载必须先到站，禁止读方块");
+        check(RemoteStockServer.read(second,empty,null,Player.class).status==3&&player.field_70170_p.reads==0,"后半区块未加载必须先到站，禁止读方块");
         RemoteProtocol.Query probe=new RemoteProtocol.Query(93,9,RemoteProtocol.Port.fluid(
                 new org.betterautosteve.inventory.GenericFluidPort.Address("world",0,5,66,19,0)),java.util.Collections.emptyList(),null);
         probe.survey=13;
         copyQuery=new RemoteProtocol.Query();roundTrip(probe,copyQuery);
         check(copyQuery.valid()&&copyQuery.survey==13,"共享容器允许探测流体能力");
-        check(RemoteStockServer.read(probe,player,java.util.Collections.emptyMap()).status==3&&player.field_70170_p.reads==0,
+        check(RemoteStockServer.read(probe,empty,null,Player.class).status==3&&player.field_70170_p.reads==0,
                 "可选探测也须有本次访问证据");
         Player holder=new Player();holder.field_70170_p.loadedThrough=5;holder.field_70170_p.tile=new Object();
-        java.util.Map<String,java.lang.ref.WeakReference<Object>> verified=java.util.Collections.singletonMap(
-                "0:5:66:19",new java.lang.ref.WeakReference<>(holder.field_70170_p.tile));
-        RemoteProtocol.Snapshot ordinary=RemoteStockServer.read(probe,holder,verified);
+        RemoteStockServer.Session verified=new RemoteStockServer.Session(93,holder,holder.field_70170_p);
+        verified.remember(0,5,66,19,new RemoteStockServer.Access(0,holder.field_70170_p.tile,null));
+        RemoteProtocol.Snapshot ordinary=RemoteStockServer.read(probe,verified,null,Player.class);
         check(ordinary.status==1&&ordinary.fluids.isEmpty(),"已核准的普通箱没有流体能力时跳过");
         probe.survey=5;
-        check(RemoteStockServer.read(probe,holder,verified).status!=1,"已登记储罐失去流体能力时不能当作空罐");
+        check(RemoteStockServer.read(probe,verified,null,Player.class).status!=1,"已登记储罐失去流体能力时不能当作空罐");
         probe.survey=8;
         check(!probe.valid(),"探测必须属于整罐盘点");
         probe.survey=13;probe.input="5:water:null";
         check(!probe.valid(),"输入罐不得降级为可选能力");
         player.field_70170_p.loadedThrough=16;
-        check(RemoteStockServer.read(second,player,java.util.Collections.emptyMap()).status==3,"客户端声明不能授予读取权限");
+        check(RemoteStockServer.read(second,empty,null,Player.class).status==3,"客户端声明不能授予读取权限");
         second.onSite=true;
-        check(RemoteStockServer.read(second,player,java.util.Collections.emptyMap()).status==0,
+        check(RemoteStockServer.read(second,empty,null,Player.class).status==0,
                 "客户端自称到站不得替代专服现场权限核验");
         second.onSite=false;
         player.field_71093_bK=1;
-        check(RemoteStockServer.read(second,player,java.util.Collections.emptyMap()).status==0&&player.field_70170_p.reads==0,
+        check(RemoteStockServer.read(second,empty,null,Player.class).status==0&&player.field_70170_p.reads==0,
                 "异维度禁止访问");
         snapshot.rows.get(0).contents=new org.betterautosteve.inventory.GenericFluidTransfer.Contents("5:water:null",1000,true);
         copySnapshot=new RemoteProtocol.Snapshot();roundTrip(snapshot,copySnapshot);
         check(copySnapshot.rows.get(0).contents.partial&&copySnapshot.rows.get(0).contents.amountMb==1000,"携液内容往返");
         snapshot.reason=new String(new char[31000]);
         check(!RemoteProtocol.fits(snapshot),"超长回执不能发送或截断");
+        inputProof(probe.port);
+        cleanup(port);
         reservations(probe.port,port);
         System.out.println("RemoteProtocolTest passed");
     }
+    private static void inputProof(RemoteProtocol.Port port){
+        Object tile=new Object();
+        RemoteStockServer.Session session=new RemoteStockServer.Session(93,new Object(),new Object());
+        RemoteProtocol.Query q=new RemoteProtocol.Query(93,7,port,java.util.Collections.emptyList(),"5:water:null");
+        q.verifyDisplaced=true;
+        RemoteProtocol.Snapshot seen=new RemoteProtocol.Snapshot(q,1,"");
+        RemoteProtocol.FluidRow row=new RemoteProtocol.FluidRow(q.input,1300,4000);
+        row.separateInput=true;seen.fluids.add(row);
+        RemoteProtocol.Snapshot copy=new RemoteProtocol.Snapshot();roundTrip(seen,copy);
+        check(copy.fluids.get(0).separateInput,"输入罐分离证据必须往返");
+        session.rememberInput(q,copy,new RemoteStockServer.Access(0,tile,null));
+        RemoteProtocol.Move move=new RemoteProtocol.Move(93,11,port,q.input,1000,false,0);
+        move.cleanupCapacity=-4000;move.expectedInputAmount=1300;
+        check(!session.permitsInput(move,tile),"预检未完成没有取回许可");
+        session.beginInputs(7);
+        check(!session.permitsInput(move,tile),"重查前的实物证据不能继承");
+        q.requestId=8;seen.requestId=8;
+        session.rememberInput(q,seen,new RemoteStockServer.Access(0,tile,null));
+        session.beginInputs(7);
+        check(session.permitsInput(move,tile)&&!session.permitsInput(move,new Object()),"换块须重新核验原液");
+        move.cleanupCapacity=4000;
+        check(!session.permitsInput(move,tile),"分罐约束不可取消");
+        move.cleanupCapacity=-4000;session.inputMoved(move,400);
+        check(!session.permitsInput(move,tile),"原罐额度不可重放");
+        move.expectedInputAmount=900;move.amount=600;
+        check(session.permitsInput(move,tile),"只允许按本轮回执后的真实余量继续");
+        session.beginInputs(8);
+        check(!session.permitsInput(move,tile),"新轮不能借用上次原罐证据");
+    }
+    private static void cleanup(RemoteProtocol.Port item){
+        RemoteProtocol.Query query=new RemoteProtocol.Query(93,8,item,Arrays.asList(4),null);
+        query.inputCleanup=true;
+        check(!query.valid(),"不能远程清理旧输入");
+        query.onSite=true;
+        RemoteProtocol.Query read=new RemoteProtocol.Query();roundTrip(query,read);
+        check(read.inputCleanup&&read.valid(),"现场只读输入槽应保留用途");
+        read.slots.add(5);
+        check(!read.valid(),"不能扩大清理到其它槽");
+        RemoteProtocol.Snapshot snapshot=new RemoteProtocol.Snapshot(query,1,"");
+        snapshot.nativeCleanup=true;
+        RemoteProtocol.Snapshot result=new RemoteProtocol.Snapshot();roundTrip(snapshot,result);
+        check(result.nativeCleanup,"需要原生窗口的旧输入不能改走普通提取");
+        RemoteProtocol.Move prepare=new RemoteProtocol.Move(93,9,item,"ore",3,false,0);
+        prepare.inputCleanup=true;
+        RemoteProtocol.Move commit=new RemoteProtocol.Move();roundTrip(prepare,commit);
+        commit.permit=9;commit.target.requestId++;
+        check(commit.inputCleanup&&commit.valid()&&commit.commits(prepare),"清理许可往返");
+        commit.inputCleanup=false;
+        check(!commit.commits(prepare),"清理许可不能改作普通取料");
+    }
     private static void reservations(RemoteProtocol.Port fluid,RemoteProtocol.Port item){
-        check(RemoteProtocol.VERSION==6&&RemoteProtocol.CHANNEL.equals("bas-stock-v6"),"旧协议不能忽略载体预留");
+        check(RemoteProtocol.VERSION==7&&RemoteProtocol.CHANNEL.equals("bas-stock-v7"),"旧协议不能忽略载体预留");
+        {
+        RemoteProtocol.Move stow=new RemoteProtocol.Move(93,10,item,"ore",3,true,0);
+        stow.bagSlot=3;stow.bagCount=3;stow.bagTotal=9;
+        RemoteProtocol.Move commit=new RemoteProtocol.Move();roundTrip(stow,commit);
+        commit.permit=10;commit.target.requestId++;
+        check(stow.valid()&&commit.valid()&&commit.commits(stow),"整栈暂存必须绑定背包来源");
+        commit.bagSlot=4;check(!commit.commits(stow),"不能换私人槽");
+        commit.bagSlot=3;commit.bagTotal++;check(!commit.commits(stow),"总数不符须重查");
+        commit.bagCount=4;check(!commit.valid(),"不得暗中拆栈");
+        }
+        RemoteProtocol.Move clean=new RemoteProtocol.Move(93,10,fluid,"oil",700,false,0);
+        clean.cleanupCapacity=-4000;
+        RemoteProtocol.Move oldLiquid=new RemoteProtocol.Move();roundTrip(clean,oldLiquid);
+        oldLiquid.target.requestId++;oldLiquid.permit=10;
+        check(clean.valid()&&oldLiquid.valid()&&oldLiquid.commits(clean),"异液清理身份、容量和许可");
+        oldLiquid.cleanupCapacity=4000;check(!oldLiquid.commits(clean),"不得解除分罐约束");
+        oldLiquid.cleanupCapacity=600;check(!oldLiquid.valid(),"不能抽出超过输入罐的量");
+        clean.expectedInputAmount=1300;
+        oldLiquid=new RemoteProtocol.Move();roundTrip(clean,oldLiquid);
+        oldLiquid.target.requestId++;oldLiquid.permit=10;
+        check(oldLiquid.expectedInputAmount==1300&&oldLiquid.valid()&&oldLiquid.commits(clean),"取回部分异液仍绑定原罐实量");
+        oldLiquid.expectedInputAmount=0;check(!oldLiquid.commits(clean),"不能降级为整罐取回");
+        oldLiquid.expectedInputAmount=600;check(!oldLiquid.valid(),"不能超过原罐实量");
+        oldLiquid.expectedInputAmount=4001;check(!oldLiquid.valid(),"实量不得超过物理容量");
+        RemoteProtocol.Query begin=RemoteProtocol.Query.bag(93,11,"world",0);begin.kind=4;
+        check(begin.valid(),"新一轮必须确认撤销及本轮背包");
+        begin.onSite=true;check(!begin.valid(),"新一轮确认不能变成到站搬运");
         RemoteProtocol.Move prepare=new RemoteProtocol.Move(93,10,fluid,"5:water:null",500,true,0);
         prepare.reservedItems.put("cell",1L);
         RemoteProtocol.Move copy=new RemoteProtocol.Move();roundTrip(prepare,copy);

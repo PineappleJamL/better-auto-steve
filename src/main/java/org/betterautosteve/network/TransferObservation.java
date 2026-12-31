@@ -11,6 +11,8 @@ import org.betterautosteve.inventory.GenericFluidTransfer.Contents;
 import org.betterautosteve.inventory.GenericInventoryPort;
 import org.betterautosteve.inventory.NearbyInventoryAdapter;
 import org.betterautosteve.inventory.RemoteGtCarrier;
+import org.betterautosteve.inventory.ServerFluidTransfer;
+import org.betterautosteve.inventory.ServerItemTransfer;
 import org.betterautosteve.inventory.ServerStockReader;
 import org.betterautosteve.network.RemoteProtocol.FluidRow;
 import org.betterautosteve.network.RemoteProtocol.Move;
@@ -29,11 +31,17 @@ final class TransferObservation {
         List<Stack> bag()throws Exception;
         Contents contents(int index)throws Exception;
         Stack item(Endpoint at,Map<String,Contents> contents)throws Exception;
+        Stack input(Endpoint at)throws Exception;
         List<Tank> fluids(Address at)throws Exception;
     }
 
     static void capture(Object player,Move request,Moved reply)throws Exception {
-        capture(request,reply,live(player,request.target.port,request.target.automaticItemSide));
+        try{
+            capture(request,reply,live(player,request.target.port,request.target.automaticItemSide));
+        }catch(ServerItemTransfer.Blocked|ServerFluidTransfer.Blocked changed){
+            // 转移已经执行。终读失败不能降级成明确未写入，更不能据此重试其他仓位。
+            throw new IllegalStateException("搬运后无法核实端口，结果待确认",changed);
+        }
     }
     static void readBag(Object player,Port port,List<Row> result)throws Exception {
         Source source=live(player,port,false);
@@ -59,6 +67,9 @@ final class TransferObservation {
                 if(automatic){return ServerStockReader.machine(player,at,Collections.singletonList(at.slot),contents,true,false).get(at.slot);}
                 return ServerStockReader.items(player,at,Collections.singletonList(at.slot),contents,true).get(at.slot);
             }
+            @Override public Stack input(Endpoint at)throws Exception {
+                return ServerStockReader.cleanedInput(inventory,at);
+            }
             @Override public List<Tank> fluids(Address at)throws Exception {
                 return ServerStockReader.fluids(player,at,null,true);
             }
@@ -77,8 +88,15 @@ final class TransferObservation {
         Port p=request.target.port;
         Row item=null;
         List<FluidRow> fluids=new ArrayList<>();
-        if(!request.deposit){
-            if(request.target.kind==0){
+        if(request.cleanupCapacity==0&&(!request.deposit||request.bagSlot>=0)){
+            if(request.inputCleanup){
+                // 请求量是清理前原槽的整份实物，允许因背包容量仅取回一部分。
+                Stack stack=source.input(p.endpoint());
+                if(stack.count!=request.amount-reply.moved||stack.count>0&&!request.identity.equals(stack.item)){
+                    throw new IllegalStateException("清理后原输入槽的实物与回执不符");
+                }
+                item=row(p.slot,stack,null);
+            }else if(request.target.kind==0){
                 Map<String,Contents> remaining=new LinkedHashMap<>();
                 Stack stack=source.item(p.endpoint(),remaining);
                 Contents liquid=remaining.get(stack.item);

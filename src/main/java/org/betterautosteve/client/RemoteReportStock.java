@@ -13,7 +13,6 @@ import org.betterautosteve.task.SerialRoute;
 import org.betterautosteve.task.SerialRouteRun;
 import org.betterautosteve.task.SlotCandidateAllocator;
 import org.betterautosteve.task.WorkbenchTransaction.Stack;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -27,17 +26,28 @@ final class RemoteReportStock {
     RemoteReportStock(RemoteScheduleStock stock,Map<String,List<WorkbenchSelection>> choices){
         this.stock=stock;this.choices=choices;
         physicalItems=stock.items();
-        physicalTanks=stock.fluids(Collections.emptyMap(),false);
+        physicalTanks=stock.storedFluids();
     }
-    private ChainStock.View view(ChainStock ledger){
+    // 整链搜索可能跨多个 tick。复用单人的材料、载体和空间变化判定，避免用旧背包授权首个动作。
+    boolean matchesBag(List<Job> jobs,RemoteOp.Result fresh){
+        ChainStock ledger=new ChainStock();
+        for(Job job:jobs){ledger.includeMaterials(job.plan,choices.getOrDefault(job.scope,Collections.emptyList()));}
+        ledger.verifyBag(stock.bag,stock.contents);
+        try{ledger.verifyBag(fresh.bag,fresh.contents);}
+        catch(ChainStock.BagChanged changed){return false;}
+        stock.bag=fresh.bag;
+        return true;
+    }
+    private ChainStock.View view(Job job,ChainStock ledger){
         ChainStock.View view=new ChainStock.View(ledger);
         physicalItems.forEach((id,count)->view.item(ledger,"item:"+id,id,count,stock.contents.get(id)));
         physicalTanks.forEach((id,count)->view.tank(ledger,"tank:"+id,id,count));
+        stock.displaced.view(job,ledger,view);
         return view;
     }
     long reserve(Job job,ChainStock ledger,SerialRouteRun.Missing need,String output){
         long spare=SupplyMaterial.reservedAlternative(need,output);
-        return spare==0?0:view(ledger).reserve(ledger,output,need.fluid,spare);
+        return spare==0?0:view(job,ledger).reserve(ledger,output,need.fluid,spare);
     }
     Scan poll(Job job,ChainStock ledger,long demand){
         Rules rules=new Rules(job,ledger,demand);
@@ -76,7 +86,7 @@ final class RemoteReportStock {
         final Result checked;
         Rules(Job job,ChainStock ledger,long demand){
             super(new LinkedHashMap<>(),stock.bag);
-            this.job=job;this.ledger=ledger;this.view=view(ledger);
+            this.job=job;this.ledger=ledger;this.view=view(job,ledger);
             for(WorkbenchSelection selection:choices.getOrDefault(job.scope,Collections.emptyList())){benches.put(selection.nodeId,selection);}
             if(job.target!=null){
                 for(int id:job.plan.treeRoots){targets.put(id,id==job.target.id?demand:0L);}
@@ -93,8 +103,10 @@ final class RemoteReportStock {
         @Override public Tank inputTank(SerialRoute.Node node){
             Tank tank=stock.inputs.get(RemoteScheduleStock.fluidKey(node.fluid));
             if(tank==null||tank.amountMb==0){return tank;}
-            view.inputTank(node.id,node.fluid,tank.identity,tank.amountMb,false);
-            long free=ledger.availableTank(ChainStock.inputKey(node.fluid,tank.identity,false),tank.amountMb);
+            boolean separate=stock.displaced.separate(node.fluid);
+            view.inputTank(node.id,node.fluid,tank.identity,tank.amountMb,separate);
+            if(!stock.reservedInput(node.fluid,tank.identity)){return null;}
+            long free=ledger.availableTank(ChainStock.inputKey(node.fluid,tank.identity,separate),tank.amountMb);
             return free==0?null:tank.available((int)free);
         }
         @Override public Map<String,Long> borrowedCatalysts(ExecutionPlan.Node recipe){
@@ -105,30 +117,32 @@ final class RemoteReportStock {
             for(Binding binding:job.route.catalystBindings){
                 if(binding.recipeNodeId!=recipe.id){continue;}
                 CatalystPreflight.Options options=new CatalystPreflight.Options();
-                List<String> pending=new ArrayList<>();
+                Map<String,Long> needs=new LinkedHashMap<>();
                 binding.catalystSlots.forEach((bound,at)->{
                     Stack actual=stock.at(at);
                     if(actual==null){throw new IllegalStateException("模具槽尚未核实");}
                     long count=recipe.catalysts.get(bound);
                     List<String> candidates=binding.candidates(recipe,bound);
-                    if(actual.count>0){
-                        if(actual.count<count||!candidates.contains(actual.item)){throw new IllegalStateException("模具槽已有不匹配的物品 "+actual.item);}
-                        return;
-                    }
-                    options.add(recipe.id,at,candidates,null,count,binding.catalystSlots.size(),moldStock);
-                    pending.add(bound);
+                    boolean installed=actual.count>0&&candidates.contains(actual.item);
+                    if(actual.count>0&&!installed){stock.moldReturn(at,actual.item);}
+                    long need=count-(installed?actual.count:0);
+                    if(need<=0){return;}
+                    needs.put(bound,need);
+                    options.add(recipe.id,at,candidates,installed?actual.item:null,need,binding.catalystSlots.size(),moldStock);
                 });
-                if(pending.isEmpty()){continue;}
+                if(needs.isEmpty()){continue;}
                 SlotCandidateAllocator.Result allocation=options.allocate();
-                for(int i=0;i<pending.size();i++){
-                    String bound=pending.get(i);
-                    long count=recipe.catalysts.get(bound);
-                    Map<String,Long> matched=allocation.runsBySlot.get(options.slots.get(i).routeNodeId);
+                int slot=0;
+                for(Map.Entry<String,Long> need:needs.entrySet()){
+                    String bound=need.getKey();
+                    long required=recipe.catalysts.get(bound);
+                    long count=need.getValue();
+                    Map<String,Long> matched=allocation.runsBySlot.get(options.slots.get(slot++).routeNodeId);
                     if(matched.isEmpty()){
                         long partial=Math.min(count,moldStock.getOrDefault(bound,0L)-allocation.reservedItems.getOrDefault("i:"+bound,0L));
                         if(partial>0){borrowed.merge(bound,partial,Math::addExact);}
                         missingMolds.put(recipe.id+":"+bound,new SupplyMaterial(bound,false,recipe.id,count-partial,
-                                Collections.emptyMap(),true,count,true));
+                                Collections.emptyMap(),true,required,true));
                         continue;
                     }
                     String identity=matched.keySet().iterator().next();

@@ -25,6 +25,8 @@ final class RemoteWindow {
     private int x,y,z,requestedSide,side,id,ticks,settle;
     private boolean pending,acknowledged;
     private RemoteWindowSync sync;
+    private RemoteOpening.Request opening;
+    private int serverWindow;
     private Frame previous;
     private Endpoint expectedItem;
     private boolean catalystOperation;
@@ -161,6 +163,12 @@ final class RemoteWindow {
         if(screen!=null){return frame();}
         verifyTarget();
         waitTick("未收到服务器窗口及完整槽位同步，可能无权限或容器不支持");
+        if(opening!=null){
+            RemoteOpening.Reply reply=RemoteProtocolClient.open(opening);
+            if(reply==null){return null;}
+            opening=null;serverWindow=reply.window;
+            if(serverWindow<=0){throw new IllegalStateException("服务端未能核实本次原生开窗权限、方块或窗口");}
+        }
         Object gui=currentScreen(),opened=currentContainer();
         if(gui==originalScreen&&opened==field(player,"inventoryContainer","field_71069_bz")){return null;}
         if(gui==null||opened==field(player,"inventoryContainer","field_71069_bz")
@@ -169,12 +177,18 @@ final class RemoteWindow {
             throw new IllegalStateException("原生窗口被关闭、替换或未能识别");
         }
         int window=(Integer)field(opened,"windowId","field_75152_c");
+        if(serverWindow!=0&&window!=serverWindow){throw new IllegalStateException("当前窗口与服务端开窗回执不符");}
         if(!sync.opened(window,slots(opened).size())){return null;}
         if(container==null){container=opened;id=window;return null;}
         if(container!=opened||id!=window){throw new IllegalStateException("同步期间原生窗口变化");}
         requireEmptyCursor();
         screen=gui;
         return frame();
+    }
+
+    static int emptyHandSlot(List<Object> contents,int selected){
+        if(selected<0||selected>=9||contents.size()!=36){throw new IllegalStateException("快捷栏选择无法核实");}
+        return contents.get(selected)==null?selected:contents.subList(0,9).indexOf(null);
     }
 
     private void request()throws Exception {
@@ -198,12 +212,21 @@ final class RemoteWindow {
                 Class.forName("net.minecraft.item.ItemStack"),int.class,int.class,int.class,int.class,Class.forName("net.minecraft.util.Vec3")},
                 "onPlayerRightClick","func_78760_a");
         Field current=ConfigurationClient.NativeUi.field(bag.getClass(),"currentItem","field_70461_c");
-        int selected=current.getInt(bag),empty=selected;
-        List<Object> contents=rawBag();
-        if(selected<0||selected>=9){throw new IllegalStateException("快捷栏选择无法核实");}
-        if(contents.get(selected)!=null){
-            empty=contents.subList(0,9).indexOf(null);
-            if(empty<0){throw new IllegalStateException("打开原生界面需要空手，请腾出一个快捷栏位置");}
+        int selected=current.getInt(bag),empty=emptyHandSlot(rawBag(),selected);
+        if(empty<0){
+            int kind=RemoteOpening.kind(world,block,tile,x,y,z);
+            if(kind==0){throw new IllegalStateException("打开原生界面需要空手，请腾出一个快捷栏位置");}
+            InteractionReach.Hit hit=InteractionReach.clientHit(mc,player,x,y,z,requestedSide,RemoteGt.clickableFaces(tile));
+            verifyIdentity();requireEmptyCursor();
+            if(hit==null||!hit.sameClientPosition(player)||controller()!=controller||currentScreen()!=originalScreen
+                    ||currentContainer()!=field(player,"inventoryContainer","field_71069_bz")
+                    ||field(player,"inventory","field_71071_by")!=bag||current.getInt(bag)!=selected){
+                throw new IllegalStateException("开窗前玩家、窗口或实际触及范围已变化");
+            }
+            side=hit.side;
+            opening=new RemoteOpening.Request((Integer)field(player,"dimension","field_71093_bK"),x,y,z,kind);
+            RemoteProtocolClient.open(opening);
+            return;
         }
         try{
             if(empty!=selected){current.setInt(bag,empty);}
@@ -389,6 +412,7 @@ final class RemoteWindow {
         return true;
     }
     void abandon(){
+        RemoteProtocolClient.cancelOpen(opening);opening=null;serverWindow=0;
         if(sync!=null){sync.detach();}
         sync=null;player=world=bag=originalScreen=block=tile=screen=container=null;
         previous=null;pending=acknowledged=false;id=ticks=settle=0;expectedItem=null;expectedChest=null;

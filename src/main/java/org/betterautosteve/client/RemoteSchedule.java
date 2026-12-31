@@ -15,11 +15,23 @@ final class RemoteSchedule {
     private final Map<Integer,Long> incidentalRunsLeft=new LinkedHashMap<>();
     private final Map<String,Long> goals=new LinkedHashMap<>();
     private final boolean fluidGoals;
-    private final RemoteScheduleStock stock;
+    final RemoteScheduleStock stock;
     private final Map<String,Map<SupplyLink,Job>> links;
     private final Map<String,List<WorkbenchSelection>> choices;
     private final ArrayDeque<RemoteScheduleBatch> ready=new ArrayDeque<>(),waiting=new ArrayDeque<>();
     private RemoteScheduleBatch current;
+    private RemoteMachine finishing;
+    private boolean guardMachines;
+    private long retryMachine;
+    private String waitingForMachine;
+    void requireServerGuards(){guardMachines=true;}
+    RemoteMachine machine(){return current.machine;}
+    RemoteOp approach(){return current==null?null:current.machine.approach();}
+    String machineName(){return current==null?"":current.machineName;}
+    RemoteOp.Result circuitReceipt(){
+        return new RemoteOp.Result(stock.bag,java.util.Collections.emptyMap(),java.util.Collections.emptyMap(),
+                java.util.Collections.emptyMap(),1,null);
+    }
     private RemoteTaskMonitor monitor;
     void monitor(RemoteTaskMonitor value){monitor=value;}
     private RemoteSchedulePlan plan;
@@ -59,7 +71,7 @@ final class RemoteSchedule {
                     &&result.contents.values().stream().noneMatch(content->goals.containsKey(content.identity))
                 :result.slots.values().stream().noneMatch(stack->goals.containsKey(stack.item))))){return;}
         Map<String,Long> items=stock.items();
-        Map<String,Long> totals=fluidGoals?stock.fluids(items,false):items;
+        Map<String,Long> totals=fluidGoals?stock.fluids(items,false,root):items;
         for(Map.Entry<String,Long> goal:goals.entrySet()){
             if(totals.getOrDefault(goal.getKey(),0L)<goal.getValue()){return;}
         }
@@ -84,6 +96,10 @@ final class RemoteSchedule {
         if(done||blocked||pending!=null){return null;}
         tick++;
         try{
+            if(finishing!=null){
+                if(!finishing.finish()){status="正在核实本批机器收尾";return null;}
+                finishing=null;retryMachine=0;
+            }
             if(!stock.visits.isEmpty()){
                 pending=stock.visits.removeFirst();
                 status="核对联机仓储和输出端口 · 剩余 "+(stock.visits.size()+1)+" 处";
@@ -103,7 +119,7 @@ final class RemoteSchedule {
                 if(monitor!=null){monitor.planned(ready,stock);}
             }
             // 先完成当前批次投料。其它分支启动时必须扣除已移出仓库和背包的实物。
-            int candidates=ready.size();
+            int candidates=tick>=retryMachine?ready.size():0;
             ArrayDeque<RemoteScheduleBatch> deferred=new ArrayDeque<>();
             while(current==null&&candidates-->0){
                 RemoteScheduleBatch batch=ready.removeFirst();
@@ -117,27 +133,47 @@ final class RemoteSchedule {
                 else{deferred.addLast(batch);}
             }
             ready.addAll(deferred);
+            if(current!=null&&guardMachines){
+                status="正在核对机器端口和配方 · "+current.label();
+                if(!current.machine.enter()){return null;}
+                if(current.machine.conflict()){
+                    waitingForMachine=current.machine.reason();
+                    ready.addLast(current);current=null;retryMachine=tick+10;
+                }else{waitingForMachine=null;}
+            }
             if(current!=null){
-                pending=current.next(tick,plan.heldItems());
+                pending=nextAction();
+                if(stock.backpack.waiting()){status=stock.backpack.status();return pending;}
                 status=(current.collecting()?"收货 · ":"准备配方 · ")+current.label();
                 if(pending==null){yieldBatch();}
                 return pending;
             }
             for(int i=waiting.size();i>0;i--){
                 current=waiting.removeFirst();
-                pending=current.next(tick,plan.heldItems());
+                pending=nextAction();
+                if(stock.backpack.waiting()){status=stock.backpack.status();return pending;}
                 if(pending!=null){status="收货或归还模具 · "+current.label();return pending;}
                 yieldBatch();
             }
+            if(waiting.isEmpty()&&tick<retryMachine){status=waitingForMachine;return null;}
             if(waiting.isEmpty()){throw new IllegalStateException("当前库存不足以启动下一批，未重复投料");}
             status="等待 "+waiting.size()+" 个已投批次收货";
             return null;
         }catch(RuntimeException failure){blocked=true;throw failure;}
     }
+    private RemoteOp nextAction(){
+        RemoteOp next=current.next(tick,plan.heldItems());
+        return stock.backpack.prepare(next,tick,plan.heldItems());
+    }
     void accept(RemoteOp.Result result){
         if(pending==null||blocked){throw new IllegalStateException("联机回执没有对应的待确认动作");}
         try{
             stock.update(pending,result);
+            if(stock.backpack.accept(pending,result,tick)){
+                plan.confirm(pending,result);
+                pending=null;return;
+            }
+            pending=stock.backpack.toBatch(pending);
             boolean finished=false;
             if(current==null){checkGoal(result);}
             if(current!=null){
@@ -149,7 +185,8 @@ final class RemoteSchedule {
                 finished=current.done();
                 if(current.collecting()){yieldBatch();}
                 // 合成可能改变工具身份和容器。放弃旧分配，收齐已投批次后再按新背包计算。
-                if(pending.kind==RemoteOp.Kind.CRAFT){ready.clear();}
+                // 原罐实量也已随取回改变，兄弟批次不得继续使用先前的清理或取回额度。
+                if(pending.kind==RemoteOp.Kind.CRAFT||pending.expectedInputAmount>0||pending.kind==RemoteOp.Kind.FLUID_CLEAR){ready.clear();}
                 plan.confirm(pending,result);
             }
             pending=null;
@@ -158,6 +195,7 @@ final class RemoteSchedule {
     }
     private void yieldBatch(){
         if(!current.done()){waiting.addLast(current);}
+        else if(guardMachines){finishing=current.machine;}
         current=null;
     }
 }

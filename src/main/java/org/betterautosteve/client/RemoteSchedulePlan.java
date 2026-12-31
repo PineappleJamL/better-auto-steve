@@ -116,6 +116,7 @@ final class RemoteSchedulePlan {
                     if(batch==null){continue;}
                     RemoteScheduleBatch step=new RemoteScheduleBatch(job,batch,bench,stock,actual,items,rules.molds.get(id));
                     if(!step.available(items,fluids)){continue;}
+                    step.authorizeInputs(job,budget.ledger);
                     // 同一机器的批次保留到前批收齐后再启动。丢弃会漏执行已配置分支。
                     if(incidental>=0){
                         incidentalRunsLeft.put(id,incidentalRunsLeft.getOrDefault(id,entry.getValue())-batch.runs);
