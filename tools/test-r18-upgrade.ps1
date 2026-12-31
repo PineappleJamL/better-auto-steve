@@ -40,6 +40,9 @@ try{
     $v4=(Get-FileHash $target).Hash
     [IO.File]::WriteAllText($target,'v5')
     $v5=(Get-FileHash $target).Hash
+    [IO.File]::WriteAllText($target,'v6')
+    $v6=(Get-FileHash $target).Hash
+    $versions=[ordered]@{v4=$v4;v5=$v5;v6=$v6}
     [IO.File]::WriteAllText($target,'mui-fix')
     $new=(Get-FileHash $package).Hash
     [IO.File]::WriteAllText("$client\package.sha256",$new)
@@ -52,6 +55,7 @@ try{
         $script=$script.Replace('94FDC61E7769C451B0E76AD11416FF5442D555CBF7D311EC29A14C5742D2E1AE',$v3)
         $script=$script.Replace('1A09C8029B93E51A30D6C200A87BE705B3EF4CFD16E037279191F40CF25CF7AE',$v4)
         $script=$script.Replace('D638A0A928214BF79143B2E7BD3FB0507096AC87576B61010F30BF747D9EDEFC',$v5)
+        $script=$script.Replace('1362D91AC280E8EEC8FF07D9B553E3C5D064035576AFD7D4ECAF2B97B3E6013F',$v6)
         $script=$script.Replace('ReviewClient-r18',"ReviewClient-$id").Replace('ReviewServer-r18',"ReviewServer-$id")
         $script=$script.Replace('-contains 25585','-contains -1').Replace('Count -ne 1008','Count -ne 1').Replace('Count -ne 246','Count -ne 1')
         [IO.File]::WriteAllText((Join-Path $tools $file),$script)
@@ -72,7 +76,7 @@ try{
         files=@{'server.properties'=(Get-FileHash "$server\server.properties").Hash}}|ConvertTo-Json -Depth 4|Set-Content "$server\runtime.json"
     $record=Join-Path $base 'build\latest-build.json'
     $binding=Join-Path $client 'package.sha256'
-    [IO.File]::WriteAllText($binding,$v5)
+    [IO.File]::WriteAllText($binding,$v6)
     Test-Action Bind 'latest-build' $false $true
     $tests=@('org.betterautosteve.client.TaskRuntimeHostRemoteLifecycleTest',
         'org.betterautosteve.client.RemoteSupplyParityTest',
@@ -83,6 +87,8 @@ try{
         'org.betterautosteve.client.ConfiguredOutputStockTest',
         'org.betterautosteve.network.RemoteProtocolTest',
         'org.betterautosteve.client.ChainPreflightTest',
+        'org.betterautosteve.client.ChainReportDialogTest',
+        'org.betterautosteve.client.RemoteShortageUiTest',
         'org.betterautosteve.client.SerialFreshStartHostTest',
         'org.betterautosteve.client.LegacyElevatorInputTest',
         'org.betterautosteve.client.RemoteWalkingTest',
@@ -92,11 +98,11 @@ try{
         @{outputSha256=if($bad -eq 'hash'){$old}else{$new};testsSkipped=($bad -eq 'skipped');passedTests=$passed} |
             ConvertTo-Json | Set-Content $record
         Test-Action Bind 'regression' $false $true
-        Assert-Case ([IO.File]::ReadAllText($binding) -ceq $v5) 'invalid regression evidence preserves binding'
+        Assert-Case ([IO.File]::ReadAllText($binding) -ceq $v6) 'invalid regression evidence preserves binding'
     }
     @{outputSha256=$new;testsSkipped=$false;passedTests=$tests} | ConvertTo-Json | Set-Content $record
     Test-Action Bind 'Client package SHA256' $true
-    Assert-Case ([IO.File]::ReadAllText($binding) -ceq $v5) 'binding precheck'
+    Assert-Case ([IO.File]::ReadAllText($binding) -ceq $v6) 'binding precheck'
     Test-Action Bind 'Client package SHA256'
     Assert-Case ([IO.File]::ReadAllText($binding) -ceq $new -and !(Test-Path $marker)) 'tested package bound'
     [IO.File]::Delete($record)
@@ -127,8 +133,8 @@ try{
     Test-Action Install 'upgradeRequired=True' $true
     Test-Action Install 'Installed in r18 client'
     Assert-Case ((Get-FileHash $target).Hash -eq $new) 'v3 client upgrade'
-    foreach($version in 'v4','v5'){
-        $digest=if($version -eq 'v4'){$v4}else{$v5}
+    foreach($version in $versions.Keys){
+        $digest=$versions[$version]
         [IO.File]::WriteAllText($target,$version)
         Test-Action Install 'upgradeRequired=True' $true
         Assert-Case ((Get-FileHash $target).Hash -eq $digest -and !(Test-Path $marker)) "$version client precheck"
@@ -181,8 +187,8 @@ try{
     [IO.File]::Delete($active)
     [IO.File]::Delete($marker)
     Assert-Case (@(Get-ChildItem "$root\package-backups" -File | Where-Object {(Get-FileHash $_.FullName).Hash -eq $v3}).Count -eq 2) 'v3 backups'
-    foreach($version in 'v4','v5'){
-        $digest=if($version -eq 'v4'){$v4}else{$v5}
+    foreach($version in $versions.Keys){
+        $digest=$versions[$version]
         [IO.File]::WriteAllText($active,$version)
         Test-Action Dual 'upgradeRequired=True' $true
         Assert-Case ((Get-FileHash $active).Hash -eq $digest -and !(Test-Path $marker)) "$version server precheck"

@@ -86,6 +86,19 @@
 
 交付 JAR SHA256 为 `1362D91AC280E8EEC8FF07D9B553E3C5D064035576AFD7D4ECAF2B97B3E6013F`。Java 8 严格编译，513 个离线入口通过，语料 289895 行、484 项检查，发行版 API 303 项。旧版 1195 个类，新版 1200 个，其中 1135 个类的字节码完全相同。单人入口及配方计算内核不变，共用规则涉及单人适配代码。Windows 未能创建符号链接，7 处子检查未执行。报告见 `build/flow-final.log`、`build/flow-native.log`、`build/flow-upgrade.log`、`build/flow-bytecode.json`。临时升级夹具验证 13 个必测入口及两端旧包备份。玩家实机待验。
 
+## 2026-12-31　原树缺料报告和合成监控
+
+截图对应的 `1362D91A` 两端版本一致。此前 `RemoteSupplyParityTest` 只要求异常文本包含缺量，无法证明玩家可见报告。此轮从 `c58780e` 开始，保留协议 v6 和原有单人界面。两端仍需安装助手。
+
+| 阶段 | 已核验的行为 | 主要文件与回归 |
+| --- | --- | --- |
+| 启动与预检 | 只在本轮首批回执齐全、写入前进入单人的任务链预检。原树 4 棵、16 配方、3 链接，1 个锭时报告需要 8 个、缺 7 个，32 个时放行首个待写动作。报告和 NEI 对象只进本地界面 | `RemoteRun`、`TaskRuntimeHost`、`ChainPreflight`、`RemoteReportStock`、`RemoteSupplyParityTest`、`RemoteShortageUiTest` |
+| 查看、修改和重查 | 复用 `ChainReportDialog` 和用料编辑器。可选书签不自动取得执行权限。仅本次不写盘，保存比较原路线，重查清空旧盘点，取消和过期输入不能启动动作 | `RemoteChain`、`RemoteSchedulePlan`、`RemoteChainTest`、`ChainReportDialogTest` |
+| 缺料与未知 | 盘点后来源被取空，零搬运回执先核全链和本批。确有短缺给出明细，库存仍够则保留搬运故障。只读明确拒绝会阻止写入，专用输出槽按依赖判断影响，未核实或未知回执不能当作空槽 | `RemoteScheduleStock`、`RemoteSchedule`、`RemoteScheduleBatch`、`RemoteReportStockTest`、`RemoteBatchParityTest`、`RemoteReceiptTest` |
+| 监控、暂停和完成 | 使用单人材料格和进度。以已核实计划和收货回执更新，空收货不增加完成量。后续分支重新规划时才计入。暂停保留只读结果，下一轮重新盘点 | `RemoteTaskMonitor`、`TaskMonitorView`、`TaskRunInputLock`、`RemoteTaskMonitorTest`、`TaskMonitorViewTest`、`TaskRunInputLockRemoteTest` |
+
+交付包 SHA256 为 `5989146D79FF20725A178E01FE4DAFBD9309AF8A797006F8A18EC7467552F2F9`。严格编译通过 516 个测试入口，289895 行配方语料、484 项检查，发行版 API 303 项。共 1203 个 Java 8 类，前版 1200 个类中有 1130 个字节码相同。Windows 无法创建符号链接，7 处子检查未执行。升级入口 `tools/prepare-test-client.ps1`、`tools/prepare-test-server.ps1` 和 `tools/test-r18-upgrade.ps1` 已覆盖 `1362D91A` 备份升级及 15 项绑定检查。证据见 `build/ui-final.log`、`build/ui-native.log`、`build/ui-bytecode.json`、`build/ui-upgrade.log`。尚未实机核验图标、点击、网络延迟和机器运行。
+
 ## 验收边界
 
 - 在仓库根目录给 `GTNH_PACK_ROOT` 设置本地整合包根目录，使用 PowerShell 7 运行 `./build.ps1`。定向复跑示例为 `./build.ps1 -TestName RemoteChainTest,RemoteChestWindowTest,RemoteDispatchTest`。离线夹具覆盖的对象、模拟输入和原生版本各有限定。
