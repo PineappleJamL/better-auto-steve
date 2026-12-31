@@ -109,7 +109,14 @@ public final class RemoteStockAccessTest {
     public static void cancelWhenFull(org.betterautosteve.client.RemoteMachine.Server owner)throws Exception{
         RemoteStockServer service=new RemoteStockServer();
         Object handler=new Object();
-        Session session=new Session(47,new Object(),new Object());
+        Object player=new Object(){
+            public final Object inventoryContainer=new Object(),openContainer=inventoryContainer;
+        };
+        Session session=new Session(47,player,new Object());
+        java.lang.reflect.Field storage=session.config.getClass().getDeclaredField("storage");
+        storage.setAccessible(true);storage.set(session.config,new Object());
+        java.lang.reflect.Field remaining=session.config.getClass().getDeclaredField("remaining");
+        remaining.setAccessible(true);remaining.setInt(session.config,3);
         if(owner!=null){
             java.lang.reflect.Field machines=Session.class.getDeclaredField("machines");
             machines.setAccessible(true);machines.set(session,owner);
@@ -117,6 +124,9 @@ public final class RemoteStockAccessTest {
         java.lang.reflect.Field registry=RemoteStockServer.class.getDeclaredField("sessions");
         registry.setAccessible(true);
         ((java.util.Map<Object,Session>)registry.get(service)).put(handler,session);
+        service.tick(new cpw.mods.fml.common.gameevent.TickEvent.ServerTickEvent(
+                cpw.mods.fml.common.gameevent.TickEvent.Phase.END));
+        assert remaining.getInt(session.config)==2&&storage.get(session.config)!=null:"空队列也须推进配置凭据有效期";
         java.lang.reflect.Method send=RemoteStockServer.class.getDeclaredMethod("offer",Object.class,
                 cpw.mods.fml.common.network.simpleimpl.IMessage.class);
         send.setAccessible(true);
@@ -131,6 +141,7 @@ public final class RemoteStockAccessTest {
         service.tick(new cpw.mods.fml.common.gameevent.TickEvent.ServerTickEvent(
                 cpw.mods.fml.common.gameevent.TickEvent.Phase.END));
         assert session.last==7&&!session.accept(47,7):"满队列也必须优先撤销旧请求，不能被过期撤销覆盖";
+        assert storage.get(session.config)==null:"撤销后不能沿用上一轮仓储配置凭据";
         assert session.accept(47,8);
     }
     private static int status(Query query,Session session){

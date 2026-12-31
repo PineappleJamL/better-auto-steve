@@ -23,6 +23,7 @@ final class SerialRecipeCapacity {
         default Capacity collectionItem(Endpoint endpoint,String identity)throws Exception{return item(endpoint,identity);}
         default Capacity collectionFluid(GenericFluidPort.Address address,String identity)throws Exception{return fluid(address,identity,false);}
         default Capacity alternativeFluid(GenericFluidPort.Address address,String identity)throws Exception{return fluid(address,identity,true);}
+        default boolean capacityPending(){return false;}
         default boolean hasItemSample(String identity)throws Exception{return false;}
     }
     /** 仅在本次服务端配置租约内保留逐站核验的结构容量，不缓存库存、权限或世界对象。 */
@@ -282,7 +283,7 @@ final class SerialRecipeCapacity {
     SerialRoute poll(Access access)throws Exception {
         if(index<bindings.size()){
             Binding binding=bindings.get(index);Capacity capacity=binding.read.capture(access);
-            if(capacity==null&&binding.optional){index++;return null;}
+            if(capacity==null&&binding.optional&&!access.capacityPending()){index++;return null;}
             if(capacity==null){return null;}
             capacities.get(binding.group).put(binding.key,capacity);index++;return null;
         }

@@ -25,8 +25,11 @@ final class RemoteWindow {
     private int x,y,z,taskKind,side,id,ticks,settle;
     private boolean pending,acknowledged;
     private RemoteWindowSync sync;
-    private RemoteOpening.Request opening;
+    private RemoteOpening.Request opening,awaitingSync;
     private int serverWindow;
+    private long openingId;
+    private boolean fluidConfiguration;
+    long openingId(){return openingId;}
     private Frame previous;
     private Endpoint expectedItem;
     private boolean catalystOperation;
@@ -158,6 +161,7 @@ final class RemoteWindow {
     }
 
     Frame openConfiguration(ConfigurationRead.Request request)throws Exception {
+        if(!active()){fluidConfiguration=request.kind==ConfigurationRead.Kind.FLUID;}
         return open(request.x,request.y,request.z,0);
     }
 
@@ -178,7 +182,8 @@ final class RemoteWindow {
         if(opening!=null){
             RemoteOpening.Reply reply=RemoteProtocolClient.open(opening);
             if(reply==null){return null;}
-            opening=null;serverWindow=reply.window;
+            if(fluidConfiguration){awaitingSync=opening;}
+            openingId=opening.id;opening=null;serverWindow=reply.window;
             if(serverWindow<=0){throw new IllegalStateException("服务端未能核实本次原生开窗权限、方块或窗口");}
         }
         Object gui=currentScreen(),opened=currentContainer();
@@ -195,7 +200,9 @@ final class RemoteWindow {
         if(container!=opened||id!=window){throw new IllegalStateException("同步期间原生窗口变化");}
         requireEmptyCursor();
         screen=gui;
-        return frame();
+        Frame first=frame();
+        awaitingSync=null;
+        return first;
     }
 
     static int emptyHandSlot(List<Object> contents,int selected){
@@ -222,7 +229,8 @@ final class RemoteWindow {
         Object controller=controller();
         Field current=ConfigurationClient.NativeUi.field(bag.getClass(),"currentItem","field_70461_c");
         int selected=current.getInt(bag),empty=emptyHandSlot(rawBag(),selected);
-        if(taskKind!=0||empty<0){
+        // 流体选槽必须让服务器记录开窗时的真实液罐，不能从客户端右键反推。
+        if(taskKind!=0||empty<0||fluidConfiguration){
             int kind=RemoteOpening.kind(world,block,tile,x,y,z);
             if(taskKind!=0&&kind!=taskKind){throw new IllegalStateException("任务目标与原生窗口类型不符");}
             if(kind==0){throw new IllegalStateException("打开原生界面需要空手，请腾出一个快捷栏位置");}
@@ -427,7 +435,8 @@ final class RemoteWindow {
         return true;
     }
     void abandon(){
-        RemoteProtocolClient.cancelOpen(opening);opening=null;serverWindow=0;
+        RemoteProtocolClient.cancelOpen(opening==null?awaitingSync:opening);
+        awaitingSync=null;opening=null;serverWindow=0;openingId=0;fluidConfiguration=false;
         if(sync!=null){sync.detach();}
         sync=null;player=world=bag=originalScreen=block=tile=screen=container=null;
         previous=null;pending=acknowledged=false;id=ticks=settle=0;expectedItem=null;expectedChest=null;

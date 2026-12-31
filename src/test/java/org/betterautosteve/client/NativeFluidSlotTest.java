@@ -69,6 +69,18 @@ public final class NativeFluidSlotTest {
                 check(RemoteGt.liquid(frame,true)==null,"联机已知单向目标罐不能回退到其它唯一液格");
                 put(meta,"real",unrelated);
                 check(RemoteGt.tank(frame,tile,true)==unrelated,"联机目标罐与唯一控件一致可绑定");
+                if(modern){
+                    Object hatch=instance(loader,"gregtech.api.metatileentity.implementations.MTEHatchOutput");
+                    put(tile,"meta",hatch);put(hatch,"base",tile);put(hatch,"real",unrelated);
+                    Object lock=instance(loader,MODERN+"value.sync.FluidSlotSyncHandler");
+                    put(lock,"phantom",true);put(lock,"real",unrelated);sync.put(2,lock);put(gui,"overlay",lower);
+                    check(RemoteGt.tank(frame,tile,false)==null,"执行仍拒绝被覆盖的机器面板");
+                    check(RemoteConfiguration.configurationTank(frame,false)==unrelated,"配置隔离层不改变输出仓真实液格");
+                    check(RemoteConfiguration.configurationTank(frame,true)==null,"输出仓不签发输入凭据");
+                    sync.remove(1);
+                    check(RemoteConfiguration.configurationTank(frame,false)==null,"锁液虚槽不能独立签发凭据");
+                    put(tile,"meta",meta);put(gui,"overlay",null);
+                }
                 put(meta,"real",tank);put(meta,"hasOutputFluidSlot",true);
                 put(gui,"hovered",null);check(NativeFluidSlot.hovered(gui)==null,"没有指向液格");
             }
@@ -80,7 +92,7 @@ public final class NativeFluidSlotTest {
     private static void put(Object target,String field,Object value)throws Exception{target.getClass().getField(field).set(target,value);}
     private static URLClassLoader fixture(Path root)throws Exception{
         Map<String,String> sources=new HashMap<String,String>();
-        sources.put("fixture.Box","public class Box { public Object meta,base,real,out,handler,delegate,hovered,pointed,lower,cover; "
+        sources.put("fixture.Box","public class Box { public Object meta,base,real,out,handler,delegate,hovered,pointed,lower,cover,overlay; "
                 +"public boolean hasInputFluidSlot=true,hasOutputFluidSlot=true,phantom; public java.util.Map syncHandlers,syncedWidgets;"
                 +"public Object getMetaTileEntity(){return meta;} public Object getBaseMetaTileEntity(){return base;}"
                 +"public Object getFluidTank(){return real;} public Object getFluidOutputTank(){return out;}"
@@ -90,7 +102,7 @@ public final class NativeFluidSlotTest {
                 +"public Object getPanelManager(){return this;} public Object getMainPSM(){return this;} public Object getSyncManager(){return this;}"
                 +"public Object getMainPanel(){return this;} public Iterable getChildren(){return pointed==null?java.util.Collections.emptyList():java.util.Collections.singletonList(pointed);}"
                 +"public boolean canFillSlot(){return true;} public Object getFluid(){return null;} public int getCapacity(){return 1000;}"
-                +"public Object getTopMostPanel(){return this;} public Object getTopHovering(){return hovered;} "
+                +"public Object getTopMostPanel(){return overlay==null?this:overlay;} public Object getTopHovering(){return hovered;} "
                 +"public Object getCursor(){return this;} public Object getHovered(){return hovered;}"
                 +"public boolean isEnabled(){return true;} public boolean canHover(){return true;} public boolean isValid(){return true;}"
                 +"public int getLayer(){return 0;} public Object getElement(){return this;}"
@@ -109,7 +121,7 @@ public final class NativeFluidSlotTest {
         sources.put(hits,"public class HoveredWidgetList {public ObjectList list; public HoveredWidgetList(ObjectList list){this.list=list;}}");
         sources.put(MODERN+"screen.viewport.GuiViewportStack","public class GuiViewportStack implements "+stack+" {public void pushViewport("
                 +viewport+" v,"+area+" a){} public void popViewport("+viewport+" v){}}");
-        for(String name:new String[]{"gregtech.api.metatileentity.BaseMetaTileEntity","gregtech.api.metatileentity.implementations.MTEBasicMachineWithRecipe",
+        for(String name:new String[]{"gregtech.api.metatileentity.implementations.MTEHatchOutput","gregtech.api.metatileentity.BaseMetaTileEntity","gregtech.api.metatileentity.implementations.MTEBasicMachineWithRecipe",
                 OLD+"common.internal.wrapper.ModularGui",OLD+"common.internal.wrapper.ModularUIContainer",OLD+"common.widget.FluidSlotWidget",
                 OLD+"api.fluids.FluidTanksHandler",OLD+"api.fluids.FluidTankLongDelegate",MODERN+"screen.GuiContainerWrapper",
                 MODERN+"screen.ModularContainer",MODERN+"value.sync.FluidSlotSyncHandler",MODERN+"widgets.slot.FluidSlot"}){

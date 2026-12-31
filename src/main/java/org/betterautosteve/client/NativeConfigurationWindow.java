@@ -579,6 +579,75 @@ final class NativeConfigurationWindow {
         return access.currentContainer()==opened?access.windowId.getInt(opened):0;
     }
 
+    /** 配置读取不激活方块。权限事件和原生接口均可能改变上下文，回传前再次核对。 */
+    static final class ProbeAccess {
+        private final ReflectiveAccess access;
+        private final ConfigurationRead.Request request;
+        private final Object defaults,block;
+        final Object tile;
+        private final InteractionReach.Hit hit;
+        static InteractionReach.Hit hit(Object player,ConfigurationRead.Request request){
+            // 已绑定位置的候选容量只复核原面。新点选和原生开窗仍须视线。
+            if(request.kind==ConfigurationRead.Kind.FLUID&&!request.automaticFluid&&!request.nativeSlotWindow){
+                return InteractionReach.taskHit(player,request.x,request.y,request.z,null);
+            }
+            return InteractionReach.serverHit(player,request.x,request.y,request.z);
+        }
+        static boolean storageInRange(ConfigurationRead.Request request,double[] pos){
+            double dx=pos[0]-request.x-0.5,dy=pos[1]-request.y-0.5,dz=pos[2]-request.z-0.5;
+            return dx*dx+dy*dy+dz*dz<=2500;
+        }
+        static boolean layoutOnly(ConfigurationRead.Request request,Object tile,Object previous,boolean fluidHandler){
+            return request.kind==ConfigurationRead.Kind.INVENTORY||request.kind==ConfigurationRead.Kind.FLUID_SOURCE_DISCOVERY
+                    &&tile!=null&&tile==previous&&!fluidHandler;
+        }
+        ProbeAccess(Object player,Object world,ConfigurationRead.Request request,Object previous)throws Exception {
+            this.request=request;
+            access=new ReflectiveAccess(player,world,false);
+            defaults=access.defaultContainer();
+            int x=request.x,y=request.y,z=request.z;
+            requirePlayer();
+            block=coords(world,x,y,z,"getBlock","func_147439_a");
+            tile=coords(world,x,y,z,"getTileEntity","func_147438_o");
+            hit=hit(player,request);
+            // 布局接口仅暴露槽位结构。普通仓储沿用 50 格限制，原生选槽另验视线。
+            if(request.kind==ConfigurationRead.Kind.FLUID_SOURCE_DISCOVERY&&(previous==null||previous!=tile)){
+                throw failure("本次仓储目标已变化，请重新选择");
+            }
+            if(hit==null&&!layoutOnly(request,tile,previous,Class.forName("net.minecraftforge.fluids.IFluidHandler").isInstance(tile))){
+                throw failure("目标不在当前配置允许的操作范围内");
+            }
+            if(tile!=null){GenericInventoryPort.requireExistingGtOwner(tile,value(player,"entityUniqueID","field_96093_i"));}
+            ReflectiveAccess.checkInteraction(player,access.playerType,world,x,y,z,hit==null?Math.max(0,request.side):hit.side);
+            verify();
+        }
+        private void requirePlayer()throws Exception {
+            Object player=access.player;
+            if((request.kind==ConfigurationRead.Kind.INVENTORY&&!request.serialInventoryLayout
+                    ||request.kind==ConfigurationRead.Kind.FLUID_SOURCE_DISCOVERY)&&!storageInRange(request,position(player))){
+                throw failure("实际角色距仓储超过50格；未读取布局");
+            }
+            if(!access.canUsePosition(request.x,request.y,request.z)||access.world()!=access.expectedWorld
+                    ||integer(value(player,"dimension","field_71093_bK"))!=request.dimension
+                    ||!request.playerUuid.equals(String.valueOf(value(player,"entityUniqueID","field_96093_i")))
+                    ||Boolean.TRUE.equals(value(player,"isDead","field_70128_L"))
+                    ||defaults!=access.defaultContainer()||access.currentContainer()!=defaults
+                    ||!access.cursorEmpty()||!access.clean(defaults)
+                    ||!Boolean.TRUE.equals(coords(access.expectedWorld,request.x,request.y,request.z,"blockExists","func_72899_e"))){
+                throw failure("配置时玩家、默认容器、区块或访问权限已变化");
+            }
+        }
+        void verify()throws Exception {
+            requirePlayer();
+            int x=request.x,y=request.y,z=request.z;
+            if(hit!=null&&!hit.sameHit(hit(access.player,request))
+                    ||block!=coords(access.expectedWorld,x,y,z,"getBlock","func_147439_a")
+                    ||tile!=coords(access.expectedWorld,x,y,z,"getTileEntity","func_147438_o")){
+                throw failure("配置核验期间目标或位置已变化");
+            }
+        }
+    }
+
     private static final class ReflectiveAccess implements Access {
         private final Object player,expectedWorld,bag;
         private final Class<?> playerType,serverPlayerType,containerType,chestContainerType,furnaceContainerType,
@@ -810,11 +879,14 @@ final class NativeConfigurationWindow {
             }
             if(activation==null){throw failure(task?"原生距离内没有允许开窗的面":"当前位置看不到目标或超出原生交互距离");}
             int side=activation.side;
+            checkInteraction(player,playerType,expectedWorld,activationX,request.y,activationZ,side);
+        }
+        private static void checkInteraction(Object player,Class<?> playerType,Object expectedWorld,int x,int y,int z,int side)throws Exception {
             // 与原生右键相同，只在实际打开前发一次 Forge 交互事件；领地等监听器可以拒绝。
             Class<?> action=Class.forName("net.minecraftforge.event.entity.player.PlayerInteractEvent$Action");
             Object event=Class.forName("net.minecraftforge.event.ForgeEventFactory").getMethod("onPlayerInteract",playerType,action,
                     int.class,int.class,int.class,int.class,Class.forName("net.minecraft.world.World"))
-                    .invoke(null,player,action.getField("RIGHT_CLICK_BLOCK").get(null),activationX,request.y,activationZ,side,expectedWorld);
+                    .invoke(null,player,action.getField("RIGHT_CLICK_BLOCK").get(null),x,y,z,side,expectedWorld);
             Object decision=event.getClass().getField("useBlock").get(event);
             if(Boolean.TRUE.equals(event.getClass().getMethod("isCanceled").invoke(event))
                     ||!(decision instanceof Enum<?>)||"DENY".equals(((Enum<?>)decision).name())){

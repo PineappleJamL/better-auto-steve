@@ -257,6 +257,18 @@ public final class SerialRecipeCapacityTest {
             throw new AssertionError("认证其它绑定不得丢失原槽位候选及各自份量");
         }
         Map<String,SerialRecipeConfiguration.Capacity> saved=certify(new SerialRecipeCapacity(plan,kept,access,0)).recipes.group(0).capacities;
+        SerialRecipeCapacity.Access delayed=new SerialRecipeCapacity.Access(){
+            private boolean pending;
+            @Override public boolean capacityPending(){return pending;}
+            @Override public SerialRecipeConfiguration.Capacity item(Endpoint point,String identity){throw new AssertionError();}
+            @Override public SerialRecipeConfiguration.Capacity fluid(GenericFluidPort.Address point,String identity,boolean input)throws Exception{
+                if(!"water".equals(identity)&&!pending){pending=true;return null;}
+                pending=false;return access.fluid(point,identity,input);
+            }
+        };
+        if(!certify(new SerialRecipeCapacity(plan,kept,delayed,0)).recipes.group(0).capacities.keySet().equals(saved.keySet())){
+            throw new AssertionError("等待候选回执时不能跳到下一种流体");
+        }
         if(saved.size()!=2||!saved.containsKey(SerialRecipeConfiguration.alternativeFluidKey(inlet,"water","distilled"))){
             throw new AssertionError("保存时须逐候选实测流体输入，只保留通过方向检查的身份");
         }

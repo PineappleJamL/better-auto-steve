@@ -19,8 +19,8 @@ import java.nio.charset.StandardCharsets;
 
 /** 双端库存与近距物流。准备只核实目标，提交仅消费同一会话的一次许可。 */
 public final class RemoteProtocol {
-    public static final int VERSION=9;
-    public static final String CHANNEL="bas-stock-v9";
+    public static final int VERSION=10;
+    public static final String CHANNEL="bas-stock-v10";
     private static final class Channel { static final SimpleNetworkWrapper VALUE=NetworkRegistry.INSTANCE.newSimpleChannel(CHANNEL); }
     public static SimpleNetworkWrapper network(){return Channel.VALUE;}
     public interface Receiver {void accept(Object handler,IMessage message);}
@@ -49,6 +49,8 @@ public final class RemoteProtocol {
         register(org.betterautosteve.client.RemoteOpening.Reply.class,16,Side.CLIENT);
         register(ServerCraft.class,17,Side.SERVER);
         register(RemoteScope.Packet.class,18,Side.SERVER);
+        register(org.betterautosteve.client.RemoteConfigProbe.Query.class,19,Side.SERVER);
+        register(org.betterautosteve.client.RemoteConfigProbe.Reply.class,20,Side.CLIENT);
         registered=true;
     }
     private static <T extends IMessage> void register(Class<T> type,int id,Side side){

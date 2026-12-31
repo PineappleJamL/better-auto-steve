@@ -43,6 +43,11 @@ public final class RemoteConfigurationTest {
                 org.betterautosteve.inventory.GenericFluidPort.synchronizedTank(at,null,1000,"5:water:null",true,true);
         require(Result.remoteFluid(fluid,water).fluid==water);
         reject(()->Result.remoteFluid(read,water));
+        java.util.Map<Integer,List<Integer>> allowed=new java.util.LinkedHashMap<>();
+        allowed.put(1,Arrays.asList(1,4));allowed.put(5,Arrays.asList(4,7));
+        java.util.Map<Integer,List<Integer>> visible=RemoteConfiguration.visibleSides(result.inventoryAccessible,allowed);
+        require(visible.get(1).equals(Collections.singletonList(4))&&visible.get(5).equals(Arrays.asList(4,7)));
+        reject(()->RemoteConfiguration.visibleSides(Collections.singletonList(9),allowed));
         RemoteConfiguration remote=new RemoteConfiguration(null);
         Request slot=Request.nativeSlotWindow("t","w","e",PLAYER,"plan",0,2,3,4,0,ConfigurationRead.Kind.INVENTORY,2,true);
         remote.open(slot,1);

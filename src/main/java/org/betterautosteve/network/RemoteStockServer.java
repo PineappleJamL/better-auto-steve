@@ -25,6 +25,7 @@ import org.betterautosteve.task.TaskConfiguration.Endpoint;
 import org.betterautosteve.inventory.InteractionReach;
 import org.betterautosteve.client.RemoteWalking;
 import org.betterautosteve.client.RemoteOpening;
+import org.betterautosteve.client.RemoteConfigProbe;
 import org.betterautosteve.client.RemoteMachine;
 import org.betterautosteve.inventory.ServerItemTransfer;
 import org.betterautosteve.inventory.ServerFluidTransfer;
@@ -52,7 +53,7 @@ public final class RemoteStockServer {
         Cancel cancel;
         synchronized(sessions){cancel=cancellations.remove(session);}
         if(cancel!=null&&cancel.through>=session.last){
-            session.permit=null;session.survey=null;session.walking.cancel();session.last=cancel.through;
+            session.permit=null;session.survey=null;session.walking.cancel();session.config.cancel(session.player,cancel.through);session.last=cancel.through;
             if(cancel.endRun){session.machines.cancel();session.dropInputs();session.scope=null;}
         }
     }
@@ -63,7 +64,7 @@ public final class RemoteStockServer {
             prior=sessions.remove(handler);
             if(prior!=null){cancellations.remove(prior);}
         }
-        if(prior!=null){prior.machines.cancel();}
+        if(prior!=null){prior.config.clear();prior.machines.cancel();}
         visits.remove(handler);
     }
     private final Map<Object,Visit> visits=new IdentityHashMap<>();
@@ -126,6 +127,7 @@ public final class RemoteStockServer {
         }
         final RemoteMachine.Server machines;
         final RemoteWalking.Server walking=new RemoteWalking.Server();
+        final RemoteConfigProbe.Server config=new RemoteConfigProbe.Server();
         boolean accept(long session,long request){
             if(session!=id||request<=last){return false;}
             last=request;return true;
@@ -189,7 +191,8 @@ public final class RemoteStockServer {
     private void offer(Object handler,IMessage message){
         // 撤销尚在队列中的旧提交。已进入主线程的写入只能按实际回执结算。
         if(message instanceof Cancel||message instanceof Hello){
-            inbox.removeIf(r->r.handler==handler&&(r.message instanceof Move||r.message instanceof ServerCraft||r.message instanceof RemoteOpening.Request||r.message instanceof RemoteMachine.Request||r.message instanceof RemoteWalking.Request)
+            inbox.removeIf(r->r.handler==handler&&(r.message instanceof Move||r.message instanceof ServerCraft||r.message instanceof RemoteOpening.Request
+                    ||r.message instanceof RemoteConfigProbe.Query||r.message instanceof RemoteMachine.Request||r.message instanceof RemoteWalking.Request)
                     &&(message instanceof Hello||cancelled((Cancel)message,r.message)));
         }
         if(message instanceof Cancel){requestCancel(handler,(Cancel)message);return;}
@@ -203,6 +206,10 @@ public final class RemoteStockServer {
         }
         if(pending instanceof RemoteOpening.Request){
             RemoteOpening.Request request=(RemoteOpening.Request)pending;
+            return cancel.session==request.session&&cancel.through>=request.id;
+        }
+        if(pending instanceof RemoteConfigProbe.Query){
+            RemoteConfigProbe.Query request=(RemoteConfigProbe.Query)pending;
             return cancel.session==request.session&&cancel.through>=request.id;
         }
         if(pending instanceof RemoteMachine.Request){
@@ -276,6 +283,8 @@ public final class RemoteStockServer {
             }
             applyCancel(next);
         }
+        // 无新请求时，已关闭窗口和分步仓储核验的凭据也必须按时失效。
+        sessions.forEach((handler,session)->session.config.tick(session.player));
         if(!visits.isEmpty()){visits.forEach(this::confirm);visits.clear();}
         long start=System.nanoTime();
         for(int i=0;i<8&&System.nanoTime()-start<3000000L;i++){
@@ -306,7 +315,7 @@ public final class RemoteStockServer {
                 Snapshot receipt=new Snapshot();receipt.session=page.session;receipt.requestId=page.id;receipt.reason="";
                 try{
                     if(page.index==0){
-                        session.permit=null;session.survey=null;session.walking.cancel();session.machines.cancel();
+                        session.permit=null;session.survey=null;session.walking.cancel();session.machines.cancel();session.config.clear();
                         session.dropInputs();session.scope=new RemoteScope(page.world,page.dimension);
                     }
                     if(session.scope==null||page.dimension!=dimension(player)){throw new IllegalStateException();}
@@ -324,7 +333,17 @@ public final class RemoteStockServer {
                 RemoteOpening.Request request=(RemoteOpening.Request)message;
                 if(!session.accept(request.session,request.id)){return;}
                 session.permit=null;session.walking.cancel();
-                reply=RemoteOpening.handle(player,session.world,request);
+                checkingPermission=true;
+                try{reply=session.config.open(player,session.world,request);}
+                finally{checkingPermission=false;}
+            }else if(message instanceof RemoteConfigProbe.Query){
+                RemoteConfigProbe.Query request=(RemoteConfigProbe.Query)message;
+                if(!session.accept(request.session,request.id)){return;}
+                session.permit=null;session.survey=null;session.walking.cancel();
+                // 配置核验发布的权限事件不能被记成玩家原生右键到站。
+                checkingPermission=true;
+                try{reply=session.config.handle(player,session.world,request);}
+                finally{checkingPermission=false;}
             }else if(message instanceof RemoteMachine.Request){
                 RemoteMachine.Request request=(RemoteMachine.Request)message;
                 if(!session.accept(request.session,request.id)){return;}
@@ -552,7 +571,7 @@ public final class RemoteStockServer {
                 session.tiles.clear();return new Snapshot(q,0,"端口或玩家维度已变化");
             }
             if(q.kind==2||q.kind==4){
-                if(q.kind==4){session.machines.cancel();session.permit=null;session.survey=null;session.activeInputs.clear();}
+                if(q.kind==4){session.machines.cancel();session.config.clear();session.permit=null;session.survey=null;session.activeInputs.clear();}
                 Snapshot bag=new Snapshot(q,1,"");
                 TransferObservation.readBag(player,p,bag.rows);
                 if(q.kind==4){session.beginInputs(q.surveyAfter);}

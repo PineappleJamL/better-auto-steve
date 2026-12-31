@@ -79,6 +79,7 @@ public final class RemoteProtocolTest {
         check(!RemoteProtocol.fits(snapshot),"超长回执不能发送或截断");
         inputProof(probe.port);
         cleanup(port);
+        configurationSession();
         reservations(probe.port,port);
         System.out.println("RemoteProtocolTest passed");
     }
@@ -174,8 +175,20 @@ public final class RemoteProtocolTest {
         commit.inputCleanup=false;
         check(!commit.commits(prepare),"清理许可不能改作普通取料");
     }
+    private static void configurationSession(){
+        check(RemoteProtocol.VERSION==10&&RemoteProtocol.CHANNEL.equals("bas-stock-v10"),"旧端不能混用配置核验及原生窗口回执");
+        RemoteStockServer.Session left=new RemoteStockServer.Session(91,new Object(),new Object());
+        RemoteStockServer.Session right=new RemoteStockServer.Session(92,new Object(),new Object());
+        check(left.config!=null&&left.config!=right.config,"配置核验凭据必须按连接隔离");
+        org.betterautosteve.client.RemoteConfigProbe.Query probe=new org.betterautosteve.client.RemoteConfigProbe.Query();
+        probe.session=91;probe.id=11;
+        check(left.accept(probe.session,probe.id)&&!left.accept(probe.session,probe.id)
+                &&!right.accept(probe.session,probe.id),"配置请求不得重放或串用会话");
+        check(!RemoteStockServer.cancelled(new RemoteProtocol.Cancel(92,11),probe)
+                &&!RemoteStockServer.cancelled(new RemoteProtocol.Cancel(91,10),probe)
+                &&RemoteStockServer.cancelled(new RemoteProtocol.Cancel(91,11),probe),"仅撤销同一会话中未超过撤销序号的配置核验");
+    }
     private static void reservations(RemoteProtocol.Port fluid,RemoteProtocol.Port item){
-        check(RemoteProtocol.VERSION==9&&RemoteProtocol.CHANNEL.equals("bas-stock-v9"),"旧端不能混用任务距离与原生开窗协议");
         {
         RemoteProtocol.Move stow=new RemoteProtocol.Move(93,10,item,"ore",3,true,0);
         stow.bagSlot=3;stow.bagCount=3;stow.bagTotal=9;

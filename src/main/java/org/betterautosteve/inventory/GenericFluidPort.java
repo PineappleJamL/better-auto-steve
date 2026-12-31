@@ -140,6 +140,17 @@ public final class GenericFluidPort {
             return Collections.unmodifiableMap(data);
         }
     }
+    /** 仅重建本次配置确认的单个物理液格，不携带其它罐内容或执行许可。 */
+    public static Observation confirmedConfigurationTank(Address address,String checked,boolean input,boolean partial,
+            String contents,int amount,int capacity){
+        if(address==null||capacity<1||input&&partial||contents==null&&amount!=0){
+            throw new IllegalArgumentException("流体配置回执的方向、数量或容量无效");
+        }
+        registryName(checked);
+        if(contents!=null){registryName(contents);}
+        Tank tank=Tank.fromIdentity(contents,amount,capacity);
+        return new Observation(address,Collections.singletonList(tank),checked,input,true,partial);
+    }
     /** 仅描述已打开原生窗口里唯一核实的同步液格，不能据此调用服务端流体端口。 */
     public static Observation synchronizedTank(Address address,Object sample,int capacity,String identity,boolean input,
             boolean allowed)throws ReflectiveOperationException {

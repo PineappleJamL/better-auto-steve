@@ -63,6 +63,7 @@ public final class RemoteOpeningTest {
         }finally{buffer.release();}
         check(RemoteOpening.handle(new Object(),new Object(),request).window==0);
         callbacks(request);
+        probeCallbacks();
         System.out.println("RemoteOpeningTest OK");
     }
     private static Field state(String name)throws Exception {
@@ -92,6 +93,53 @@ public final class RemoteOpeningTest {
         check(!(Boolean)cancelled.invoke(null,new RemoteProtocol.Cancel(request.session,request.id-1),request));
         check(!(Boolean)cancelled.invoke(null,new RemoteProtocol.Cancel(request.session+1,request.id),request));
         check((Boolean)cancelled.invoke(null,new RemoteProtocol.Cancel(request.session,request.id),request));
+        RemoteProtocolClient.disconnect();
+    }
+    private static void probeCallbacks()throws Exception {
+        Method receive=RemoteProtocolClient.class.getDeclaredMethod("receive",Object.class,
+                cpw.mods.fml.common.network.simpleimpl.IMessage.class);
+        receive.setAccessible(true);
+        Object handler=new Object();
+        RemoteConfigProbe.Query request=new RemoteConfigProbe.Query();
+        request.session=31;request.id=65;
+        state("connection").set(null,handler);state("session").setLong(null,request.session);
+        state("state").setInt(null,1);
+        state("pendingProbe").set(null,request);state("probeStarted").setLong(null,System.nanoTime());
+        RemoteConfigProbe.Reply expected=new RemoteConfigProbe.Reply(request);
+        receive.invoke(null,new Object(),expected);
+        RemoteConfigProbe.Reply stale=new RemoteConfigProbe.Reply(request);stale.id--;
+        receive.invoke(null,handler,stale);
+        stale.id++;stale.session--;receive.invoke(null,handler,stale);
+        RemoteProtocolClient.cancelProbe(new RemoteConfigProbe.Query());
+        check(RemoteProtocolClient.probe(request)==null);
+        try{RemoteProtocolClient.open(new Request());throw new AssertionError();}
+        catch(IllegalStateException busy){/* 配置读取与开窗不得并发。 */}
+        receive.invoke(null,handler,expected);
+        receive.invoke(null,handler,new RemoteConfigProbe.Reply(request));
+        check(RemoteProtocolClient.probe(request)==expected&&state("pendingProbe").get(null)==null);
+        try{RemoteProtocolClient.probe(request);throw new AssertionError();}
+        catch(IllegalStateException expired){/* 回执只能消费一次。 */}
+        state("pendingOpen").set(null,new Request());
+        try{RemoteProtocolClient.probe(new RemoteConfigProbe.Query());throw new AssertionError();}
+        catch(IllegalStateException busy){/* 未确认的开窗不能被配置请求替换。 */}
+        state("pendingOpen").set(null,null);
+        RemoteConfigProbe.Query slow=new RemoteConfigProbe.Query();
+        slow.session=31;slow.id=66;
+        state("pendingProbe").set(null,slow);state("probeStarted").setLong(null,System.nanoTime()-6000000000L);
+        try{RemoteProtocolClient.probe(slow);throw new AssertionError();}
+        catch(IllegalStateException expired){check(expired.getMessage().contains("超时"));}
+        check(state("pendingProbe").get(null)==null);
+        state("state").setInt(null,0);state("pendingProbe").set(null,slow);
+        RemoteProtocolClient.disconnect();
+        check(state("pendingProbe").get(null)==null);
+        state("connection").set(null,handler);state("state").setInt(null,1);state("session").setLong(null,32);
+        RemoteConfigProbe.Query next=new RemoteConfigProbe.Query();
+        next.session=32;next.id=slow.id;
+        state("pendingProbe").set(null,next);state("probeStarted").setLong(null,System.nanoTime());
+        receive.invoke(null,handler,new RemoteConfigProbe.Reply(slow));
+        check(RemoteProtocolClient.probe(next)==null);
+        state("state").setInt(null,0);RemoteProtocolClient.cancelProbe(next);
+        check(state("pendingProbe").get(null)==null);
         RemoteProtocolClient.disconnect();
     }
     private static void check(boolean result){if(!result){throw new AssertionError();}}

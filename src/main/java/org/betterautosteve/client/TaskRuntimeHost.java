@@ -599,11 +599,17 @@ public final class TaskRuntimeHost implements AutoCloseable {
                             throw new IllegalStateException("请靠近并重新核验流体端口 ("+endpoint.x+", "+endpoint.y+", "+endpoint.z+") · "+message(unavailable),unavailable);
                         }
                     }
+                    @Override public boolean capacityPending(){
+                        return remoteConfiguration!=null&&remoteConfiguration.bindingPending();
+                    }
                     @Override public SerialRecipeConfiguration.Capacity alternativeFluid(GenericFluidPort.Address endpoint,String identity)throws Exception {
                         return fluidCapacity(endpoint,identity,true,true);
                     }
                     private SerialRecipeConfiguration.Capacity fluidCapacity(GenericFluidPort.Address endpoint,String identity,boolean input,boolean optional)throws Exception {
-                        if(remoteConfiguration!=null){return remoteConfiguration.fluidCapacity(endpoint,identity,input,optional);}
+                        if(remoteConfiguration!=null){
+                            return remoteConfiguration.fluidCapacity(endpoint,identity,input,optional,request.token,episode,
+                                    request.route.playerUuid,request.plan.snapshotId);
+                        }
                         GenericFluidPort.Observation observed=new GenericFluidPort(player,request.route.worldKey).captureBindingCapacity(endpoint,identity,input);
                         if(!Boolean.TRUE.equals(observed.directionAllowed)){
                             if(optional&&Boolean.FALSE.equals(observed.directionAllowed)){return null;}
@@ -643,6 +649,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
                 }
             });
         }catch(Exception|LinkageError error){
+            if(remoteConfiguration!=null){remoteConfiguration.cancelBinding();}
             request.result.completeExceptionally(request.certified==null?error:new SerialRecipeSaveException(request.certified,error));serialRecipeSave=null;
         }
     }
@@ -1329,7 +1336,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
         return org.betterautosteve.task.SerialInputCleanupPlan.build(physical);
     }
 
-    private static Map<String,GenericFluidPort.Observation> readStoredFluids(Object player,Object world,String worldKey,
+    static Map<String,GenericFluidPort.Observation> readStoredFluids(Object player,Object world,String worldKey,
             GenericFluidPort.Address at,GenericFluidPort.StorageSurvey survey)throws ReflectiveOperationException{
         if(!worldKey.equals(at.worldKey)||!Boolean.TRUE.equals(coords(world,at.x,at.y,at.z,"blockExists","func_72899_e"))){
             throw new ReflectiveOperationException("流体站点未加载");
@@ -3137,7 +3144,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
             throw new IllegalStateException("配置读取不属于当前真实玩家和世界");
         }
     }
-    private static boolean singleChestStructure(Object world,Object tile,TaskConfiguration.Endpoint endpoint)throws ReflectiveOperationException {
+    static boolean singleChestStructure(Object world,Object tile,TaskConfiguration.Endpoint endpoint)throws ReflectiveOperationException {
         for(int[] offset:new int[][]{{1,0},{-1,0},{0,1},{0,-1}}){
             int x=endpoint.x+offset[0],z=endpoint.z+offset[1];
             if(!Boolean.TRUE.equals(coords(world,x,endpoint.y,z,"blockExists","func_72899_e"))){return false;}
