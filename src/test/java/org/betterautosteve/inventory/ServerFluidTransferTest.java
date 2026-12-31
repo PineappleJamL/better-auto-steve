@@ -28,6 +28,11 @@ public final class ServerFluidTransferTest {
         check(ServerFluidTransfer.limit(port.capture(access.address,WATER,false),2000,false)==50,"取液只认输出罐存量");
         check(ServerFluidTransfer.limit(port.capture(access.address,WATER,false),20,false)==20,"不能超过本轮需求");
         GenericFluidPort.Observation output=port.capture(access.address,WATER,false);
+        check(ServerFluidTransfer.noCarrier(output,20,false)==0,"实查后新增液体只回报零写入，不能擅自扩大许可");
+        try{ServerFluidTransfer.noCarrier(output,50,false);throw new AssertionError("尚无新增实物，不得掩盖载体不足");}
+        catch(ServerFluidTransfer.Blocked expected){checks++;}
+        try{ServerFluidTransfer.noCarrier(port.capture(access.address,WATER,true),20,true);throw new AssertionError("注入请求不可扩大或重试");}
+        catch(ServerFluidTransfer.Blocked expected){checks++;}
         ServerFluidTransfer.verifyDelta(output,Arrays.asList(access.input,new Tank(null,null,0,1000)),-50);
         try{
             ServerFluidTransfer.verifyDelta(output,Arrays.asList(new Tank("water","null",650,1000),access.output),-50);

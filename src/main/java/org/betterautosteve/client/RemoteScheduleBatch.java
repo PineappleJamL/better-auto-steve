@@ -41,7 +41,8 @@ final class RemoteScheduleBatch {
         final String id;
         final List<String> identities;
         int cursor;
-        long remaining;
+        long remaining,collectible=-1;
+        boolean retryGrowth;
         Output(List<Endpoint> items,List<Address> fluids,String id,long amount){
             this(items,fluids,Collections.singletonList(id),amount);
         }
@@ -53,7 +54,10 @@ final class RemoteScheduleBatch {
             int index=cursor/identities.size();
             String identity=identities.get(cursor%identities.size());
             if(!items.isEmpty()){return new RemoteOp(Kind.COLLECT,items.get(index),null,identity,Math.max(64,remaining),null);}
-            return new RemoteOp(Kind.FLUID_COLLECT,null,fluids.get(index),identity,remaining,null);
+            Address at=fluids.get(index);
+            if(collectible<0){return new RemoteOp(Kind.READ,null,at,null,0,null);}
+            // 只读盘点不发布拒抽的液体。零库存仍由服务端区分暂空和拒绝抽取。
+            return new RemoteOp(Kind.FLUID_COLLECT,null,at,identity,collectible==0?remaining:collectible,null);
         }
         boolean advance(){
             int endpoints=items.size()+fluids.size(),total=endpoints*identities.size();
@@ -230,6 +234,12 @@ final class RemoteScheduleBatch {
     void accept(RemoteOp op,RemoteOp.Result result,long tick){
         if(result.unavailable!=null){throw new IllegalStateException(RemoteScheduleStock.where(op)+" "+result.unavailable);}
         if(op.kind==Kind.READ){
+            if(op.fluid!=null){
+                Output output=outputs.getFirst();
+                // 配方门槛决定何时收齐。与单人一致，固定容量载体按本站同液可抽量试装。
+                output.collectible=result.fluids.getOrDefault(output.id,0L);
+                return;
+            }
             RemoteOp mold=molds.get(checkedMolds);
             Stack seen=result.slots.get(mold.item.slot);
             if(!op.item.sameInventorySlot(mold.item)||seen==null||!mold.identity.equals(seen.item)||seen.count<mold.amount){
@@ -239,8 +249,19 @@ final class RemoteScheduleBatch {
             return;
         }
         checkedMolds=0;
+        if((op.kind==Kind.FLUID_COLLECT||op.kind==Kind.FLUID_TAKE)&&result.moved==0
+                &&result.fluids.getOrDefault(op.identity,0L)>op.amount){
+            // 只在收液零写入且回执证实新产液时复核一次。取料不能因库存增加而扩大需求。
+            if(op.kind==Kind.FLUID_TAKE||outputs.getFirst().retryGrowth){
+                throw new IllegalStateException(RemoteScheduleStock.where(op)+" 没有能按请求数量搬运的载体或缺少返还空间");
+            }
+            Output output=outputs.getFirst();
+            output.retryGrowth=true;output.collectible=-1;
+            return;
+        }
         if(op.kind==Kind.COLLECT||op.kind==Kind.FLUID_COLLECT){
             Output output=outputs.removeFirst();
+            output.collectible=-1;output.retryGrowth=false;
             output.remaining-=Math.min(output.remaining,result.moved);
             if(output.remaining>0){
                 if(result.moved==0){

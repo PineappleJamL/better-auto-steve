@@ -70,7 +70,7 @@ public final class ServerFluidTransfer {
             if(quantity==maximum){break;}
         }
         search.requireSearchCurrent();
-        if(selected<0){throw new Blocked("没有能按请求数量搬运的载体或缺少返还空间");}
+        if(selected<0){return noCarrier(seen,amount,intoMachine);}
         Direction direction=intoMachine?Direction.CARRIER_TO_TANK:Direction.TANK_TO_CARRIER;
         String task=UUID.randomUUID().toString();
         GenericFluidTransfer.Request request=transfer.prepare(task,task,task,task,1,0,0,0,point,direction,selected,identity,quantity,RESERVATIONS);
@@ -118,6 +118,12 @@ public final class ServerFluidTransfer {
     public static final class Blocked extends ReflectiveOperationException {
         private static final long serialVersionUID=1L;
         Blocked(String reason){super(reason);}
+    }
+
+    static long noCarrier(Observation seen,long amount,boolean fill)throws Blocked {
+        // 实查后新产出的流体可能刚好够装整件。原许可不能扩大，只确认零写入并随回执重读实物。
+        if(!fill&&seen.matchingAmount(seen.checkedFluidIdentity)>amount){return 0;}
+        throw new Blocked("没有能按请求数量搬运的载体或缺少返还空间");
     }
 
     static int limit(Observation seen,long amount,boolean fill)throws Exception {

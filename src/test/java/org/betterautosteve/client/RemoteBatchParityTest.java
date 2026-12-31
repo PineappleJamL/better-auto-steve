@@ -107,7 +107,75 @@ public final class RemoteBatchParityTest {
         }
         throw new AssertionError("未派发注液");
     }
+    private static void collectFluid(long measured,int moved,boolean partial,boolean shared){
+        String water="5:water:null";
+        Address output=new Address("world",0,2,4,1,1);
+        ExecutionPlan.Node recipe=new ExecutionPlan.Node(0,"wet",water,144,144,Collections.singletonMap("ice",1L),
+                Collections.emptyMap(),Collections.emptyMap(),Collections.emptyList(),true,ExecutionPlan.OutputKind.FLUID_MB);
+        ExecutionPlan plan=ExecutionPlan.compile("fluid",Collections.singletonList(recipe),Collections.singletonList(0));
+        Map<String,Capacity> limits=new LinkedHashMap<>();
+        limits.put(SerialRecipeConfiguration.itemKey(at(2,0),"ice"),Capacity.item(64,64));
+        limits.put(SerialRecipeConfiguration.fluidKey(output,water),Capacity.fluid(4000));
+        SerialRecipeConfiguration.Group group=new SerialRecipeConfiguration.Group(0,"wet",Arrays.asList("in","out"),limits);
+        SerialRoute.Node collect=shared?SerialRoute.Node.collection("out",new SerialRoute.CollectionOutput(
+                Collections.singletonList(new SerialRoute.Resource(true,water,144)),Collections.emptyList(),Collections.singletonList(output)))
+                :new SerialRoute.Node("out",SerialRoute.Kind.FLUID_OUTPUT,water,144,null,output);
+        SerialRoute route=new SerialRoute("world",PLAYER,0,Arrays.asList(
+                new SerialRoute.Node("in",SerialRoute.Kind.ITEM_INPUT,"ice",1,at(2,0),null),collect))
+                .withRecipes(new SerialRecipeConfiguration(Collections.singletonList(group)));
+        Job job=new Job("main",plan,route,null,StationBindings.empty(plan,"world","episode",PLAYER,0),null);
+        RemoteSchedule schedule=new RemoteSchedule(Collections.singletonList(job),Collections.emptyMap(),Collections.emptyMap());
+        for(int i=0;i<8;i++){
+            RemoteOp op=schedule.next();
+            if(op.kind==Kind.FEED){
+                schedule.accept(receipt(1,Collections.emptyMap(),stack("empty",1)));
+                RemoteOp read=schedule.next();
+                assert read.kind==Kind.READ&&read.fluid==output:"收液前须实查产物，现为 "+read.kind+" × "+read.amount;
+                if(shared){
+                    // 首次实查为空。提交时刚产出整桶，服务端未写入，以同刻回执公布最新可抽量。
+                    schedule.accept(receipt(0,Collections.emptyMap()));
+                    RemoteOp empty=schedule.next();
+                    assert empty.kind==Kind.FLUID_COLLECT&&empty.amount==144&&water.equals(empty.identity);
+                    schedule.accept(new RemoteOp.Result(Collections.singletonList(stack("empty",1)),Collections.emptyMap(),
+                            Collections.singletonMap(water,1000L),Collections.emptyMap(),0,null));
+                    RemoteOp retry=schedule.next();
+                    assert retry!=null&&retry.kind==Kind.READ&&retry.fluid==output:"确认零写入且刚出液，应复核同一输出口";
+                }
+                Map<String,Long> observed=new LinkedHashMap<>();
+                observed.put("5:water:other",2000L);observed.put(water,measured);
+                schedule.accept(new RemoteOp.Result(Collections.emptyList(),Collections.emptyMap(),observed,
+                        Collections.emptyMap(),0,null));
+                RemoteOp take=schedule.next();
+                assert take.kind==Kind.FLUID_COLLECT&&take.fluid==output&&water.equals(take.identity)&&take.amount==measured:
+                        "收液只用授权端口同身份实测量，不能被 144 mB 门槛截断或计入其它液体";
+                if(moved==0){
+                    try{
+                        schedule.accept(new RemoteOp.Result(Collections.singletonList(stack("empty",1)),Collections.emptyMap(),
+                                Collections.singletonMap(water,measured+1000),Collections.emptyMap(),0,null));
+                        throw new AssertionError("持续增长不能掩盖载体不足");
+                    }catch(IllegalStateException expected){
+                        assert expected.getMessage().contains("载体")&&schedule.next()==null;
+                    }
+                    return;
+                }
+                schedule.accept(new RemoteOp.Result(Collections.singletonList(stack("filled",1)),Collections.emptyMap(),
+                        Collections.singletonMap(water,measured-moved),Collections.singletonMap("filled",new Contents(water,moved,partial)),moved,null));
+                RemoteOp next=schedule.next();
+                if(moved>=144){assert next==null&&schedule.done():"实收够量后不应重投";}
+                else{assert !schedule.done()&&next!=null&&next.kind==Kind.READ:"仅按实际回执计量，未收足重新检查原口";}
+                return;
+            }
+            assert !op.write();
+            schedule.accept(receipt(0,Collections.emptyMap(),stack("ice",1),stack("empty",1)));
+        }
+        throw new AssertionError("未派发产液配方");
+    }
     public static void main(String[] args){
+        collectFluid(1000,1000,false,false);
+        collectFluid(1000,1000,false,true);
+        collectFluid(1000,0,false,true);
+        collectFluid(1000,144,true,false);
+        collectFluid(100,100,true,true);
         fluid(false);fluid(true);
         missing("iron",stack("iron",1),stack("tin",1));
         missing("tin",stack("iron",2));
