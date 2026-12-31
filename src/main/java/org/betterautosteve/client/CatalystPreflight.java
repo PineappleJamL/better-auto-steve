@@ -141,11 +141,37 @@ final class CatalystPreflight {
         current=null;checking=null;
         return true;
     }
+    static final class Options {
+        final Map<String,Long> stock=new LinkedHashMap<>(),runs=new LinkedHashMap<>();
+        final List<SlotCandidates> slots=new ArrayList<>();
+        int choices;
+        void add(int recipe,Endpoint endpoint,List<String> candidates,String installed,long need,int limit,
+                Map<String,Long> available){
+            // 同一物理槽不能混装不同身份。半满时只能用相同实物补齐。
+            List<Candidate> options=new ArrayList<>();
+            for(String id:candidates){
+                long have=available.getOrDefault(id,0L);
+                if(have<need||installed!=null&&!id.equals(installed)){continue;}
+                options.add(new Candidate(false,id,need,"NEI",false));
+                stock.put(id,have);
+                // 其余 N-1 个槽至多占用 N-1 种身份。保留前 N 种足量现货，必能留下一个可行选择。
+                if(options.size()==limit){break;}
+            }
+            choices+=options.size();
+            String name="slot"+slots.size();
+            slots.add(new SlotCandidates(recipe,name,true,false,endpoint,null,options));
+            // 无现货的槽在下方单独报缺，不让它迫使其它槽穷举所有等价组合。
+            runs.put(name,options.isEmpty()?0L:1L);
+        }
+        SlotCandidateAllocator.Result allocate(){
+            if(choices>512){throw new IllegalArgumentException("催化剂候选组合过多");}
+            return SlotCandidateAllocator.allocate(slots,runs,stock,Collections.emptyMap(),65536);
+        }
+    }
     private void allocate(Stage stage,Predicate<String> uncertain){
         int recipe=stage.recipe.id;
-        Map<String,Long> stock=new LinkedHashMap<>(),runs=new LinkedHashMap<>(),needs=new LinkedHashMap<>();
-        List<SlotCandidates> slots=new ArrayList<>();
-        int choices=0;
+        Map<String,Long> needs=new LinkedHashMap<>();
+        Options choices=new Options();
         for(Map.Entry<String,Endpoint> binding:stage.binding.catalystSlots.entrySet()){
             String bound=binding.getKey();
             Endpoint endpoint=binding.getValue();
@@ -158,29 +184,14 @@ final class CatalystPreflight {
             boolean installed=slot.count>0&&candidates.contains(slot.item);
             if(installed&&slot.count>=count){continue;}
             long need=count-(installed?slot.count:0);
-            // 同一物理槽不能混装不同身份。半满时只能用相同实物补齐。
-            List<Candidate> options=new ArrayList<>();
-            for(String id:candidates){
-                long have=available.getOrDefault(id,0L);
-                if(have<need||installed&&!id.equals(slot.item)){continue;}
-                options.add(new Candidate(false,id,need,"NEI",false));
-                stock.put(id,have);
-                // 其余 N-1 个槽至多占用 N-1 种身份。保留前 N 种足量现货，必能留下一个可行选择。
-                if(options.size()==stage.binding.catalystSlots.size()){break;}
-            }
-            choices+=options.size();
-            String name="slot"+slots.size();
-            slots.add(new SlotCandidates(recipe,name,true,false,endpoint,null,options));
-            // 无现货的槽在下方单独报缺，不让它迫使其它槽穷举所有等价组合。
-            runs.put(name,options.isEmpty()?0L:1L);
+            choices.add(recipe,endpoint,candidates,installed?slot.item:null,need,stage.binding.catalystSlots.size(),available);
             needs.put(bound,need);
         }
-        if(slots.isEmpty()){return;}
+        if(choices.slots.isEmpty()){return;}
         // 每槽只需满足一次存在条件。先为选择少的槽保留库存，避免先到的槽抢走唯一可用件。
         SlotCandidateAllocator.Result allocation;
         try{
-            if(choices>512){throw new IllegalArgumentException("催化剂候选组合过多");}
-            allocation=SlotCandidateAllocator.allocate(slots,runs,stock,Collections.emptyMap(),65536);
+            allocation=choices.allocate();
         }catch(IllegalArgumentException failure){
             problem(recipe,failure.getMessage());return;
         }
@@ -189,7 +200,7 @@ final class CatalystPreflight {
         for(Map.Entry<String,Long> demand:needs.entrySet()){
             String bound=demand.getKey();
             long need=demand.getValue();
-            SlotCandidates slot=slots.get(index++);
+            SlotCandidates slot=choices.slots.get(index++);
             Map<String,Long> matches=allocation.runsBySlot.get(slot.routeNodeId);
             String selected=matches.isEmpty()?bound:matches.keySet().iterator().next();
             required.merge(selected,stage.recipe.catalysts.get(bound),Math::addExact);

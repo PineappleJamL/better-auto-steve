@@ -68,7 +68,7 @@ final class RemoteScheduleBatch {
     }
 
     RemoteScheduleBatch(Job job,SerialRecipePlan.Batch batch,WorkbenchSelection bench,RemoteScheduleStock stock,
-            SerialRecipePlan.Result actual,Map<String,Long> available){
+            SerialRecipePlan.Result actual,Map<String,Long> available,Map<String,String> selectedMolds){
         this.stock=stock;
         recipe=SerialRecipeConfiguration.recipe(job.plan,batch.recipeNodeId);
         Map<String,ArrayDeque<RemoteOp>> setups=new LinkedHashMap<>();
@@ -86,11 +86,10 @@ final class RemoteScheduleBatch {
                     molds.add(new RemoteOp(Kind.INSTALL,at,null,previous.item,amount,null));
                     return;
                 }
-                String selected=bound;
-                for(String candidate:binding.candidates(recipe,bound)){
-                    if(available.getOrDefault(candidate,0L)>=amount){selected=candidate;break;}
+                String selected=selectedMolds==null?null:selectedMolds.get(bound);
+                if(selected==null||!binding.candidates(recipe,bound).contains(selected)){
+                    throw new IllegalStateException("模具分配尚未核实 "+place(at));
                 }
-                if(available.getOrDefault(selected,0L)<amount){throw stock.shortage(selected,false,amount);}
                 items.merge(selected,amount,Math::addExact);
                 String setup=binding.setup==null?binding.inputs.get(0):binding.setup;
                 RemoteOp install=new RemoteOp(Kind.INSTALL,at,null,selected,amount,null);

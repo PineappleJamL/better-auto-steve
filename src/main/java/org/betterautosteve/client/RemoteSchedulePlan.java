@@ -139,7 +139,7 @@ final class RemoteSchedulePlan {
                     if(incidental>=0){runs=Math.min(runs,incidentalRunsLeft.getOrDefault(id,runs));}
                     Batch batch=batch(job,actual,id,runs);
                     if(batch==null){continue;}
-                    RemoteScheduleBatch step=new RemoteScheduleBatch(job,batch,bench,stock,actual,items);
+                    RemoteScheduleBatch step=new RemoteScheduleBatch(job,batch,bench,stock,actual,items,rules.molds.get(id));
                     if(!step.available(items,fluids)){continue;}
                     // 同一机器的批次保留到前批收齐后再启动。丢弃会漏执行已配置分支。
                     if(incidental>=0){
@@ -219,6 +219,7 @@ final class RemoteSchedulePlan {
 
     private final class Rules extends WorkbenchStockRules {
         final Map<String,Long> drainable=new LinkedHashMap<>();
+        final Map<Integer,Map<String,String>> molds=new LinkedHashMap<>();
         private final Job job;
         private final Budget budget;
         private final ChainStock.View view;
@@ -230,15 +231,36 @@ final class RemoteSchedulePlan {
         @Override public Tank inputTank(SerialRoute.Node node){return budget.inputs.get(RemoteScheduleStock.fluidKey(node.fluid));}
         @Override public Map<String,Long> borrowedCatalysts(ExecutionPlan.Node recipe){
             if(recipe.catalysts.isEmpty()){return Collections.emptyMap();}
-            Map<String,Long> borrowed=new LinkedHashMap<>(recipe.catalysts);
+            Map<String,Long> borrowed=new LinkedHashMap<>();
+            Map<String,String> selected=new LinkedHashMap<>();
+            molds.put(recipe.id,selected);
             for(Binding binding:job.route.catalystBindings){
                 if(binding.recipeNodeId!=recipe.id){continue;}
+                CatalystPreflight.Options options=new CatalystPreflight.Options();
+                List<String> pending=new ArrayList<>();
                 binding.catalystSlots.forEach((bound,at)->{
                     Stack actual=stock.at(at);
-                    if(actual!=null&&actual.count>=recipe.catalysts.get(bound)&&binding.candidates(recipe,bound).contains(actual.item)){
-                        borrowed.remove(bound);
+                    if(actual==null){throw new IllegalStateException("模具槽尚未核实");}
+                    long count=recipe.catalysts.get(bound);
+                    List<String> candidates=binding.candidates(recipe,bound);
+                    if(actual.count>0){
+                        if(actual.count<count||!candidates.contains(actual.item)){throw new IllegalStateException("模具槽已有不匹配的物品 "+actual.item);}
+                        return;
                     }
+                    options.add(recipe.id,at,candidates,null,count,binding.catalystSlots.size(),view.items);
+                    pending.add(bound);
                 });
+                if(pending.isEmpty()){continue;}
+                SlotCandidateAllocator.Result allocation=options.allocate();
+                for(int i=0;i<pending.size();i++){
+                    String bound=pending.get(i);
+                    long count=recipe.catalysts.get(bound);
+                    Map<String,Long> matched=allocation.runsBySlot.get(options.slots.get(i).routeNodeId);
+                    if(matched.isEmpty()){throw stock.shortage(bound,false,count);}
+                    String identity=matched.keySet().iterator().next();
+                    selected.put(bound,identity);
+                    borrowed.merge(identity,count,Math::addExact);
+                }
             }
             return borrowed;
         }

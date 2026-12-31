@@ -503,6 +503,39 @@ public final class RemoteScheduleTest {
         Constructor<Tank> constructor=Tank.class.getDeclaredConstructor(String.class,String.class,int.class,int.class);
         constructor.setAccessible(true);return constructor.newInstance(name,"null",amount,4000);
     }
+    private static void competingMolds(){
+        Endpoint first=Endpoint.inventory("world",0,8,4,0,4,0,1),second=first.inventorySlot(4,1,1);
+        Endpoint input=first.inventorySlot(4,2,1),out=first.inventorySlot(4,3,1);
+        Map<String,Long> molds=new LinkedHashMap<>();molds.put("wide",1L);molds.put("narrow",1L);
+        Map<String,List<String>> alternatives=new LinkedHashMap<>();
+        alternatives.put("wide",Arrays.asList("wide","shared","other"));
+        alternatives.put("narrow",Arrays.asList("narrow","shared"));
+        ExecutionPlan.Node recipe=new ExecutionPlan.Node(0,"press","made",1,1,Collections.singletonMap("raw",1L),
+                Collections.emptyMap(),Collections.emptyMap(),Collections.emptyList(),true,ExecutionPlan.OutputKind.ITEM_COUNT,
+                false,molds,1,false,Collections.emptyMap(),Collections.emptyMap(),Collections.singletonList("made"),alternatives);
+        Map<String,Capacity> limits=new LinkedHashMap<>();
+        limits.put(SerialRecipeConfiguration.itemKey(input,"raw"),Capacity.item(64,64));
+        limits.put(SerialRecipeConfiguration.itemKey(out,"made"),Capacity.item(64,64));
+        Job base=machine(recipe,Arrays.asList(
+                new SerialRoute.Node("setup",SerialRoute.Kind.BIND_CATALYST,null,0,null,null),
+                new SerialRoute.Node("in",SerialRoute.Kind.ITEM_INPUT,"raw",1,input,null),
+                new SerialRoute.Node("out",SerialRoute.Kind.ITEM_OUTPUT,"made",1,out,null)),limits);
+        Map<String,Endpoint> slots=new LinkedHashMap<>();slots.put("wide",first);slots.put("narrow",second);
+        SerialRoute route=base.route.withCatalystBindings(Collections.singletonList(
+                CatalystRouteBindings.Binding.forSlots(0,"press",slots,"setup")));
+        RemoteSchedule schedule=start(new Job(base.scope,base.plan,route,null,base.stations,null));
+        check(next(schedule).kind==Kind.BAG,"模具树先核目标背包");schedule.accept(ok(0));
+        Map<Integer,Stack> empty=new LinkedHashMap<>();
+        for(int slot:next(schedule).readSlots){empty.put(slot,stack(null,0));}
+        schedule.accept(answer(0,empty,null));
+        check(next(schedule).kind==Kind.BAG,"复核背包");
+        schedule.accept(ok(0,stack("raw",1),stack("shared",1),stack("other",1)));
+        RemoteOp wide=next(schedule);
+        check(wide.kind==Kind.INSTALL&&"other".equals(wide.identity),"宽槽不能抢走窄槽唯一模具");
+        schedule.accept(ok(1,stack("raw",1),stack("shared",1)));
+        RemoteOp narrow=next(schedule);
+        check(narrow.kind==Kind.INSTALL&&"shared".equals(narrow.identity),"窄槽使用保留的模具");
+    }
     private static void catalyst(boolean removed){
         Endpoint slot=Endpoint.inventory("world",0,8,4,0,3,0,1),input=slot.inventorySlot(3,1,1),out=slot.inventorySlot(3,2,1);
         Endpoint circuit=Endpoint.block("world",0,8,4,0,"gt-virtual-circuit",1,0,-1);
@@ -591,7 +624,7 @@ public final class RemoteScheduleTest {
     public static void main(String[] args)throws Exception{
         wholeTaskShortage(false);wholeTaskShortage(true);outputPermissions();sharedSlot();earlyGoal();earlyFluidGoal();partialCarrier();stalledBatch();
         unavailable(true,false);unavailable(false,false);unavailable(false,true);
-        parallel(false);parallel(true);supply();workbench();wholeCarrier(false);wholeCarrier(true);fluid(false);fluid(true);fluidSides();catalyst(true);catalyst(false);candidatePool();
+        parallel(false);parallel(true);supply();workbench();wholeCarrier(false);wholeCarrier(true);fluid(false);fluid(true);fluidSides();competingMolds();catalyst(true);catalyst(false);candidatePool();
         System.out.println("RemoteScheduleTest passed");
     }
 }
