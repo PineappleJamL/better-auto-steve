@@ -50,6 +50,9 @@ public final class GenericFluidPort {
     public static GenericFluidPort forRemoteConfiguredSourceRead(Object player,String worldKey)throws ReflectiveOperationException {
         return new GenericFluidPort(new ReflectiveAccess(player,true),worldKey);
     }
+    static GenericFluidPort forServerStockRead(Object player,String worldKey,Object visited)throws ReflectiveOperationException {
+        return new GenericFluidPort(new ReflectiveAccess(player,true,visited),worldKey);
+    }
     GenericFluidPort(Access access,String worldKey){
         if(access==null||worldKey==null||worldKey.isEmpty()){throw new IllegalArgumentException("缺少通用流体端口上下文");}
         this.access=access;this.worldKey=worldKey;
@@ -661,7 +664,12 @@ public final class GenericFluidPort {
         final Method canFill=handler.getMethod("canFill",direction,fluidType),canDrain=handler.getMethod("canDrain",direction,fluidType);
         final Method orientation=direction.getMethod("getOrientation",int.class),tankInfos=handler.getMethod("getTankInfo",direction);
         final Method stackFluid=fluidStack.getMethod("getFluid"),fluidName=registry.getMethod("getFluidName",fluidType),registeredFluid=registry.getMethod("getFluid",String.class);
+        private final Object visited;
         ReflectiveAccess(Object player,boolean remoteConfiguredSourceRead)throws ReflectiveOperationException {
+            this(player,remoteConfiguredSourceRead,null);
+        }
+        ReflectiveAccess(Object player,boolean remoteConfiguredSourceRead,Object visited)throws ReflectiveOperationException {
+            this.visited=visited;
             if(!Class.forName("net.minecraft.entity.player.EntityPlayerMP").isInstance(player)){throw failure("流体端口需要真实服务端玩家");}
             this.player=player;this.remoteConfiguredSourceRead=remoteConfiguredSourceRead;
             world=field(player,"worldObj","field_70170_p");bag=field(player,"inventory","field_71071_by");uuid=field(player,"entityUniqueID","field_96093_i");
@@ -684,14 +692,21 @@ public final class GenericFluidPort {
                 if(remoteConfiguredSourceRead){
                     try{
                         Class<?> base=Class.forName("gregtech.api.metatileentity.BaseMetaTileEntity",false,tile.getClass().getClassLoader());
-                        if(tile.getClass()!=base){throw new InventoryLogisticsAdapter.RemoteStockUnavailableException("远端流体库存权限无法独立核实");}
-                        GenericInventoryPort.requireRemoteGtOwner(tile,player,uuid);
-                        Object meta=call(tile,new Class<?>[0],new Object[0],"getMetaTileEntity");
-                        if(meta==null||call(meta,new Class<?>[0],new Object[0],"getBaseMetaTileEntity")!=tile
-                                ||!Boolean.TRUE.equals(call(tile,new Class<?>[0],new Object[0],"canAccessData"))
-                                ||((Number)call(tile,new Class<?>[0],new Object[0],"getTimer")).longValue()<=1L
-                                ||!Boolean.TRUE.equals(call(meta,new Class<?>[]{playerType},new Object[]{player},"isAccessAllowed"))){
-                            throw new InventoryLogisticsAdapter.RemoteStockUnavailableException("GT远端流体权限未获确认");
+                        if(tile.getClass()!=base){
+                            if(visited!=tile){throw new ServerStockReader.SiteRequired();}
+                            GenericInventoryPort.requireExistingGtOwner(tile,uuid);
+                            if(!Boolean.TRUE.equals(call(tile,new Class<?>[]{playerType},new Object[]{player},"isUseableByPlayer","func_70300_a"))){
+                                throw new ServerStockReader.SiteRequired();
+                            }
+                        }else{
+                            GenericInventoryPort.requireRemoteGtOwner(tile,player,uuid);
+                            Object meta=call(tile,new Class<?>[0],new Object[0],"getMetaTileEntity");
+                            if(meta==null||call(meta,new Class<?>[0],new Object[0],"getBaseMetaTileEntity")!=tile
+                                    ||!Boolean.TRUE.equals(call(tile,new Class<?>[0],new Object[0],"canAccessData"))
+                                    ||((Number)call(tile,new Class<?>[0],new Object[0],"getTimer")).longValue()<=1L
+                                    ||!Boolean.TRUE.equals(call(meta,new Class<?>[]{playerType},new Object[]{player},"isAccessAllowed"))){
+                                throw new InventoryLogisticsAdapter.RemoteStockUnavailableException("GT远端流体权限未获确认");
+                            }
                         }
                         usable=true;
                     }catch(InventoryLogisticsAdapter.RemoteStockUnavailableException unavailable){throw unavailable;}

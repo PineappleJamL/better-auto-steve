@@ -170,20 +170,40 @@ public final class RemoteProtocolClient {
         RemoteProtocol.network().sendToServer(request);
         return pending;
     }
+    static synchronized Query scope(org.betterautosteve.network.RemoteScope.Packet request){
+        if(!ready()||pending!=null||pendingOpen!=null||pendingWalk!=null||pendingMachine!=null
+                ||!RemoteProtocol.fits(request)){throw new IllegalStateException("无法登记本轮盘点范围");}
+        request.session=session;request.id=++serial;
+        pending=new Query(serial,false);machineSession=true;
+        RemoteProtocol.network().sendToServer(request);
+        return pending;
+    }
+    static synchronized Query craft(org.betterautosteve.network.ServerCraft request){
+        if(!ready()||pending!=null||pendingOpen!=null||pendingWalk!=null||pendingMachine!=null
+                ||!RemoteProtocol.fits(request)){throw new IllegalStateException("工作台合成会话不可用");}
+        request.session=session;request.id=++serial;
+        pending=new Query(serial,false);
+        RemoteProtocol.network().sendToServer(request);
+        return pending;
+    }
     static synchronized Query query(RemoteOp op,String world,int dimension,boolean onSite,int survey){
         if(!ready()||pending!=null||pendingOpen!=null||pendingWalk!=null||pendingMachine!=null||op.write()){throw new IllegalStateException("未取得只读核验能力");}
-        RemoteProtocol.Query request;
-        if(op.kind==RemoteOp.Kind.BAG){
-            request=RemoteProtocol.Query.bag(session,++serial,world,dimension);
-        }else{
-            Port port=op.item==null?Port.fluid(op.fluid):Port.item(op.item);
-            request=new RemoteProtocol.Query(session,++serial,port,op.readSlots,op.fluid==null?null:op.identity);
-            request.inputCleanup=op.inputCleanup;request.verifyDisplaced=op.verifyDisplaced;request.survey=survey;request.automaticItemSide=op.automaticItemSide;request.onSite=onSite;request.catalysts.addAll(op.catalystSlots);
-        }
+        RemoteProtocol.Query request=stockRequest(op,world,dimension,onSite,survey,session,++serial);
         if(!RemoteProtocol.fits(request)){throw new IllegalStateException("库存请求超过协议容量");}
         pending=new Query(serial,false);
         RemoteProtocol.network().sendToServer(request);
         return pending;
+    }
+    static RemoteProtocol.Query stockRequest(RemoteOp op,String world,int dimension,boolean onSite,int survey,long connectionId,long id){
+        RemoteProtocol.Query request;
+        if(op.kind==RemoteOp.Kind.BAG){
+            request=RemoteProtocol.Query.bag(connectionId,id,world,dimension);
+        }else{
+            Port port=op.item==null?Port.fluid(op.fluid):Port.item(op.item);
+            request=new RemoteProtocol.Query(connectionId,id,port,op.readSlots,op.fluid==null?null:op.identity);
+            request.inputCleanup=op.inputCleanup;request.verifyDisplaced=op.verifyDisplaced;request.survey=survey;request.automaticItemSide=op.automaticItemSide;request.onSite=onSite;request.catalysts.addAll(op.catalystSlots);
+        }
+        return request;
     }
     private static synchronized void receive(Object handler,IMessage message){
         if(handler!=connection||handler==null){return;}

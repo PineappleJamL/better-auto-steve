@@ -152,6 +152,15 @@ public final class WorkbenchAdapter {
         checkContext(station);
         access.validate(station);
     }
+    /** 专服在权限事件前后锁定同一原生工作站。原版工作台没有方块实体。 */
+    public Object validatedStation(Endpoint station)throws ReflectiveOperationException {
+        validate(station);
+        return access.persistentStation();
+    }
+    public List<Stack> stationBackpack(Endpoint station)throws ReflectiveOperationException {
+        validate(station);
+        return access.backpack();
+    }
     public Receipt craft(Intent intent, String episode, long sequence) throws ReflectiveOperationException {
         return craft(intent,episode,sequence,false);
     }

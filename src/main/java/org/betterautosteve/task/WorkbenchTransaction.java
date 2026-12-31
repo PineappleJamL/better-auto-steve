@@ -384,6 +384,17 @@ public final class WorkbenchTransaction {
         String key = toolCandidateKey(actual);
         return key != null && candidates.contains(key);
     }
+    public static long guaranteedReturn(List<Stack> returns,String identity){
+        long count=0;
+        for(Stack returned:returns){
+            if(!identity.equals(returned.item)){continue;}
+            Stack alternative=returned.alternativeReturn;
+            // 有条件的工具返还只有在两种原生结果都满足时才可作为后续容器库存。
+            count+=alternative==null?returned.count:identity.equals(alternative.item)
+                    ?Math.min(returned.count,alternative.count):0;
+        }
+        return count;
+    }
     public static String toolCandidateKey(String identity) {
         String registry = "gregtech:gt.metatool.01";
         String prefix = registry.length()+":"+registry+":";

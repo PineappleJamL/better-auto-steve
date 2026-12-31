@@ -58,6 +58,23 @@ public final class RemoteReceiptTest {
         reply.state=receipt(-1,0);reply.state.status=5;reply.state.reason="已拒绝";
         reply.bag.remove(35);rejectMove(reply,stow);
     }
+    private static void cleanupReceipt(Endpoint endpoint){
+        RemoteOp cleanup=new RemoteOp(RemoteOp.Kind.ITEM_CLEAR,endpoint,null,"iron",4,null);
+        cleanup.inputCleanup=true;
+        assert cleanup.serverMove()&&!new RemoteOp(RemoteOp.Kind.RETURN,endpoint,null,"iron",4,null).serverMove();
+        RemoteProtocol.Moved reply=new RemoteProtocol.Moved();
+        reply.state=receipt(endpoint.slot,0);reply.moved=2;
+        for(int i=0;i<36;i++){reply.bag.add(receipt(i,0).rows.get(0));}
+        RemoteProtocol.Row left=reply.state.rows.get(0);
+        assert RemoteMove.receipt(cleanup,reply).slots.get(endpoint.slot).count==2;
+        left.count=3;rejectMove(reply,cleanup);left.count=2;
+        left.item="copper";rejectMove(reply,cleanup);left.item="iron";
+        left.contents=new org.betterautosteve.inventory.GenericFluidTransfer.Contents("5:water:null",300,false);
+        rejectMove(reply,cleanup);left.contents=null;
+        reply.moved=0;left.count=4;rejectMove(reply,cleanup);
+        reply.moved=4;left.count=0;left.item=null;
+        assert RemoteMove.receipt(cleanup,reply).slots.get(endpoint.slot).count==0;
+    }
     private static void checkTransfer(Endpoint endpoint){
         RemoteOp take=new RemoteOp(RemoteOp.Kind.TAKE,endpoint,null,"iron",2,null);
         RemoteProtocol.Moved reply=new RemoteProtocol.Moved();
@@ -90,6 +107,7 @@ public final class RemoteReceiptTest {
     public static void main(String[] args)throws Exception {
         RemoteOp item=new RemoteOp(RemoteOp.Kind.READ,Endpoint.inventory("world",0,1,2,3,27,6,-1),null,null,0,null);
         checkTransfer(item.item);
+        cleanupReceipt(Endpoint.inventory("world",0,1,2,3,10,5,2));
         stowDenied(item.item);
         assert RemoteRun.serverRead(receipt(6,0),item).slots.get(6).count==2;
         rejected(receipt(0,0),item);

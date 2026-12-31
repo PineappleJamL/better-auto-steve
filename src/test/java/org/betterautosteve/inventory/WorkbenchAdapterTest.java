@@ -377,6 +377,16 @@ public final class WorkbenchAdapterTest {
             catch(ReflectiveOperationException expected){check(writes==f.writes,"重放不写入");}
         }
     }
+    /** 双端网络回归使用同一原生槽夹具，避免按预期结果伪造服务端合成回执。 */
+    public static WorkbenchAdapter dedicatedFixture(boolean station,boolean failPick){
+        Fake fake=new Fake();fake.failPick=failPick;
+        if(station){
+            fake.persistent=new Object();
+            fake.original=new ArrayList<>(Collections.nCopies(9,empty()));
+            fake.original.set(0,new Stack("old",1,64,64));
+        }
+        return new WorkbenchAdapter(fake,"world");
+    }
     private static final class Fake implements WorkbenchAdapter.Access {
         Object persistent;
         boolean loaded,previewChanged;

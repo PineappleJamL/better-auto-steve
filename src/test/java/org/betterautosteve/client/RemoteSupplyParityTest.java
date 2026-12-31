@@ -136,6 +136,8 @@ public final class RemoteSupplyParityTest {
     }
     private void preflight(RemoteChain chain,int available,String action)throws Exception{
         RemoteSchedule schedule=new RemoteSchedule(chain.jobs(),chain.links(),benches);
+        java.util.function.Predicate<org.betterautosteve.network.RemoteProtocol.Query> allowed=
+                org.betterautosteve.network.RemoteProtocolTest.readScope(WORLD,180,schedule.stock.scope(WORLD,180,chain.jobs()));
         List<Stack> bag=new ArrayList<>();
         for(Job job:chain.jobs()){
             for(ExecutionPlan.Step step:job.plan.treeSteps){
@@ -160,6 +162,10 @@ public final class RemoteSupplyParityTest {
                 assert stores>0&&tanks==1:"必须读到共享超级缸，且只能算一次";
                 assert op.kind==RemoteOp.Kind.INSTALL||op.kind==RemoteOp.Kind.FEED||op.kind==RemoteOp.Kind.FLUID_TAKE;
                 return;
+            }
+            if(op.kind==RemoteOp.Kind.READ){
+                assert allowed.test(RemoteProtocolClient.stockRequest(op,WORLD,180,false,schedule.survey(),7,1)):
+                        "本轮已配置端口未登记 "+RemoteScheduleStock.where(op);
             }
             Map<Integer,Stack> slots=new LinkedHashMap<>();
             for(int slot:op.readSlots){slots.put(slot,new Stack(null,0,64,64));}

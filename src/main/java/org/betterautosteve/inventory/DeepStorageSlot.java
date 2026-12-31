@@ -102,8 +102,10 @@ final class DeepStorageSlot {
         return read(inventory,slot,player,world,false);
     }
 
+    static boolean standardDrawer(Object group){return STANDARD.equals(group.getClass().getName());}
+
     static boolean remoteDrawer(Object group,Object player)throws ReflectiveOperationException {
-        return STANDARD.equals(group.getClass().getName())&&Boolean.FALSE.equals(call(group,NONE,EMPTY,"isSealed"))
+        return standardDrawer(group)&&Boolean.FALSE.equals(call(group,NONE,EMPTY,"isSealed"))
                 &&drawerAccess(group,player);
     }
 

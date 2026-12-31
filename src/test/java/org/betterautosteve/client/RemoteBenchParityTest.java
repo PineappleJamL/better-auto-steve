@@ -120,6 +120,8 @@ public final class RemoteBenchParityTest {
         schedule.accept(receipt(1,Collections.singletonMap(0,stack(null,0)),iron,wrought));
         RemoteOp craft=next(schedule,Kind.CRAFT);
         check(craft.recipe==benches.get(0),"先执行已分配替代材料的工作台");
+        try{new RemoteActions(null).poll(craft);throw new AssertionError("无连接不能派发合成");}
+        catch(IllegalStateException expected){check(expected.getMessage().contains("会话"),"优先向服务端请求后台合成");}
         Path log=Files.createTempFile("remote-craft",".jsonl");
         try{
             RemoteDispatch.append(log,craft,1,"INTENT",0);

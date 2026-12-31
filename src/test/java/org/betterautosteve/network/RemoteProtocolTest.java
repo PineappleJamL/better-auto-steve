@@ -12,16 +12,17 @@ public final class RemoteProtocolTest {
         public final World field_70170_p=new World();
     }
     public static final class World {
-        int loadedThrough,reads;
+        int loadedThrough,reads,deniedX=-1;
         Object tile,other;
         boolean permitted=true;
-        public boolean canMineBlock(Player player,int x,int y,int z){return permitted;}
+        public boolean canMineBlock(Player player,int x,int y,int z){return permitted&&x!=deniedX;}
         public boolean func_72899_e(int x,int y,int z){return x<=loadedThrough;}
         public Object func_147438_o(int x,int y,int z){reads++;if(x==16&&other!=null){return other;}if(tile!=null){return tile;}throw new AssertionError("无授权或未加载时不能读方块");}
     }
     public static void main(String[] args){
         Endpoint endpoint=Endpoint.inventory("world",0,32,64,48,27,4,2);
         RemoteProtocol.Port port=RemoteProtocol.Port.item(endpoint);
+        scope(port);
         check(port.equals(RemoteProtocol.Port.item(endpoint)),"同一配置端口应稳定匹配");
         RemoteProtocol.Hello hello=new RemoteProtocol.Hello();hello.version=RemoteProtocol.VERSION;
         RemoteProtocol.Hello copyHello=new RemoteProtocol.Hello();roundTrip(hello,copyHello);check(copyHello.version==RemoteProtocol.VERSION,"握手版本保持");
@@ -46,8 +47,9 @@ public final class RemoteProtocolTest {
         probe.survey=13;
         copyQuery=new RemoteProtocol.Query();roundTrip(probe,copyQuery);
         check(copyQuery.valid()&&copyQuery.survey==13,"共享容器允许探测流体能力");
-        check(RemoteStockServer.read(probe,empty,null,Player.class).status==3&&player.field_70170_p.reads==0,
-                "可选探测也须有本次访问证据");
+        player.field_70170_p.tile=new Object();
+        check(RemoteStockServer.read(probe,empty,null,Player.class).status==1,
+                "已加载且权限允许的普通箱不必先到站探测");
         Player holder=new Player();holder.field_70170_p.loadedThrough=5;holder.field_70170_p.tile=new Object();
         RemoteStockServer.Session verified=new RemoteStockServer.Session(93,holder,holder.field_70170_p);
         verified.remember(0,5,66,19,new RemoteStockServer.Access(0,holder.field_70170_p.tile,null));
@@ -60,13 +62,15 @@ public final class RemoteProtocolTest {
         probe.survey=13;probe.input="5:water:null";
         check(!probe.valid(),"输入罐不得降级为可选能力");
         player.field_70170_p.loadedThrough=16;
-        check(RemoteStockServer.read(second,empty,null,Player.class).status==3,"客户端声明不能授予读取权限");
+        player.field_70170_p.permitted=false;
+        check(RemoteStockServer.read(second,empty,null,Player.class).status==0,"客户端声明不能授予读取权限");
+        int before=player.field_70170_p.reads;
         second.onSite=true;
         check(RemoteStockServer.read(second,empty,null,Player.class).status==0,
                 "客户端自称到站不得替代专服现场权限核验");
         second.onSite=false;
         player.field_71093_bK=1;
-        check(RemoteStockServer.read(second,empty,null,Player.class).status==0&&player.field_70170_p.reads==0,
+        check(RemoteStockServer.read(second,empty,null,Player.class).status==0&&player.field_70170_p.reads==before,
                 "异维度禁止访问");
         snapshot.rows.get(0).contents=new org.betterautosteve.inventory.GenericFluidTransfer.Contents("5:water:null",1000,true);
         copySnapshot=new RemoteProtocol.Snapshot();roundTrip(snapshot,copySnapshot);
@@ -107,10 +111,52 @@ public final class RemoteProtocolTest {
         session.beginInputs(8);
         check(!session.permitsInput(move,tile),"新轮不能借用上次原罐证据");
     }
+    public static java.util.function.Predicate<RemoteProtocol.Query> readScope(String world,int dimension,
+            Iterable<RemoteScope.Packet> pages){
+        RemoteScope received=new RemoteScope(world,dimension);
+        for(RemoteScope.Packet page:pages){
+            RemoteScope.Packet copy=new RemoteScope.Packet();
+            roundTrip(page,copy);
+            received.accept(copy);
+        }
+        return q->q.valid()&&received.permits(q);
+    }
+    private static void scope(RemoteProtocol.Port port){
+        RemoteProtocol.Query q=new RemoteProtocol.Query(3,7,port,Arrays.asList(4,6),null);
+        RemoteScope scope=new RemoteScope("world",0);
+        check(!scope.permits(q),"未登记的端口不能盘点");
+        scope.add(port,4,RemoteScope.STORE);
+        check(!scope.permits(q),"不得扩大到未登记的同箱槽");
+        scope.add(port,6,RemoteScope.STORE);
+        RemoteScope.Packet packet=scope.packets().removeFirst();
+        RemoteScope.Packet copy=new RemoteScope.Packet();
+        roundTrip(packet,copy);
+        RemoteScope received=new RemoteScope("world",0);
+        received.accept(copy);
+        check(received.permits(q),"按本轮配置复核仓储");
+        q.automaticItemSide=true;
+        check(!received.permits(q),"仓储不能扩大为自动面");
+        q.automaticItemSide=false;q.catalysts.add(4);
+        check(!received.permits(q),"仓储不能扩大为模具槽");
+        q.catalysts.clear();q.slots.remove(1);q.inputCleanup=true;
+        check(!received.permits(q),"仓储不能扩大为旧输入槽");
+        q.inputCleanup=false;port.side++;
+        check(!received.permits(q),"仓储不能扩大到另一面");
+        port.side--;
+        for(int i=0;i<81;i++){
+            scope.add(RemoteProtocol.Port.item(Endpoint.inventory("world",0,i,64,48,27,4,2)),4,RemoteScope.STORE);
+        }
+        q.slots.add(6);
+        check(scope.packets().size()==3&&readScope("world",0,scope.packets()).test(q),"多页范围完整接收后保留各槽");
+        ServerCraft craft=new ServerCraft();craft.session=3;craft.id=8;
+        check(RemoteStockServer.cancelled(new RemoteProtocol.Cancel(3,8),craft)
+                &&!RemoteStockServer.cancelled(new RemoteProtocol.Cancel(2,8),craft)
+                &&!RemoteStockServer.cancelled(new RemoteProtocol.Cancel(3,7),craft),"取消仅撤销本连接待处理合成");
+    }
     private static void cleanup(RemoteProtocol.Port item){
         RemoteProtocol.Query query=new RemoteProtocol.Query(93,8,item,Arrays.asList(4),null);
         query.inputCleanup=true;
-        check(!query.valid(),"不能远程清理旧输入");
+        check(query.valid(),"远程核实单个旧输入不能要求先到站");
         query.onSite=true;
         RemoteProtocol.Query read=new RemoteProtocol.Query();roundTrip(query,read);
         check(read.inputCleanup&&read.valid(),"现场只读输入槽应保留用途");
@@ -129,7 +175,7 @@ public final class RemoteProtocolTest {
         check(!commit.commits(prepare),"清理许可不能改作普通取料");
     }
     private static void reservations(RemoteProtocol.Port fluid,RemoteProtocol.Port item){
-        check(RemoteProtocol.VERSION==8&&RemoteProtocol.CHANNEL.equals("bas-stock-v8"),"旧端不能混用任务距离与原生开窗协议");
+        check(RemoteProtocol.VERSION==9&&RemoteProtocol.CHANNEL.equals("bas-stock-v9"),"旧端不能混用任务距离与原生开窗协议");
         {
         RemoteProtocol.Move stow=new RemoteProtocol.Move(93,10,item,"ore",3,true,0);
         stow.bagSlot=3;stow.bagCount=3;stow.bagTotal=9;

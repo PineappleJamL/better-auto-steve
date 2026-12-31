@@ -13,6 +13,23 @@ import org.betterautosteve.task.WorkbenchTransaction.Stack;
 public final class ServerStockReader {
     private ServerStockReader(){}
 
+    /** 只有距离与原生权限无法分离时才需要到站。领地拒绝、无效布局等错误不能借此重试。 */
+    public static final class SiteRequired extends GenericInventoryPort.RemoteUnavailableException {
+        private static final long serialVersionUID=1L;
+        public SiteRequired(){super("该接口需要现场核验原生使用许可");}
+    }
+    public static GenericInventoryPort itemPort(Object player,String world,boolean onSite,Object visited)throws ReflectiveOperationException {
+        return onSite?new GenericInventoryPort(player,world):new GenericInventoryPort(player,world,visited);
+    }
+    public static Map<Integer,Stack> items(GenericInventoryPort port,Endpoint anchor,List<Integer> slots,
+            Map<String,Contents> contents)throws Exception {
+        return items(port,anchor,slots,contents,new RemoteGtCarrier()::contents);
+    }
+    public static Map<Integer,Stack> machine(GenericInventoryPort port,Endpoint anchor,List<Integer> slots,
+            Map<String,Contents> contents,boolean catalyst)throws Exception {
+        return machine(port,anchor,slots,contents,new RemoteGtCarrier()::contents,catalyst);
+    }
+
     public static Map<Integer,Stack> items(Object player,Endpoint anchor,List<Integer> slots,Map<String,Contents> contents)throws Exception {
         return items(player,anchor,slots,contents,false);
     }
@@ -26,7 +43,7 @@ public final class ServerStockReader {
         return nativeCleanup(new GenericInventoryPort(player,point.worldKey),point);
     }
 
-    static boolean nativeCleanup(GenericInventoryPort port,Endpoint point)throws ReflectiveOperationException {
+    public static boolean nativeCleanup(GenericInventoryPort port,Endpoint point)throws ReflectiveOperationException {
         if(!GenericInventoryPort.endpoint(point)||point.doubleChestAxis!=0||point.hasDrawerSource()){
             throw new IllegalArgumentException("输入清理缺少明确的机器槽");
         }
@@ -100,7 +117,7 @@ public final class ServerStockReader {
         return catalyst(new GenericInventoryPort(player,anchor.worldKey,!onSite),anchor,slots);
     }
 
-    static Map<Integer,Stack> catalyst(GenericInventoryPort port,Endpoint anchor,List<Integer> slots)throws Exception {
+    public static Map<Integer,Stack> catalyst(GenericInventoryPort port,Endpoint anchor,List<Integer> slots)throws Exception {
         if(slots==null||slots.isEmpty()||slots.size()>anchor.inventorySlots
                 ||anchor.doubleChestAxis!=0||anchor.hasDrawerSource()||anchor.side<0||anchor.side>5){
             throw new IllegalArgumentException("未指定可核验的催化剂输入槽");
@@ -129,15 +146,19 @@ public final class ServerStockReader {
     }
     public static List<Tank> fluids(Object player,Address address,String inputIdentity,boolean onSite,
             GenericFluidPort.StorageSurvey survey)throws ReflectiveOperationException {
+        return fluids(player,address,inputIdentity,onSite,survey,null);
+    }
+    public static List<Tank> fluids(Object player,Address address,String inputIdentity,boolean onSite,
+            GenericFluidPort.StorageSurvey survey,Object visited)throws ReflectiveOperationException {
         GenericFluidPort port=onSite?new GenericFluidPort(player,address.worldKey)
-                :GenericFluidPort.forRemoteConfiguredSourceRead(player,address.worldKey);
+                :GenericFluidPort.forServerStockRead(player,address.worldKey,visited);
         return automaticFluids(port,address,inputIdentity,survey);
     }
 
     public static GenericFluidPort.Observation boundInput(Object player,Address at,String identity,boolean onSite,
-            boolean verifyDisplaced)throws ReflectiveOperationException {
+            boolean verifyDisplaced,Object visited)throws ReflectiveOperationException {
         GenericFluidPort port=onSite?new GenericFluidPort(player,at.worldKey)
-                :GenericFluidPort.forRemoteConfiguredSourceRead(player,at.worldKey);
+                :GenericFluidPort.forServerStockRead(player,at.worldKey,visited);
         GenericFluidPort.Observation observed=input(port,at,identity);
         if(verifyDisplaced){
             if(observed.directedTank!=0||!identity.equals(observed.tanks.get(0).identity)){

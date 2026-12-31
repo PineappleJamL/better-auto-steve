@@ -19,8 +19,8 @@ import java.nio.charset.StandardCharsets;
 
 /** 双端库存与近距物流。准备只核实目标，提交仅消费同一会话的一次许可。 */
 public final class RemoteProtocol {
-    public static final int VERSION=8;
-    public static final String CHANNEL="bas-stock-v8";
+    public static final int VERSION=9;
+    public static final String CHANNEL="bas-stock-v9";
     private static final class Channel { static final SimpleNetworkWrapper VALUE=NetworkRegistry.INSTANCE.newSimpleChannel(CHANNEL); }
     public static SimpleNetworkWrapper network(){return Channel.VALUE;}
     public interface Receiver {void accept(Object handler,IMessage message);}
@@ -47,6 +47,8 @@ public final class RemoteProtocol {
         register(org.betterautosteve.client.RemoteMachine.Reply.class,10,Side.CLIENT);
         register(org.betterautosteve.client.RemoteOpening.Request.class,15,Side.SERVER);
         register(org.betterautosteve.client.RemoteOpening.Reply.class,16,Side.CLIENT);
+        register(ServerCraft.class,17,Side.SERVER);
+        register(RemoteScope.Packet.class,18,Side.SERVER);
         registered=true;
     }
     private static <T extends IMessage> void register(Class<T> type,int id,Side side){
@@ -135,7 +137,7 @@ public final class RemoteProtocol {
             if(verifyDisplaced&&(kind!=1||input==null)){return false;}
             int phase=survey&~OPTIONAL_FLUID;
             if(survey!=0&&(kind!=1||input!=null||phase!=1&&phase!=2&&phase!=5&&phase!=6)){return false;}
-            if(inputCleanup&&(kind!=0||!onSite||slots.size()!=1||!catalysts.isEmpty()||port.axis!=0)){return false;}
+            if(inputCleanup&&(kind!=0||slots.size()!=1||!catalysts.isEmpty()||port.axis!=0)){return false;}
             if(automaticItemSide&&(kind!=0||port.axis!=0||port.side<0)){return false;}
             if(kind==3){return !onSite&&slots.isEmpty()&&catalysts.isEmpty()
                     &&org.betterautosteve.client.RemoteBinding.valid(this);}
@@ -217,7 +219,7 @@ public final class RemoteProtocol {
             for(Map.Entry<String,Long> item:reservedItems.entrySet()){
                 if(item.getKey()==null||item.getKey().isEmpty()||item.getValue()==null||item.getValue()<=0){return false;}
             }
-            return target.survey==0&&!target.onSite&&target.kind<2&&target.valid()&&target.catalysts.isEmpty()&&target.input==null&&target.slots.size()<=1&&identity!=null&&!identity.isEmpty()
+            return target.survey==0&&!target.inputCleanup&&!target.onSite&&target.kind<2&&target.valid()&&target.catalysts.isEmpty()&&target.input==null&&target.slots.size()<=1&&identity!=null&&!identity.isEmpty()
                     &&amount>0&&permit>=0&&permit<target.requestId;
         }
         boolean commits(Move prepared){
@@ -318,8 +320,8 @@ public final class RemoteProtocol {
         finally{buffer.release();}
     }
     private static int bounded(int value,int min,int max){if(value<min||value>max){throw new IllegalArgumentException("协议列表规模无效");}return value;}
-    private static String readText(ByteBuf b){int length=bounded(b.readInt(),0,65536);if(length>b.readableBytes()){throw new IllegalArgumentException("协议文本长度超出数据包");}byte[] bytes=new byte[length];b.readBytes(bytes);return new String(bytes,StandardCharsets.UTF_8);}
-    private static String nullableText(ByteBuf b){return b.readBoolean()?readText(b):null;}
-    private static void writeText(ByteBuf b,String value){byte[] bytes=(value==null?"":value).getBytes(StandardCharsets.UTF_8);if(bytes.length>65536){throw new IllegalArgumentException("协议文本过长");}b.writeInt(bytes.length);b.writeBytes(bytes);}
-    private static void writeNullable(ByteBuf b,String value){b.writeBoolean(value!=null);if(value!=null){writeText(b,value);}}
+    static String readText(ByteBuf b){int length=bounded(b.readInt(),0,65536);if(length>b.readableBytes()){throw new IllegalArgumentException("协议文本长度超出数据包");}byte[] bytes=new byte[length];b.readBytes(bytes);return new String(bytes,StandardCharsets.UTF_8);}
+    static String nullableText(ByteBuf b){return b.readBoolean()?readText(b):null;}
+    static void writeText(ByteBuf b,String value){byte[] bytes=(value==null?"":value).getBytes(StandardCharsets.UTF_8);if(bytes.length>65536){throw new IllegalArgumentException("协议文本过长");}b.writeInt(bytes.length);b.writeBytes(bytes);}
+    static void writeNullable(ByteBuf b,String value){b.writeBoolean(value!=null);if(value!=null){writeText(b,value);}}
 }

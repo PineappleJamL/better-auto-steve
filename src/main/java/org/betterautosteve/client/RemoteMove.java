@@ -76,6 +76,14 @@ final class RemoteMove {
         }else{
             RemoteOp read=new RemoteOp(RemoteOp.Kind.READ,op.item,op.fluid,null,0,null);
             RemoteOp.Result stock=RemoteRun.serverRead(reply.state,read);
+            if(op.kind==RemoteOp.Kind.ITEM_CLEAR){
+                // 清槽请求绑定写前整栈。只确认原槽实物余量，不从输入槽导入载液来源。
+                Stack left=stock.slots.get(op.item.slot);
+                if(reply.moved==0||left.count!=op.amount-reply.moved||left.count>0&&!op.identity.equals(left.item)
+                        ||!stock.contents.isEmpty()){
+                    throw new IllegalStateException("清理后原输入槽的实物与回执不符");
+                }
+            }
             stock.contents.forEach((item,liquid)->liquid.record(contents,item));
             slots=stock.slots;fluids=stock.fluids;
         }

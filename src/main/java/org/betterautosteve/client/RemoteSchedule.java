@@ -88,7 +88,6 @@ final class RemoteSchedule {
         return new RemoteReportStock(stock,choices);
     }
     int survey(){return stock.survey(pending);}
-    boolean checkingMold(){return current!=null&&pending!=null&&pending.kind==RemoteOp.Kind.READ;}
     boolean done(){return done;}
     String status(){return status;}
 

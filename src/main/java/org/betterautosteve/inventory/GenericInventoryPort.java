@@ -21,7 +21,7 @@ public final class GenericInventoryPort {
     public static final String ADAPTER="inventory-api";
     public static final int VERSION=1;
     public static final int MAX_SLOTS=4096;
-    public static final class RemoteUnavailableException extends InventoryLogisticsAdapter.RemoteStockUnavailableException {
+    public static class RemoteUnavailableException extends InventoryLogisticsAdapter.RemoteStockUnavailableException {
         private static final long serialVersionUID=1L;
         RemoteUnavailableException(String reason){super(reason);}
     }
@@ -82,6 +82,9 @@ public final class GenericInventoryPort {
     /** 只读远端库存采样；所有搬运入口仍使用默认近距构造器。 */
     public GenericInventoryPort(Object player,String worldKey,boolean remoteStock)throws ReflectiveOperationException {
         this(new ReflectiveAccess(player,null,false,false,remoteStock),worldKey,false,remoteStock);
+    }
+    GenericInventoryPort(Object player,String worldKey,Object visited)throws ReflectiveOperationException {
+        this(new ReflectiveAccess(player,null,false,false,true,visited),worldKey,false,true);
     }
     /** 独占配置窗口只读视图；执行器仍只能使用要求默认容器的普通构造器。 */
     public static GenericInventoryPort forConfiguration(Object player,String worldKey,Object container)throws ReflectiveOperationException {
@@ -1303,6 +1306,12 @@ public final class GenericInventoryPort {
             this(player,configurationContainer,layoutOnly,serialLayout,false);
         }
         private ReflectiveAccess(Object player,Object configurationContainer,boolean layoutOnly,boolean serialLayout,boolean remote)throws ReflectiveOperationException {
+            this(player,configurationContainer,layoutOnly,serialLayout,remote,null);
+        }
+        private final Object visited;
+        private ReflectiveAccess(Object player,Object configurationContainer,boolean layoutOnly,boolean serialLayout,
+                boolean remote,Object visited)throws ReflectiveOperationException {
+            this.visited=visited;
             this.player=player;this.layoutOnly=layoutOnly;this.serialLayout=serialLayout;this.remote=remote;
             ordinary=layoutOnly?null:new NearbyInventoryAdapter.ReflectiveAccess(player);items=layoutOnly?null:new FurnaceReader.ReflectiveAccess(player);
             playerType=Class.forName("net.minecraft.entity.player.EntityPlayer");inventoryType=Class.forName("net.minecraft.inventory.IInventory");
@@ -1371,7 +1380,12 @@ public final class GenericInventoryPort {
                         ||"com.jaquadro.minecraft.storagedrawers.block.tile.TileEntityDrawers".equals(owner)
                         &&DeepStorageSlot.remoteDrawer(tile,player)){return;}
                 if(!"gregtech.api.metatileentity.BaseMetaTileEntity".equals(name)||usable.getDeclaringClass()!=tile.getClass()){
-                    throw new RemoteUnavailableException("未知库存的距离和访问权限语义无法分离");
+                    if(DeepStorageSlot.standardDrawer(tile)){throw new RemoteUnavailableException("抽屉封装或未获远端访问许可");}
+                    if(visited!=tile||DeepStorageSlot.supported(tile)){throw new ServerStockReader.SiteRequired();}
+                    // 到站证据只限定接口身份，不能用旧许可覆盖本次原生拒绝。
+                    requireExistingGtOwner(tile,uuid);
+                    if(!Boolean.TRUE.equals(usable.invoke(tile,player))){throw new ServerStockReader.SiteRequired();}
+                    return;
                 }
                 requireRemoteGtOwner(tile,player,uuid);
                 Object meta=call(tile,new Class<?>[0],new Object[0],"getMetaTileEntity");

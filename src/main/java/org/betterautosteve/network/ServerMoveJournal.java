@@ -23,10 +23,13 @@ final class ServerMoveJournal {
         this(Paths.get("config","gtnhwalking","server-moves"),(UUID)player,request);
     }
     ServerMoveJournal(Path directory,UUID player,Move request)throws IOException {
+        file=file(directory,player);this.request=request;
+        append("INTENT",null);
+    }
+    static Path file(Path directory,UUID player)throws IOException {
         Files.createDirectories(directory);
         if(!Files.isDirectory(directory,LinkOption.NOFOLLOW_LINKS)){throw new IOException("搬运记录目录不可用");}
-        file=directory.resolve(player+".jsonl");this.request=request;
-        append("INTENT",null);
+        return directory.resolve(player+".jsonl");
     }
     boolean hasItemIntent(){return intent!=null;}
     void beforeItem(org.betterautosteve.task.TransferIntent transfer){
@@ -40,6 +43,9 @@ final class ServerMoveJournal {
         java.util.Map<String,Object> row=new java.util.LinkedHashMap<>();
         row.put("state",state);row.put("request",request);row.put("moved",moved);
         if(intent!=null){row.put("transfer",intent.toData());}
+        append(file,row);
+    }
+    static void append(Path file,java.util.Map<String,Object> row)throws IOException {
         ByteBuffer data=StandardCharsets.UTF_8.encode(JSON.toJson(row)+"\n");
         try(FileChannel out=FileChannel.open(file,StandardOpenOption.CREATE,StandardOpenOption.WRITE,
                 StandardOpenOption.APPEND,LinkOption.NOFOLLOW_LINKS)){

@@ -1,6 +1,8 @@
 package org.betterautosteve.client;
 
 import org.betterautosteve.client.ChainPreflight.Job;
+import org.betterautosteve.network.RemoteScope;
+import org.betterautosteve.network.RemoteProtocol.Port;
 import org.betterautosteve.client.RemoteOp.Kind;
 import org.betterautosteve.inventory.GenericFluidPort.Address;
 import org.betterautosteve.inventory.GenericFluidPort.Tank;
@@ -145,6 +147,30 @@ final class RemoteScheduleStock {
         });
         visits.addAll(readInputs.values());
         visits.add(new RemoteOp(Kind.BAG,null,null,null,0,null));
+    }
+
+    ArrayDeque<RemoteScope.Packet> scope(String world,int dimension,List<Job> jobs){
+        RemoteScope scope=new RemoteScope(world,dimension);
+        for(RemoteOp op:visits){
+            if(op.item!=null){
+                Port p=Port.item(op.item);
+                for(int slot:op.readSlots){
+                    scope.add(p,slot,op.catalystSlots.contains(slot)?RemoteScope.MOLD:
+                            op.automaticItemSide?RemoteScope.OUTPUT:RemoteScope.STORE);
+                }
+            }else if(op.fluid!=null){
+                scope.add(Port.fluid(op.fluid),0,op.identity==null?RemoteScope.FLUID:RemoteScope.INPUT);
+            }
+        }
+        for(Endpoint at:sharedStores.values()){scope.add(Port.item(at),at.slot,RemoteScope.STORE);}
+        for(Job job:jobs){
+            for(SerialRoute.Node node:job.route.nodes){
+                if(node.kind==SerialRoute.Kind.ITEM_INPUT){scope.add(Port.item(node.item),node.item.slot,RemoteScope.CLEANUP);}
+                if(node.kind==SerialRoute.Kind.ITEM_OUTPUT){scope.add(Port.item(node.item),node.item.slot,RemoteScope.OUTPUT);}
+                if(node.kind==SerialRoute.Kind.FLUID_OUTPUT){scope.add(Port.fluid(node.fluid),0,RemoteScope.FLUID);}
+            }
+        }
+        return scope.packets();
     }
 
     private void survey(Address at,int count,boolean optional){

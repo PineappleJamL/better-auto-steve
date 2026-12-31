@@ -33,6 +33,7 @@ final class RemoteRun {
     private boolean checked;
     private BindingReview.Check bindings;
     private RemoteBinding probe;
+    private java.util.ArrayDeque<org.betterautosteve.network.RemoteScope.Packet> scope;
     private BindingReview reviewed;
     BindingReview takeReview(){
         BindingReview result=reviewed;reviewed=null;return result;
@@ -160,6 +161,7 @@ final class RemoteRun {
             surveyAfter=RemoteProtocolClient.surveyStart();
             schedule=new RemoteSchedule(jobs,chain.links(),chain.choices(),selections);
             bindings=new BindingReview.Check(episode,jobs);
+            scope=schedule.stock.scope(worldKey,dimension,jobs);
             probe=new RemoteBinding();
             schedule.requireServerGuards();
             schedule.monitor(monitor);
@@ -174,6 +176,15 @@ final class RemoteRun {
                 stop("机器或端口已失效，请重新配置，尚未投料",true);
                 return;
             }
+        }
+        if(!scope.isEmpty()){
+            if(query==null){query=RemoteProtocolClient.scope(scope.getFirst());}
+            RemoteProtocol.Snapshot reply=query.poll();
+            if(reply==null){return;}
+            query=null;
+            if(reply.status!=1||!reply.rows.isEmpty()||!reply.fluids.isEmpty()){stop("服务端未确认本轮盘点范围",true);return;}
+            scope.removeFirst();
+            if(!scope.isEmpty()){return;}
         }
         // 首轮最后一份盘点和首个写动作之间必须完成整链预检。等待玩家选择期间不派发。
         if(!schedule.stock.savedMoldsReady()){reason="正在核对已保存的模具槽";return;}
@@ -191,7 +202,6 @@ final class RemoteRun {
             }
             op=schedule.next();reason=schedule.status();
             if(op==null){return;}
-            if(schedule.checkingMold()&&op.item!=null&&(op.inputCleanup||!op.catalystSlots.isEmpty())){onSite=true;}
             if(op.kind!=RemoteOp.Kind.BAG&&(!worldKey.equals(op.item==null?op.fluid.worldKey:op.item.worldKey)
                     ||op.dimension()!=dimension)){throw new IllegalStateException("端口不属于本次服务器或维度");}
         }
@@ -207,6 +217,9 @@ final class RemoteRun {
             if(snapshot==null){return;}
             query=null;
             if(snapshot.status==3&&op.kind==RemoteOp.Kind.READ&&!onSite){onSite=true;return;}
+            if(snapshot.status==0&&op.kind==RemoteOp.Kind.READ){
+                stop(snapshot.reason,true);return;
+            }
             if(snapshot.status==4&&(checked||op.kind!=RemoteOp.Kind.READ||op.item==null)){
                 stop(snapshot.reason,true);return;
             }

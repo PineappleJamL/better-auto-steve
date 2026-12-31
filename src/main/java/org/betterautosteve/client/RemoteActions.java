@@ -13,6 +13,8 @@ import org.betterautosteve.client.RemoteWindow.Frame;
 import org.betterautosteve.inventory.GenericFluidTransfer.Contents;
 import org.betterautosteve.inventory.RemoteGtCarrier;
 import org.betterautosteve.inventory.WorkbenchAdapter;
+import org.betterautosteve.network.RemoteProtocol;
+import org.betterautosteve.network.ServerCraft;
 import org.betterautosteve.task.WorkbenchTransaction;
 import org.betterautosteve.task.WorkbenchTransaction.Stack;
 
@@ -40,6 +42,8 @@ final class RemoteActions {
     private List<Stack> beforePickup;
     private List<Stack> expectedAdditions;
     private Stack expectedOutput;
+    private RemoteProtocolClient.Query crafting;
+    private boolean useWindow;
 
     RemoteActions(RemoteWindow window){this.window=window;}
     boolean dispatched(){return dispatched;}
@@ -51,8 +55,51 @@ final class RemoteActions {
         try{return advance();}
         catch(Exception|LinkageError error){failed=true;throw error;}
     }
+    // 只有尚未派发且整份请求无法编码时才允许走原生窗口。超时或服务器拒绝均不得重派。
+    private Result backgroundCraft()throws Exception {
+        if(crafting==null){
+            ServerCraft request=new ServerCraft(op.item,op.recipe.recipeKey,op.craft.grid,op.recipe.output,
+                    op.recipe.outputPerRun,op.recipe.returnsPerRun);
+            if(!RemoteProtocol.fits(request)){useWindow=true;return null;}
+            require(RemoteProtocolClient.ready(),"工作台会话不可用");
+            if(op.craft.runs>1&&op.craft.grid.stream().anyMatch(item->item!=null&&WorkbenchTransaction.toolCandidateKey(item)!=null)){
+                List<Stack> bag=window.bag();
+                List<Integer> slots=op.craft.sources(bag);
+                for(int i=0;i<9;i++){
+                    if(op.craft.grid.get(i)!=null&&slots.get(i)<0){
+                        require(++wait<=100,"背包尚未同步本次合成的工具或材料");
+                        return null;
+                    }
+                }
+                require(toolsReady(bag,slots,window.rawBag()),"工作台工具本次会损坏，剩余合成缺少可用材料或备用工具");
+            }
+            dispatched=true;
+            crafting=RemoteProtocolClient.craft(request);
+            return null;
+        }
+        RemoteProtocol.Snapshot reply=crafting.poll();
+        if(reply==null){return null;}
+        if(reply.status==4&&reply.rows.isEmpty()&&reply.fluids.isEmpty()&&!reply.nativeCleanup){dispatched=false;}
+        require(reply.status==1,reply.reason);
+        require(reply.fluids.isEmpty()&&!reply.nativeCleanup,"工作台回执混入其它操作");
+        Map<String,Contents> contents=new LinkedHashMap<>();
+        finished=new Result(RemoteMove.bag(reply.rows,contents),Collections.emptyMap(),Collections.emptyMap(),contents,
+                1,null,null,op.craft.grid);
+        return finished;
+    }
+    private boolean toolsReady(List<Stack> bag,List<Integer> slots,List<Object> raw)throws ReflectiveOperationException {
+        List<Stack> tools=new ArrayList<>();
+        for(int i=0;i<9;i++){
+            String item=op.craft.grid.get(i);
+            if(item==null||WorkbenchTransaction.toolCandidateKey(item)==null){continue;}
+            Stack returned=WorkbenchAdapter.previewReturn(raw.get(slots.get(i)));
+            if(returned!=null){tools.add(returned);}
+        }
+        return op.craft.canFinishAfter(bag,slots,tools);
+    }
     private Result advance()throws Exception {
         if(finished!=null){return close();}
+        if(op.kind==Kind.CRAFT&&!useWindow){return backgroundCraft();}
         Frame frame;
         if(!opened){
             frame=window.open(op);
@@ -323,15 +370,10 @@ final class RemoteActions {
             materials[i]=frame.bag.get(source).item;
         }
         if(op.craft.runs>1){
-            List<Stack> tools=new ArrayList<>();
             for(int i=0;i<9;i++){
-                if(materials[i]==null||WorkbenchTransaction.toolCandidateKey(materials[i])==null){continue;}
-                Cell material=frame.bag(sources.get(i));
-                usable(material);
-                Stack returned=WorkbenchAdapter.previewReturn(material.raw);
-                if(returned!=null){tools.add(returned);}
+                if(materials[i]!=null&&WorkbenchTransaction.toolCandidateKey(materials[i])!=null){usable(frame.bag(sources.get(i)));}
             }
-            if(!op.craft.canFinishAfter(frame.bag,sources,tools)){
+            if(!toolsReady(frame.bag,sources,window.rawBag())){
                 return complete(frame,"工作台工具本次会损坏，剩余合成缺少可用材料或备用工具");
             }
         }

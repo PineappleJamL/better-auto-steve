@@ -5821,15 +5821,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
     }
 
     static long guaranteedReturn(List<Stack> returns,String identity){
-        long count=0;
-        for(Stack returned:returns){
-            if(!identity.equals(returned.item)){continue;}
-            Stack alternative=returned.alternativeReturn;
-            // 有条件的工具返还只有在两种原生结果都满足时才可作为后续容器库存。
-            count+=alternative==null?returned.count:identity.equals(alternative.item)
-                    ?Math.min(returned.count,alternative.count):0;
-        }
-        return count;
+        return WorkbenchTransaction.guaranteedReturn(returns,identity);
     }
 
     private java.util.Set<String> craftCandidates(int boundRecipe){

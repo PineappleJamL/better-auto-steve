@@ -1,0 +1,91 @@
+package org.betterautosteve.network;
+
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import org.betterautosteve.inventory.WorkbenchAdapter;
+import org.betterautosteve.inventory.WorkbenchAdapterTest;
+import org.betterautosteve.network.RemoteProtocol.Row;
+import org.betterautosteve.task.TaskConfiguration.Endpoint;
+import org.betterautosteve.task.WorkbenchTransaction.Receipt;
+import org.betterautosteve.task.WorkbenchTransaction.Stack;
+
+/** 通过真实编码和单人原生槽夹具核对双端合成流程。 */
+public final class ServerCraftTest {
+    private static final Endpoint BENCH=Endpoint.block("world",0,1,2,3,"minecraft-workbench",1,0,-1);
+    private static void check(boolean ok,String reason){if(!ok){throw new AssertionError(reason);}}
+    private static ServerCraft request(String center,String output,Map<String,Long> required){
+        List<String> grid=Arrays.asList("slab","slab","slab","slab",center,"slab","slab","slab","slab");
+        ServerCraft original=new ServerCraft(BENCH,"recipe",grid,output,1,required);
+        original.session=42;original.id=13;
+        ByteBuf data=Unpooled.buffer();
+        try{
+            original.toBytes(data);
+            ServerCraft parsed=new ServerCraft();parsed.fromBytes(data);
+            check(parsed.session==42&&parsed.id==13&&!data.isReadable(),"请求会话、序号和格式完整");
+            return parsed;
+        }finally{data.release();}
+    }
+    private static ServerCraft valid(){return request("chest","drawer",Collections.emptyMap());}
+    private static void reject(ServerCraft request,ServerCraft.Permission permission,Path file)throws Exception {
+        WorkbenchAdapter bench=WorkbenchAdapterTest.dedicatedFixture(false,false);
+        long before=Files.size(file);
+        try{request.execute(bench,permission,file);throw new AssertionError("错误的请求不能加工");}
+        catch(IllegalStateException|ReflectiveOperationException expected){
+            check(!bench.needsRescan()&&Files.size(file)==before&&bench.stationBackpack(BENCH).get(0).count==8,
+                    "明确拒绝不扣料、不创建写入记录");
+        }
+    }
+    private static void success(Path file,boolean station)throws Exception {
+        WorkbenchAdapter bench=WorkbenchAdapterTest.dedicatedFixture(station,false);
+        ServerCraft request=valid();
+        Receipt receipt=request.execute(bench,(p,t)->p.x==1&&p.y==2&&p.z==3&&(t!=null)==station,file);
+        check("drawer".equals(receipt.output.item)&&"drawer".equals(receipt.after.get(0).item),"原生产物进入背包");
+        List<String> log=Files.readAllLines(file);
+        check(log.size()==(station?4:2),"每个写入都有对应日志");
+        if(station){
+            check(log.get(0).contains("GRID_INTENT")&&log.get(1).contains("GRID_CONFIRMED")
+                    &&"old".equals(receipt.after.get(2).item),"合成站原物先按原生权限退回并落盘");
+        }
+        check(log.get(log.size()-2).contains("CRAFT_INTENT")&&log.get(log.size()-1).contains("CRAFT_CONFIRMED"),
+                "合成前后均写入凭据");
+        List<Row> rows=new ArrayList<>();
+        for(Stack stack:receipt.after){rows.add(new Row(rows.size(),stack.item,stack.count,stack.stackLimit,stack.slotLimit));}
+        ServerCraft.verifyBag(receipt.after,rows);
+        rows.get(0).item="wrong";
+        try{ServerCraft.verifyBag(receipt.after,rows);throw new AssertionError("同步中背包变化不可确认");}
+        catch(IllegalStateException expected){/* 写后异常不得重发。 */}
+        try{request.execute(bench,(p,t)->true,file);throw new AssertionError("禁止重复执行");}
+        catch(IllegalStateException expected){check(log.equals(Files.readAllLines(file)),"禁止追加重复请求");}
+    }
+    public static void main(String[] args)throws Exception {
+        Path file=Files.createTempFile("server-craft",".jsonl");
+        try{
+            reject(valid(),(p,t)->false,file);
+            int[] checks={0};reject(valid(),(p,t)->++checks[0]==1,file);
+            reject(request("other","drawer",Collections.emptyMap()),(p,t)->true,file);
+            reject(request("chest","wrong",Collections.emptyMap()),(p,t)->true,file);
+            reject(request("chest","drawer",Collections.singletonMap("bucket",1L)),(p,t)->true,file);
+            success(file,false);
+            Files.write(file,new byte[0]);
+            success(file,true);
+            Files.write(file,new byte[0]);
+            WorkbenchAdapter broken=WorkbenchAdapterTest.dedicatedFixture(false,true);
+            ServerCraft request=valid();
+            try{request.execute(broken,(p,t)->true,file);throw new AssertionError("原生取出异常不能确认为成功");}
+            catch(ReflectiveOperationException expected){
+                check(broken.needsRescan()&&Files.readAllLines(file).size()==1,"原生扣料后失败只留下写前记录");
+            }
+            try{request.execute(WorkbenchAdapterTest.dedicatedFixture(false,false),(p,t)->true,file);
+                throw new AssertionError("未知结果不能重新派发");}
+            catch(IllegalStateException expected){check(Files.readAllLines(file).size()==1,"未知请求保持封存");}
+        }finally{Files.deleteIfExists(file);}
+        System.out.println("ServerCraftTest OK");
+    }
+}
