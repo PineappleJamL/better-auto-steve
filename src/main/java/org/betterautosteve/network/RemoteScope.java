@@ -13,7 +13,7 @@ import org.betterautosteve.network.RemoteProtocol.Query;
 
 /** 客户端从本轮配置生成只读清单。清单限制查询范围，不能替代服务端的物理与权限检查。 */
 public final class RemoteScope {
-    public static final int STORE=0,OUTPUT=1,MOLD=2,CLEANUP=3,FLUID=4,INPUT=5;
+    public static final int STORE=0,OUTPUT=1,MOLD=2,CLEANUP=3,FLUID=4,INPUT=5,BOUND_OUTPUT=6;
     private static final int PAGE=40,MAX=16384;
     // 仅保留轮次标识，连接内的到站记录不能引用上轮整份配置。
     final Object generation=new Object();
@@ -37,7 +37,7 @@ public final class RemoteScope {
             x=b.readInt();y=b.readUnsignedByte();z=b.readInt();axis=b.readByte();side=b.readByte();
             size=b.readUnsignedShort();use=b.readByte();
             int length=b.readUnsignedShort();
-            if(length>512||length==0||size>4096||use<STORE||use>INPUT){throw new IllegalArgumentException("无效的盘点范围");}
+            if(length>512||length==0||size>4096||use<STORE||use>BOUND_OUTPUT){throw new IllegalArgumentException("无效的盘点范围");}
             byte[] bytes=new byte[length];b.readBytes(bytes);slots.or(BitSet.valueOf(bytes));
             if(slots.isEmpty()||slots.length()>Math.max(1,size)){throw new IllegalArgumentException("盘点槽越界");}
         }
@@ -56,7 +56,7 @@ public final class RemoteScope {
     }
     boolean permits(Query q){
         if(!ready||!world.equals(q.port.worldKey)||dimension!=q.port.dimension){return false;}
-        if(q.kind==1){return groups.containsKey(new Entry(q.port,q.input==null?FLUID:INPUT).key());}
+        if(q.kind==1){return groups.containsKey(new Entry(q.port,q.boundOutput?BOUND_OUTPUT:q.input==null?FLUID:INPUT).key());}
         if(q.kind!=0){return false;}
         BitSet catalysts=new BitSet();
         for(int slot:q.catalysts){catalysts.set(slot);}

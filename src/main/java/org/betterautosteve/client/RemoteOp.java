@@ -12,7 +12,7 @@ import java.util.Map;
 
 /** 每次仅派发一个目标，区分普通服务端物流和需要原生窗口的特殊操作。 */
 final class RemoteOp {
-    enum Kind { BAG, READ, TAKE, FEED, COLLECT, FLUID_TAKE, FLUID_FEED, FLUID_COLLECT, CIRCUIT, CRAFT, INSTALL, RETURN, STOW, FLUID_CLEAR, ITEM_CLEAR, MERGE }
+    enum Kind { BAG, READ, TAKE, FEED, COLLECT, FLUID_TAKE, FLUID_FEED, FLUID_COLLECT, CIRCUIT, CRAFT, INSTALL, RETURN, STOW, FLUID_CLEAR, ITEM_CLEAR, MERGE, BORROW }
     final Kind kind;
     final boolean automaticItemSide;
     final Endpoint item;
@@ -29,7 +29,9 @@ final class RemoteOp {
     boolean inputCleanup,nativeCleanup;
     // 0 是普通搬运。清理只使用原输入罐容量，负号表示同机有输出、必须核实物理分罐。
     int cleanupCapacity,expectedInputAmount;
-    boolean separateInput,verifyDisplaced;
+    boolean separateInput,verifyDisplaced,boundOutput,outputCleanup;
+    int outputCapacity;
+    org.betterautosteve.network.RemoteProtocol.CarrierNeed borrow;
     int bagSlot=-1,bagCount;
     long bagTotal;
     // 沿用原端点作本地动作记录，服务端仅能操作本人背包。
@@ -81,6 +83,7 @@ final class RemoteOp {
     }
     RemoteOp withAmount(long remaining){
         RemoteOp next=new RemoteOp(kind,item,fluid,identity,remaining,recipe,readSlots,catalystSlots,acceptedTargetItems,automaticItemSide);
+        next.outputCapacity=outputCapacity;next.outputCleanup=outputCleanup;next.borrow=borrow;
         next.cleanupCapacity=cleanupCapacity;next.inputCleanup=inputCleanup;next.nativeCleanup=nativeCleanup;
         if(kind==Kind.INSTALL){next.installed=Math.toIntExact(installed+amount-remaining);}
         return next;
@@ -123,6 +126,10 @@ final class RemoteOp {
         final long moved;
         final String unavailable;
         final boolean noSpace;
+        org.betterautosteve.network.RemoteProtocol.CarrierNeed need;
+        List<Stack> exchangeBefore;
+        boolean borrowRejected;
+        final java.util.Set<String> emptyCarriers=new java.util.HashSet<>();
         final int keepSlot;
         static Result noSpace(List<Stack> bag,Map<String,GenericFluidTransfer.Contents> contents){
             return noSpace(bag,contents,-1);

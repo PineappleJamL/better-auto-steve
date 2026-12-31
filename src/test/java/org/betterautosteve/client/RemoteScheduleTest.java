@@ -137,8 +137,62 @@ public final class RemoteScheduleTest {
         check(take.kind==Kind.TAKE&&take.amount==1&&"cell".equals(take.identity),"可部分排液时按余量向上取整");
         check(stock.take(rubber,true,1001).amount==2,"余量跨容器不得漏取最后一个");
         stock.contents.put("cell",new Contents(rubber,1000,false));
-        try{stock.take(rubber,true,144);throw new AssertionError("不可拆分载体不能超量投料");}
-        catch(IllegalStateException expected){check(expected.getMessage().contains("缺料"),"不可拆分载体需精确数量");}
+        take=stock.take(rubber,true,144);
+        check(take.kind==Kind.TAKE&&take.amount==1&&"cell".equals(take.identity),"不可拆分载体只取一件换装，不能直接超量投料");
+        try{stock.take(rubber,true,144,Collections.singletonMap("cell",3L));throw new AssertionError("不能换装预留件");}
+        catch(IllegalStateException expected){check(expected.getMessage().contains("缺料"),"整件保护优先于换装");}
+        RemoteOp.Result empty=answer(0,Collections.singletonMap(0,stack("can",2)),null);
+        empty.emptyCarriers.add("can");stock.update(store,empty);
+        List<Stack> bag=Collections.nCopies(36,stack(null,0));
+        RemoteOp.Result need=new RemoteOp.Result(bag,Collections.emptyMap(),Collections.emptyMap(),Collections.emptyMap(),0,null);
+        need.need=new org.betterautosteve.network.RemoteProtocol.CarrierNeed(rubber,1000,144);
+        RemoteCarrierRecovery recovery=new RemoteCarrierRecovery();
+        RemoteOp feed=new RemoteOp(Kind.FLUID_FEED,null,new Address("world",0,2,4,1,1),rubber,144,null);
+        check(recovery.accept(feed,need,1)&&recovery.waiting(),"缺接收件不能推进投料");
+        check(recovery.next(stock,2,Collections.singletonMap("can",2L),Collections.emptyMap())==null,"不能借用预留空壳");
+        RemoteOp borrow=recovery.next(stock,21,Collections.emptyMap(),Collections.emptyMap());
+        check(borrow.kind==Kind.TAKE&&borrow.amount==1&&borrow.borrow.tail==144,"借用只取一件并绑定尾量");
+        RemoteOp.Result rejected=new RemoteOp.Result(bag,Collections.emptyMap(),Collections.emptyMap(),Collections.emptyMap(),0,null);
+        rejected.borrowRejected=true;
+        check(recovery.accept(borrow,rejected,22)&&recovery.waiting(),
+                "写前复核不兼容时不能反复借同一件");
+        RemoteOp read=recovery.next(stock,23,Collections.emptyMap(),Collections.emptyMap());
+        check(read.kind==Kind.BAG&&recovery.accept(read,new RemoteOp.Result(bag,Collections.emptyMap(),Collections.emptyMap(),Collections.emptyMap(),0,null),23),"等待后先核背包");
+        read=recovery.next(stock,24,Collections.emptyMap(),Collections.emptyMap());
+        check(read.kind==Kind.READ&&read.item.x==store.item.x,"仅复核已配置仓位");
+        RemoteOp.Result added=answer(0,Collections.singletonMap(0,stack("newCan",1)),null);
+        added.emptyCarriers.add("newCan");stock.update(read,added);recovery.accept(read,added,25);
+        borrow=recovery.next(stock,26,Collections.emptyMap(),Collections.emptyMap());
+        check(borrow.borrow!=null&&borrow.identity.equals("newCan"),"更换不兼容空壳后重新借用");
+        List<Stack> borrowed=new ArrayList<>(bag);borrowed.set(0,stack("newCan",1));
+        check(recovery.accept(borrow,new RemoteOp.Result(borrowed,Collections.singletonMap(0,stack(null,0)),
+                Collections.emptyMap(),Collections.emptyMap(),1,null),27)&&!recovery.waiting(),"借用确认后重新规划原投料");
+    }
+    private static void blockedCarrierStore(){
+        Job original=job(0,new int[]{2},new String[]{"iron"},new String[]{"plate"});
+        Job main=new Job(original.scope,original.plan,original.route,null,
+                original.stations.putStorageContainer(at(14,0),2,Collections.singletonList(0)),null);
+        RemoteScheduleStock stock=new RemoteScheduleStock(Collections.singletonList(main));
+        RemoteCarrierRecovery recovery=new RemoteCarrierRecovery();
+        String water="5:water:null";
+        RemoteOp.Result need=ok(0,Collections.nCopies(36,stack(null,0)).toArray(new Stack[0]));
+        need.need=new org.betterautosteve.network.RemoteProtocol.CarrierNeed(water,1000,0);
+        RemoteOp drain=new RemoteOp(Kind.FLUID_TAKE,null,new Address("world",0,2,4,1,1),water,1000,null);
+        recovery.accept(drain,need,1);
+        RemoteOp bag=recovery.next(stock,21,Collections.emptyMap(),Collections.emptyMap());
+        recovery.accept(bag,ok(0,need.bag.toArray(new Stack[0])),21);
+        RemoteOp bad=recovery.next(stock,22,Collections.emptyMap(),Collections.emptyMap());
+        check(recovery.auditing(bad),"等待补库的复查应可切换仓位");
+        stock.update(bad,answer(0,Collections.singletonMap(0,stack("stale",1)),null));
+        RemoteOp.Result denied=answer(0,Collections.emptyMap(),"无安全通路");
+        stock.update(bad,denied,recovery.auditing(bad));recovery.accept(bad,denied,22);
+        check(stock.at(bad.item)==null,"不得再使用坏仓的旧读数");
+        RemoteOp good=recovery.next(stock,23,Collections.emptyMap(),Collections.emptyMap());
+        check(recovery.auditing(good)&&good.x()!=bad.x(),"跳过坏仓后复查下一仓");
+        RemoteOp.Result added=answer(0,Collections.singletonMap(0,stack("newCan",1)),null);
+        added.emptyCarriers.add("newCan");stock.update(good,added);recovery.accept(good,added,23);
+        RemoteOp take=recovery.next(stock,24,Collections.emptyMap(),Collections.emptyMap());
+        check(take.borrow!=null&&take.x()==good.x()&&take.amount==1,"只从好仓借一件");
     }
     private static void outputPermissions(){
         Job main=job(0,new int[]{2},new String[]{"iron"},new String[]{"plate"});
@@ -730,7 +784,42 @@ public final class RemoteScheduleTest {
         schedule.accept(ok(1,stack(candidate.identity,1)));
         check(schedule.next()==null&&schedule.done(),"候选产物合计满足后停止");
     }
+    private static void alternateStore(boolean noPath){
+        Job original=job(0,new int[]{2},new String[]{"iron"},new String[]{"plate"});
+        Job main=new Job(original.scope,original.plan,original.route,null,
+                original.stations.putStorageContainer(at(14,0),2,Collections.singletonList(0)),null);
+        RemoteSchedule schedule=start(main);
+        Stack[] bag=new Stack[36];Arrays.fill(bag,stack(null,0));
+        while(!schedule.initialStockReady()){
+            RemoteOp read=next(schedule);
+            if(read.kind==Kind.BAG){schedule.accept(ok(0,bag));}
+            else if(read.item.x>=10){schedule.accept(answer(0,Collections.singletonMap(0,stack("iron",1)),null,bag));}
+            else{schedule.accept(empty(read,bag));}
+        }
+        RemoteOp take=next(schedule);
+        check(take.kind==Kind.TAKE,"只派发一次取料");
+        if(noPath){
+            check(!schedule.skipUnreachable(RemoteOp.take(take.item,"iron",1,false)),"只跳过本次尚未发出的动作");
+            check(schedule.skipUnreachable(take),"无路的首仓不再使用");
+            check(!schedule.skipUnreachable(take),"同一失败不得重复跳过");
+        }else{
+            schedule.accept(answer(0,Collections.singletonMap(take.item.slot,stack(null,0)),null,bag));
+        }
+        RemoteOp other=next(schedule);
+        check(other.kind==Kind.TAKE&&other.x()!=take.x()&&other.amount==1,"原仓已空或不可达后，只取另一仓的缺量");
+        if(noPath){
+            try{schedule.skipUnreachable(other);throw new AssertionError("所有仓都不可达时不能继续");}
+            catch(IllegalStateException expected){check(expected.getMessage().contains("无安全通路"),"应保留不可达原因");}
+            check(schedule.next()==null,"不能循环选择不可达仓位");
+        }else{
+            try{
+                schedule.accept(answer(0,Collections.singletonMap(other.item.slot,stack("iron",1)),null,bag));
+                throw new AssertionError("原物仍在不能跳过拒绝");
+            }catch(IllegalStateException expected){check(expected.getMessage().contains("未取到"),"明确拒绝必须停止");}
+        }
+    }
     public static void main(String[] args)throws Exception{
+        alternateStore(false);alternateStore(true);blockedCarrierStore();
         displacedFluid();fullBag();finalBag();wholeTaskShortage(false);wholeTaskShortage(true);outputPermissions();sharedSlot();earlyGoal();earlyFluidGoal();partialCarrier();stalledBatch();
         unavailable(true,false);unavailable(false,false);unavailable(false,true);
         parallel(false);parallel(true);supply();workbench();protectCarrier(false);protectCarrier(true);wholeCarrier(false);wholeCarrier(true);fluid(false);fluid(true);fluidSides();competingMolds(true);competingMolds(false);catalyst(true);catalyst(false);nearbySources();candidatePool(false);candidatePool(true);

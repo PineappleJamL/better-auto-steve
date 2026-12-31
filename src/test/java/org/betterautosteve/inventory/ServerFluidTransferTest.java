@@ -23,11 +23,18 @@ public final class ServerFluidTransferTest {
     private ServerFluidTransferTest(){}
 
     public static void main(String[] args)throws Exception {
+        ServerFluidTransfer.Recovery sourceRecovery=new ServerFluidTransfer.Recovery(()->{},false);
+        ServerFluidTransfer.Recovery outputRecovery=new ServerFluidTransfer.Recovery(()->{},true);
+        check(sourceRecovery.needsReceiver(8000,144),"储罐现货超过缺口仍须借容器，不能按产物增长跳过");
+        check(!outputRecovery.needsReceiver(2000,1000)&&outputRecovery.needsReceiver(1000,1000),"仅普通收货增长优先复核产量");
         List<Stack> cells=new ArrayList<>(Collections.nCopies(36,EMPTY));
         cells.set(0,new Stack("A",1,64,64));cells.set(1,new Stack("B",1,64,64));
         check(ServerFluidTransfer.reservedCarriers(cells,Collections.singletonMap("A",1L)).equals(Collections.singleton("A")),
                 "整件 A 预留时不能先排 A，B 仍可用");
         cells.set(3,new Stack("A",2,64,64));
+        List<Integer> slots=ServerFluidTransfer.protectedSlots(cells,Collections.singletonMap("A",2L));
+        check(slots.size()==36&&slots.get(0)==1&&slots.get(3)==1&&slots.get(1)==0,
+                "换装按整件预留跨槽分配，不占用另一种载体");
         check(ServerFluidTransfer.reservedCarriers(cells,Collections.singletonMap("A",2L)).isEmpty(),
                 "按同身份全部背包槽汇总，多出的一件可以搬运");
         check(ServerFluidTransfer.reservedCarriers(cells,Collections.singletonMap("A",3L)).contains("A"),

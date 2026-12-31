@@ -50,8 +50,7 @@ public final class RemoteMachine {
                 if(input.kind!=SerialRoute.Kind.FLUID_INPUT){continue;}
                 Tank tank=stock.inputs.get(RemoteScheduleStock.fluidKey(input.fluid));
                 if(tank!=null&&tank.amountMb>0&&!input.identity.equals(tank.identity)){
-                    // 别的节点可能已抵扣这份液量，不能将它当成本批可取回的异液。
-                    if(stock.reservedInput(input.fluid,tank.identity)){throw new IllegalStateException("异液属于其它已配置输入，需先核对预留");}
+                    // 此时整树尚未完成占用分配。保留实物，在所有分支核算后再判断能否切换。
                     before.put(input.id,tank);
                 }
             }
@@ -68,6 +67,16 @@ public final class RemoteMachine {
             retained.put(n,tank.amountMb);credits.put(n,Math.toIntExact(credit));
         }
         scope=new RemoteMachineRoute(route,batch,recipe,retained,credits);
+    }
+
+    boolean entered(){return entered;}
+    boolean hasDisplacedInput(){return !before.isEmpty();}
+    boolean waitsForInput(ChainStock.Bag held,RemoteScheduleStock stock){
+        for(Node n:scope.batch.nodes){
+            Tank tank=before.get(n.id);
+            if(tank!=null&&!InputTankRules.canClear(held,n.fluid,tank.identity,stock.displaced.separate(n.fluid))){return true;}
+        }
+        return false;
     }
 
     public static final class Request implements IMessage {
@@ -199,11 +208,11 @@ public final class RemoteMachine {
         void verify(Request r){
             boolean feed=r.action==RemoteOp.Kind.FEED||r.action==RemoteOp.Kind.FLUID_FEED;
             if(feed&&!settings.isEmpty()){throw new IllegalStateException("编程电路尚未设置");}
-            if(r.action==RemoteOp.Kind.TAKE||r.action==RemoteOp.Kind.FLUID_TAKE||r.action==RemoteOp.Kind.STOW){
+            if(r.action==RemoteOp.Kind.BORROW||r.action==RemoteOp.Kind.TAKE||r.action==RemoteOp.Kind.FLUID_TAKE||r.action==RemoteOp.Kind.STOW){
                 if(!guard.storageAllowed(r.dimension,r.x,r.y,r.z)){throw new IllegalStateException("取料位置属于在途机器");}
             }
             // 清理仅能退回本批的旧输入，不得因此允许后续投料跳过残留复核。
-            guard.beforeWrite((r.action!=RemoteOp.Kind.ITEM_CLEAR&&r.action!=RemoteOp.Kind.FLUID_CLEAR&&r.action!=RemoteOp.Kind.RETURN&&r.action!=RemoteOp.Kind.STOW)||!guard.cleanupFirst());
+            guard.beforeWrite((r.action!=RemoteOp.Kind.ITEM_CLEAR&&r.action!=RemoteOp.Kind.FLUID_CLEAR&&r.action!=RemoteOp.Kind.RETURN&&r.action!=RemoteOp.Kind.STOW&&r.action!=RemoteOp.Kind.BORROW)||!guard.cleanupFirst());
         }
     }
     /** 仅属于同一专服，所有读写均在服务端线程。连接内仍由单人的 MachineGuard 分配并行批次。 */
@@ -310,10 +319,12 @@ public final class RemoteMachine {
             locks.check(this,p.dimension,p.x,p.y,p.z);
             if(runs.isEmpty()){
                 // 工作台可以从仓储取料、暂存本轮余料。撤销机器批次后不能退化为无归属的投料。
-                if(move.inputCleanup||move.cleanupCapacity!=0||move.deposit&&move.bagSlot<0){throw new IllegalStateException("本轮机器投料许可已撤销");}
+                if(move.inputCleanup||move.cleanupCapacity!=0||move.outputCapacity>0||move.deposit&&move.bagSlot<0){throw new IllegalStateException("本轮机器投料许可已撤销");}
                 return;
             }
             if(verified==null||verified.x!=p.x||verified.y!=p.y||verified.z!=p.z
+                    ||(move.borrow!=null)!=(verified.action==RemoteOp.Kind.BORROW)
+                    ||move.outputCapacity>0&&verified.action!=RemoteOp.Kind.FLUID_COLLECT
                     ||move.inputCleanup!=(verified.action==RemoteOp.Kind.ITEM_CLEAR)
                     ||(move.cleanupCapacity!=0&&move.expectedInputAmount==0)!=(verified.action==RemoteOp.Kind.FLUID_CLEAR)
                     ||move.expectedInputAmount!=0&&verified.action!=RemoteOp.Kind.FLUID_TAKE
@@ -335,7 +346,7 @@ public final class RemoteMachine {
                 run.requireDisplaced(move);
                 return;
             }
-            if(verified.action==RemoteOp.Kind.TAKE||verified.action==RemoteOp.Kind.FLUID_TAKE||verified.action==RemoteOp.Kind.STOW){return;}
+            if(verified.action==RemoteOp.Kind.BORROW||verified.action==RemoteOp.Kind.TAKE||verified.action==RemoteOp.Kind.FLUID_TAKE||verified.action==RemoteOp.Kind.STOW){return;}
             if(move.inputCleanup){
                 if(run.guard.cleanupFirst()&&run.scope.batch.nodes.stream().anyMatch(n->n.kind==SerialRoute.Kind.ITEM_INPUT
                         &&p.equals(RemoteProtocol.Port.item(n.item)))&&run.scope.route.catalystBindings.stream()
@@ -368,6 +379,9 @@ public final class RemoteMachine {
                 if(n.fluid!=null&&p.equals(RemoteProtocol.Port.fluid(n.fluid))||n.item!=null&&p.equals(RemoteProtocol.Port.item(n.item))){return;}
             }
             throw new IllegalStateException("本轮机器搬运端口或投料身份与批次不符");
+        }
+        public boolean collectingFluid(){
+            return verified!=null&&verified.action==RemoteOp.Kind.FLUID_COLLECT;
         }
         public void moved(int x,int y,int z,boolean deposit,long amount){
             if(verified!=null&&verified.action==RemoteOp.Kind.FLUID_TAKE&&amount>0){
@@ -491,7 +505,7 @@ public final class RemoteMachine {
     }
     Request check(RemoteOp op){
         Request request=new Request(VERIFY,token,scope.route.dimension);
-        request.action=op.kind;request.x=op.x();request.y=op.y();request.z=op.z();return request;
+        request.action=op.borrow==null?op.kind:RemoteOp.Kind.BORROW;request.x=op.x();request.y=op.y();request.z=op.z();return request;
     }
     boolean finish(){
         if(!entered){return true;}

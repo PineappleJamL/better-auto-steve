@@ -30,6 +30,14 @@ public final class FluidCarrierPlanTest {
 
     public static void main(String[] args)throws Exception {
         fixedCombination();
+        List<Stack> cells=bag(AIR);cells.set(3,stack("cell",3));
+        FluidCarrierPlan.Probe fixed=(slot,max)->drain("cell",1000,max,false);
+        FluidCarrierPlan split=FluidCarrierPlan.choose(cells,NONE,2500,true,fixed);
+        check(split.slot<0&&split.exchangeSlot==3&&split.amount==1000&&split.tail==500,"固定单元只能先换装一件");
+        split=FluidCarrierPlan.choose(cells,NONE,500,true,fixed);
+        check(split.exchangeSlot==3&&split.tail==500,"仅余尾量也应优先准备换装");
+        split=FluidCarrierPlan.choose(cells,Collections.singletonMap("cell",1L),2500,true,fixed);
+        check(split.exchangeSlot<0,"不能把预留整件用于换装");
         exactTail();
         spaceAndIdentity();
         List<Stack> full=bag(stack("chlorine",64));

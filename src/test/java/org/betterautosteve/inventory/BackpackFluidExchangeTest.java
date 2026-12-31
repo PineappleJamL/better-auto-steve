@@ -56,6 +56,7 @@ public final class BackpackFluidExchangeTest {
             if(i==7){f.slots[6].stackSize=2;f.fillBag();}
             if(i==8){f.slots[7]=new Stack(new Dynamic(){@Override public int fill(Stack stack,Fluid fluid,boolean act){return 0;}},null,1);}
             check(f.prepare()==null&&f.writes==0&&f.slots[6].fluid.amount==1000,"无解完整保留现场 "+i);
+            check(f.exchange.lacksSpace()==(i==7),"只有接收件兼容但落位失败才触发腾位 "+i);
         }
         Fake f=new Fake();f.slots[6]=new Stack("bucket-full",new Fluid("acid",1000),1);f.fillBag();
         BackpackFluidExchange.Request r=f.prepare();

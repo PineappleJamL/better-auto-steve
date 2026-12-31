@@ -217,7 +217,7 @@ final class RemoteRun {
             if(snapshot==null){return;}
             query=null;
             if(snapshot.status==3&&op.kind==RemoteOp.Kind.READ&&!onSite){onSite=true;return;}
-            if(schedule.stock.backpack.auditing(op)&&(snapshot.status==0||snapshot.status==4)
+            if(schedule.auditing(op)&&(snapshot.status==0||snapshot.status==4)
                     &&!snapshot.nativeCleanup&&snapshot.rows.isEmpty()&&snapshot.fluids.isEmpty()&&!snapshot.reason.isEmpty()){
                 skipAudit(snapshot.reason);return;
             }
@@ -228,7 +228,7 @@ final class RemoteRun {
                 stop(snapshot.reason,true);return;
             }
             // 现场核验和远距核验均由服务端读取。客户端不能把同步显示槽充作真实库存。
-            try{result=checked?serverRead(snapshot,op):surveyRead(snapshot,op);}
+            try{result=checked&&!schedule.stock.refreshing(op)?serverRead(snapshot,op):surveyRead(snapshot,op);}
             catch(RuntimeException invalid){unknown=true;stop("UNKNOWN · "+detail(invalid),true);return;}
         }else{
             if(dispatch==null){
@@ -320,7 +320,7 @@ final class RemoteRun {
                     throw new IllegalStateException("流体回执身份或数量不符");
                 }
                 if(request.identity!=null){
-                    if(!survey&&row.identity!=null&&!request.identity.equals(row.identity)){
+                    if(!survey&&!request.boundOutput&&row.identity!=null&&!request.identity.equals(row.identity)){
                         throw new IllegalStateException("输入罐中有其它流体，已停止投料");
                     }
                     request.separateInput=row.separateInput;
@@ -329,7 +329,13 @@ final class RemoteRun {
                 else if(row.identity!=null){fluids.merge(row.identity,(long)row.amount,Math::addExact);}
             }
         }
-        return new RemoteOp.Result(Collections.emptyList(),slots,fluids,contents,0,null,tank);
+        RemoteOp.Result result=new RemoteOp.Result(Collections.emptyList(),slots,fluids,contents,0,null,tank);
+        for(RemoteProtocol.Row row:snapshot.rows){
+            if(!row.emptyCarrier){continue;}
+            if(row.item==null||row.contents!=null){throw new IllegalStateException("空容器快照身份冲突");}
+            result.emptyCarriers.add(row.item);
+        }
+        return result;
     }
     private void skipAudit(String reason){
         schedule.accept(new RemoteOp.Result(Collections.emptyList(),Collections.emptyMap(),Collections.emptyMap(),
@@ -371,10 +377,14 @@ final class RemoteRun {
         awaitingElevator="ELEVATOR_WAIT".equals(current);
         if(!awaitingElevator){navigation.endPosition();}
         // 仅跳过已穷尽安全路径的候选仓。接管、换世界、门和电梯异常仍按原逻辑停机。
-        if(walk.routeExhausted()&&schedule!=null&&schedule.stock.backpack.auditing(op)){
+        if(walk.routeExhausted()&&schedule!=null&&schedule.auditing(op)){
             releaseWalk();
             skipAudit("复查仓位没有安全通路");
             return false;
+        }
+        if(walk.routeExhausted()&&schedule!=null&&dispatch==null&&query==null
+                &&Boolean.FALSE.equals(status.get("ownsForward"))&&schedule.skipUnreachable(op)){
+            releaseWalk();op=null;onSite=false;return false;
         }
         if("BLOCKED".equals(current)||"IDLE".equals(current)){throw new IllegalStateException("无法到站 · "+status.get("reason"));}
         if(!"ARRIVED".equals(current)||!Boolean.FALSE.equals(status.get("ownsForward"))){return false;}

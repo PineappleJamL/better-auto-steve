@@ -18,7 +18,18 @@ final class RemoteBackpack {
     private List<Stack> rejectedBag,mergeChecked;
     private boolean merging;
     private boolean checkedOutput,checkedBag,searching,auditNeeded;
-    private int nextStore,auditedThrough;
+    private int nextStore,auditedThrough,choice;
+    private boolean rereadSlot;
+    private final Map<RemoteScheduleBatch,Sleep> sleeping=new LinkedHashMap<>();
+
+    /** 仅在所有仓位已核完且没有待确认动作时交接。保留缺位证明，不把上次拒绝当成可重发动作。 */
+    private final class Sleep {
+        final RemoteOp action=incoming;
+        final List<Stack> rejected=rejectedBag,merged=mergeChecked,bag=stock.bag;
+        final Map<String,Long> carriers=keepCarriers;
+        final long until=retry;
+        final String status=reason;
+    }
     private Map<String,Long> keepCarriers=Collections.emptyMap();
     private RemoteOp auditRead;
     private long retry;
@@ -29,10 +40,31 @@ final class RemoteBackpack {
     String status(){return reason;}
     boolean waiting(){return incoming!=null;}
 
+    boolean parked(){return !sleeping.isEmpty();}
+    boolean park(RemoteScheduleBatch batch,long tick){
+        if(!waiting()||checkedBag||!auditNeeded||tick>=retry
+                ||merging||auditRead!=null||emptyOutput!=null||searching){return false;}
+        sleeping.put(batch,new Sleep());
+        reset();
+        return true;
+    }
+    boolean resume(RemoteScheduleBatch batch,long tick){
+        Sleep wait=sleeping.get(batch);
+        if(wait==null){return true;}
+        reason=wait.status;
+        boolean same=BackpackSpace.sameBag(wait.bag,stock.bag);
+        if(same&&tick<wait.until){return false;}
+        sleeping.remove(batch);
+        if(same){
+            incoming=wait.action;rejectedBag=wait.rejected;mergeChecked=wait.merged;
+            keepCarriers=wait.carriers;auditNeeded=true;
+        }
+        return true;
+    }
     private void reset(){
         incoming=null;rejectedBag=null;mergeChecked=null;merging=false;
         checkedOutput=checkedBag=searching=auditNeeded=false;
-        nextStore=auditedThrough=0;retry=0;auditRead=null;keepCarriers=Collections.emptyMap();
+        nextStore=auditedThrough=choice=0;rereadSlot=false;retry=0;auditRead=null;keepCarriers=Collections.emptyMap();
     }
 
     // 收货操作可以拆栈。只为本次最小可搬单位安排空间，不为尚未出现的整批产物预占格子。
@@ -84,7 +116,8 @@ final class RemoteBackpack {
         if(store!=null){reason="背包空间不足，正在将任务物品存入共享仓储";return store;}
         if(searching){reason="背包空间不足，正在核对共享仓位";return null;}
         reason="背包空间不足，没有可安全存放的任务物品或可取回的仓位，等待腾位";
-        retry=Math.max(tick+1,retry+40);checkedBag=false;nextStore=auditedThrough=0;auditNeeded=true;
+        retry=Math.max(tick+1,retry+40);checkedBag=false;nextStore=auditedThrough=choice=0;
+        rereadSlot=false;auditNeeded=true;
         return null;
     }
 
@@ -104,9 +137,12 @@ final class RemoteBackpack {
     }
 
     private RemoteOp storage(Map<String,Long> held,Map<String,Long> heldFluids){
-        if(!keepCarriers.isEmpty()){
+        if(!keepCarriers.isEmpty()||parked()){
             held=new LinkedHashMap<>(held);
             for(Map.Entry<String,Long> entry:keepCarriers.entrySet()){held.merge(entry.getKey(),entry.getValue(),Math::max);}
+            for(Sleep wait:sleeping.values()){
+                for(Map.Entry<String,Long> entry:wait.carriers.entrySet()){held.merge(entry.getKey(),entry.getValue(),Math::max);}
+            }
         }
         Map<String,Long> total=stock.carried();
         Map<String,Long> movable=BackpackSpace.movable(stock.bag,ledger,held);
@@ -127,29 +163,47 @@ final class RemoteBackpack {
         int budget=64;
         while(nextStore<stores.size()){
             if(budget--==0){searching=true;return null;}
-            if(auditNeeded&&nextStore==auditedThrough){return audit();}
-            Endpoint store=stores.get(nextStore++);
-            Stack target=stock.at(store);
-            if(target==null||store.sameInventorySlot(incoming.item)){continue;}
-            for(int slot:candidates){
-                Stack source=stock.bag.get(slot);
-                if(target.count>0&&!source.item.equals(target.item)){continue;}
-                int capacity=Math.min(source.stackLimit,target.slotLimit);
-                if(target.count>0){capacity=Math.min(capacity,target.stackLimit);}
-                int move=(int)Math.min(source.count,movable.get(source.item));
-                if(source.item.equals(product)){
-                    move=(int)Math.min(move,Math.min(incoming.amount,capacity-target.count));
-                }
-                if(move<=0||capacity-target.count<move){continue;}
-                return RemoteOp.stow(store,source.item,slot,source.count,total.get(source.item),move);
+            Endpoint store=stores.get(nextStore);
+            if(stock.inaccessible(store)){
+                advanceStore();
+                auditedThrough=Math.max(auditedThrough,nextStore);
+                continue;
             }
+            if(rereadSlot){
+                auditRead=new RemoteOp(Collections.singletonMap(store.slot,store));
+                return auditRead;
+            }
+            if(auditNeeded&&nextStore==auditedThrough){return audit();}
+            Stack target=stock.at(store);
+            if(target!=null&&!store.sameInventorySlot(incoming.item)){
+                while(choice<candidates.size()){
+                    int slot=candidates.get(choice++);
+                    Stack source=stock.bag.get(slot);
+                    int move=BackpackSpace.stowCount(source,target,movable.get(source.item),
+                            source.item.equals(product)?incoming.amount:source.count);
+                    if(move==0){continue;}
+                    // 只有收到零写入回执后才会进入下一次选择，原仓位必须重读。
+                    if(choice<candidates.size()){rereadSlot=true;}
+                    else{advanceStore();}
+                    return RemoteOp.stow(store,source.item,slot,source.count,total.get(source.item),move);
+                }
+            }
+            advanceStore();
         }
         return null;
+    }
+
+    private void advanceStore(){nextStore++;choice=0;rereadSlot=false;}
+    void skipStore(){
+        // 候选耗尽时已前移。原位置无路可达时不再重读换物。
+        if(rereadSlot){advanceStore();}
     }
 
     // 只从实收数倒推本笔取料前的同种总量，期间其它变化均按私人份额记账。
     private void observe(RemoteOp op,RemoteOp.Result result){
         if(result.bag.size()!=36){return;}
+        if(result.exchangeBefore!=null){ledger.confirmed(result.exchangeBefore,result.bag);return;}
+        if(op.outputCleanup){ledger.observe(result.bag);return;}
         if((op.kind==Kind.TAKE||op.kind==Kind.COLLECT)&&result.moved>0){
             long remaining=result.moved;
             List<Stack> before=new ArrayList<>(result.bag);
@@ -192,11 +246,13 @@ final class RemoteBackpack {
 
     boolean accept(RemoteOp op,RemoteOp.Result result,long tick){
         if(auditing(op)){
-            if(result.unavailable!=null){nextStore=auditedThrough;}
+            if(result.unavailable!=null){
+                if(rereadSlot){advanceStore();}else{nextStore=auditedThrough;}
+            }
             else if(result.slots.size()!=op.readSlots.size()||!result.slots.keySet().containsAll(op.readSlots)){
                 throw new IllegalStateException("共享仓位复查未返回全部授权槽");
             }
-            auditRead=null;
+            rereadSlot=false;auditRead=null;
             return true;
         }
         observe(op,result);

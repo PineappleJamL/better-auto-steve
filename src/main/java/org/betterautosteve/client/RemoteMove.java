@@ -64,7 +64,66 @@ final class RemoteMove {
         Map<String,Contents> fresh=new LinkedHashMap<>();
         return RemoteOp.Result.noSpace(bag(rows,fresh),fresh,keepSlot);
     }
+    private static List<Stack> exchangeBefore(Moved reply,List<Stack> after,String identity){
+        List<Row> rows=new ArrayList<>(reply.bag);
+        int last=-1;
+        for(Row row:reply.changedBefore){
+            if(row.slot<=last||row.slot>=36){throw new IllegalStateException("换装前态槽号重复或越界");}
+            rows.set(row.slot,row);last=row.slot;
+        }
+        Map<String,Contents> liquids=new LinkedHashMap<>();
+        List<Stack> before=bag(rows,liquids);
+        bag(reply.bag,liquids);
+        Map<String,Integer> changes=new LinkedHashMap<>();
+        int count=0,removed=0;long volume=0;
+        boolean drained=false,filled=false;
+        for(Row row:reply.changedBefore){
+            Stack old=before.get(row.slot),now=after.get(row.slot);
+            if(old.sameValue(now)||old.slotLimit!=now.slotLimit){throw new IllegalStateException("换装槽不符");}
+            count+=old.count-now.count;
+            Contents from=liquids.get(old.item),to=liquids.get(now.item);
+            if(from!=null&&!identity.equals(from.identity)||to!=null&&!identity.equals(to.identity)){
+                throw new IllegalStateException("换装改变其它液种");
+            }
+            if(old.count>0){changes.merge(old.item,old.count,Math::addExact);}
+            if(now.count>0){changes.merge(now.item,-now.count,Math::addExact);}
+        }
+        // 空壳可能并入另一组，新的装液件也可能落回原槽。按身份差额核验，不能要求每格液量都变。
+        for(Map.Entry<String,Integer> change:changes.entrySet()){
+            if(change.getValue()>0){removed+=change.getValue();}
+            Contents liquid=liquids.get(change.getKey());
+            if(liquid==null){continue;}
+            long delta=(long)change.getValue()*liquid.amountMb;
+            volume+=delta;drained|=delta>0;filled|=delta<0;
+        }
+        if(reply.changedBefore.size()>4||removed>2||count!=0||volume!=0||!drained||!filled){
+            throw new IllegalStateException("换装件数或液量不守恒");
+        }
+        return Collections.unmodifiableList(before);
+    }
     static RemoteOp.Result receipt(RemoteOp op,Moved reply){
+        int status=reply.state.status;
+        boolean exchange=status==RemoteProtocol.EXCHANGED,need=status==RemoteProtocol.NEED_CARRIER,
+                rejected=status==RemoteProtocol.BORROW_REJECTED;
+        if(need!=(reply.need!=null)||exchange==reply.changedBefore.isEmpty()){
+            throw new IllegalStateException("恢复凭据与本次动作不符");
+        }
+        if(exchange||need||rejected){
+            if(reply.moved!=0||reply.keepSlot!=-1||reply.carrierFrom!=null||reply.carrierTo!=null
+                    ||reply.state.nativeCleanup||!reply.state.rows.isEmpty()||!reply.state.fluids.isEmpty()
+                    ||(rejected?op.kind!=RemoteOp.Kind.TAKE||op.borrow==null:op.fluid==null||!op.write()||op.kind==RemoteOp.Kind.MERGE)
+                    ||exchange&&op.kind!=RemoteOp.Kind.FLUID_FEED
+                    ||need&&(reply.need.ticket!=reply.state.requestId||!op.identity.equals(reply.need.identity)||op.deposit()!=(reply.need.tail>0)
+                            ||(op.deposit()?reply.need.tail:reply.need.maximum)>op.amount)){
+                throw new IllegalStateException("换装或借用回执混入普通搬运");
+            }
+            Map<String,Contents> actual=new LinkedHashMap<>();
+            List<Stack> after=bag(reply.bag,actual);
+            RemoteOp.Result result=new RemoteOp.Result(after,Collections.emptyMap(),Collections.emptyMap(),actual,0,null);
+            result.need=reply.need;result.borrowRejected=rejected;
+            if(exchange){result.exchangeBefore=exchangeBefore(reply,after,op.identity);}
+            return result;
+        }
         boolean converted=op.fluid!=null&&op.kind!=RemoteOp.Kind.MERGE&&reply.state.status==1&&reply.moved>0;
         if(converted?(reply.carrierFrom==null||reply.carrierFrom.isEmpty()||"".equals(reply.carrierTo))
                 :(reply.carrierFrom!=null||reply.carrierTo!=null)){

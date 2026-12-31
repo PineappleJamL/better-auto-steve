@@ -49,6 +49,29 @@ public final class ServerFluidTransfer {
     /** 返回已持久确认的联合事务。仅在来源暂空或只需重新核对数量时返回 null。 */
     public static GenericFluidTransfer.Result transfer(Object player,Address point,String identity,long amount,Direction direction,
             Map<String,Long> reservedItems,int expected,int capacity)throws Exception {
+        return transfer(player,point,identity,amount,direction,reservedItems,expected,capacity,null);
+    }
+    public interface ExchangeRead {void read()throws Exception;}
+    public static final class Recovery {
+        private final ExchangeRead before;
+        public BackpackFluidExchange.Result exchanged;
+        public int maximum,tail;
+        private Object sample;
+        private void need(GenericFluidTransfer transfer,String identity,int maximum,int tail)throws Exception {
+            this.maximum=maximum;this.tail=tail;
+            if(!identity.endsWith(":null")){
+                sample=transfer.exchangeSample(identity,1);
+                if(sample==null){throw new IllegalStateException("本次载体试装缺少真实流体样本");}
+            }
+        }
+        public Object sample(){return sample;}
+        private final boolean rereadGrowth;
+        public Recovery(ExchangeRead before,boolean rereadGrowth){this.before=before;this.rereadGrowth=rereadGrowth;}
+        // 普通取料的请求量是缺口，储罐实量本来就可能更大。仅机器收货增长需要按实量重读。
+        boolean needsReceiver(long available,long requested){return !rereadGrowth||available<=requested;}
+    }
+    public static GenericFluidTransfer.Result transfer(Object player,Address point,String identity,long amount,Direction direction,
+            Map<String,Long> reservedItems,int expected,int capacity,Recovery recovery)throws Exception {
         boolean intoMachine=direction==Direction.CARRIER_TO_TANK;
         if(point==null||identity==null||identity.isEmpty()||amount<1){
             throw new IllegalArgumentException("缺少流体目标、身份或正数需求");
@@ -90,6 +113,29 @@ public final class ServerFluidTransfer {
         search.requireSearchCurrent();
         int selected=choice.slot,quantity=choice.amount;
         if(selected<0){
+            if(recovery!=null&&!choice.noSpace){
+                if(choice.exchangeSlot>=0){
+                    BackpackFluidExchange exchange=new BackpackFluidExchange(player,point.worldKey,transfer);
+                    BackpackFluidExchange.Request swap=exchange.prepare(anchor,protectedSlots(bag,reservedItems),bag,
+                            identity,choice.exchangeSlot,choice.tail);
+                    if(swap!=null){
+                        recovery.before.read();
+                        String task=UUID.randomUUID().toString();
+                        Path folder=Paths.get("config","gtnhwalking","server-fluid",anchor.playerUuid);
+                        Journal pending=new Journal(folder,anchor,task,swap.toData());
+                        BackpackFluidExchange.Result result=exchange.execute(swap,pending);
+                        pending.finish(result.evidence);
+                        if(!result.confirmed){throw new IllegalStateException("换装结果未知，禁止重发");}
+                        recovery.exchanged=result;
+                    }else if(exchange.lacksSpace()){throw new NoSpace();}
+                    else{recovery.need(transfer,identity,choice.amount,choice.tail);}
+                    return null;
+                }
+                if(!intoMachine&&(direction.inputCleanup()||recovery.needsReceiver(seen.matchingAmount(identity),amount))){
+                    recovery.need(transfer,identity,maximum,0);
+                    return null;
+                }
+            }
             if(direction.inputCleanup()&&!choice.noSpace){throw new Blocked("缺少能按量取回原输入液的载体");}
             noCarrier(seen,amount,intoMachine,choice.noSpace,choice.keepSlot);
             return null;
@@ -113,6 +159,28 @@ public final class ServerFluidTransfer {
         if(!result.confirmed||result.actualMb!=quantity){throw new IllegalStateException("流体转移未确认，禁止自动重发");}
         if(intoMachine){merge(player,folder,anchor,task);}
         return result;
+    }
+
+    static List<Integer> protectedSlots(List<Stack> bag,Map<String,Long> reserved)throws Blocked {
+        reservedCarriers(bag,reserved);
+        List<Integer> slots=new ArrayList<>(36);
+        Map<String,Long> left=new LinkedHashMap<>(reserved);
+        for(Stack stack:bag){
+            long held=left.getOrDefault(stack.item,0L);
+            int locked=(int)Math.min(held,stack.count);
+            slots.add(locked);
+            if(locked>0){left.put(stack.item,held-locked);}
+        }
+        return slots;
+    }
+
+    public static boolean acceptsBorrow(Object player,Endpoint at,String item,String identity,int maximum,int tail,Object sample)throws Exception {
+        GenericFluidTransfer transfer=new GenericFluidTransfer(player,at.worldKey);
+        if(!identity.endsWith(":null")){transfer.rememberExchangeSample(identity,sample);}
+        org.betterautosteve.task.TaskRuntime.FluidCarrierSelection candidate=transfer.inspectStoredFillCarrier(at,identity,maximum);
+        if(candidate==null||!item.equals(candidate.empty.item)||candidate.initialMb!=0){return false;}
+        return tail==0||candidate.amountMb==maximum&&new BackpackFluidExchange(player,at.worldKey,transfer)
+                .acceptsExchange(at,identity,maximum,tail);
     }
 
     static GenericFluidTransfer.Request prepare(GenericFluidTransfer transfer,String task,Address point,Direction direction,

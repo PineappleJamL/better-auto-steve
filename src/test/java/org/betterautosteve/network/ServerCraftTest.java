@@ -76,12 +76,12 @@ public final class ServerCraftTest {
                 check(Files.size(file)==0&&!bench.needsRescan(),"退料及合成联合预检不能留下部分写入");
                 check(bench.stationBackpack(BENCH).get(0).count==9,"工作台预检不能扣料");
                 List<Row> rows=rows(bench);
-                RemoteProtocol.Snapshot space=request.spaceReply(full,rows);
+                RemoteProtocol.Snapshot space=request.rejection(full,rows);
                 check(space.status==RemoteProtocol.NO_SPACE&&space.rows.size()==36&&!space.reason.isEmpty()
                         &&space.session==42&&space.requestId==13&&space.fluids.isEmpty()&&!space.nativeCleanup,
                         "只有完整背包和明确零写入可以请求腾位");
                 rows.get(9).item="changed";
-                try{request.spaceReply(full,rows);throw new AssertionError("不能使用变化的背包规划腾位");}
+                try{request.rejection(full,rows);throw new AssertionError("不能使用变化的背包规划腾位");}
                 catch(IllegalStateException expected){check(Files.size(file)==0,"变化回执不重发");}
             }
         }
@@ -93,6 +93,26 @@ public final class ServerCraftTest {
         }
         return rows;
     }
+    private static void mismatch(Path file)throws Exception {
+        for(boolean station:new boolean[]{false,true}){
+            WorkbenchAdapter bench=WorkbenchAdapterTest.dedicatedFixture(station,false);
+            ServerCraft wrong=request("chest","wrong",Collections.emptyMap());
+            try{wrong.execute(bench,(p,t)->true,file);throw new AssertionError("产物错误时禁止加工");}
+            catch(WorkbenchAdapter.ResultMismatchException rejected){
+                check(Files.size(file)==0&&!bench.needsRescan(),"原生错配必须发生在退料和扣料前");
+                List<Row> rows=rows(bench);
+                RemoteProtocol.Snapshot reply=wrong.rejection(rejected,rows);
+                check(reply.status==RemoteProtocol.CRAFT_MISMATCH&&reply.rows.size()==36&&!reply.reason.isEmpty()
+                        &&reply.session==42&&reply.requestId==13&&!reply.nativeCleanup&&reply.fluids.isEmpty(),
+                        "错配须单独携带原动作身份和完整主背包");
+                try{wrong.rejection(new WorkbenchAdapter.ResultMismatchException(),rows);throw new AssertionError("拒绝其它请求的错配");}
+                catch(IllegalStateException expected){check(Files.size(file)==0,"不能通过异常类型伪造回执");}
+                rows.get(0).count--;
+                try{wrong.rejection(rejected,rows);throw new AssertionError("背包已变不能换摆法");}
+                catch(IllegalStateException expected){check(Files.size(file)==0,"拒绝变化的背包");}
+            }
+        }
+    }
     private static void changedAfterReturn(Path file)throws Exception {
         WorkbenchAdapter bench=WorkbenchAdapterTest.packedFixture(true,true,true);
         ServerCraft request=valid();
@@ -100,14 +120,14 @@ public final class ServerCraftTest {
         catch(WorkbenchAdapter.BackpackFullException full){
             List<String> log=Files.readAllLines(file);
             check(log.size()==2&&log.get(1).contains("GRID_CONFIRMED"),"已退回九格，合成前再验容量");
-            try{request.spaceReply(full,rows(bench));throw new AssertionError("已有写入不能转成零写入腾位");}
+            try{request.rejection(full,rows(bench));throw new AssertionError("已有写入不能转成零写入腾位");}
             catch(IllegalStateException expected){check(expected.getMessage().contains("已尝试"),"已有写入时禁止重发");}
         }
     }
     public static void main(String[] args)throws Exception {
         Path file=Files.createTempFile("server-craft",".jsonl");
         try{
-            capacity(file);
+            capacity(file);mismatch(file);
             WorkbenchAdapter revoked=WorkbenchAdapterTest.dedicatedFixture(true,false);
             int[] permissions={0};
             try{valid().execute(revoked,(p,t)->++permissions[0]==1,file);throw new AssertionError("预览期间撤权不能退料");}

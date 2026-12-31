@@ -1,5 +1,8 @@
 package org.betterautosteve.client;
 
+import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -10,8 +13,11 @@ import java.util.Set;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Future;
 import org.betterautosteve.client.ChainPreflight.Job;
 import org.betterautosteve.client.RemoteOp.Kind;
+import org.betterautosteve.network.RemoteProtocol;
 import org.betterautosteve.plan.ExecutionPlan;
 import org.betterautosteve.task.CatalystRouteBindings;
 import org.betterautosteve.task.SerialRecipeConfiguration;
@@ -140,6 +146,90 @@ public final class RemoteBenchParityTest {
                 Collections.emptyMap(),Collections.emptyMap(),1,null,null,last.craft.grid));
         check(schedule.next()==null&&schedule.done(),"两份工作台合成已收齐");
     }
+    private static RemoteOp.Result mismatch(RemoteOp action,List<Stack> bag)throws Exception {
+        ByteBuf data=Unpooled.buffer();
+        RemoteProtocol.Snapshot reply=new RemoteProtocol.Snapshot();
+        try{
+            data.writeLong(33).writeLong(4).writeByte(RemoteProtocol.CRAFT_MISMATCH).writeBoolean(false);
+            data.writeInt(1).writeByte('x').writeInt(bag.size());
+            for(int i=0;i<bag.size();i++){
+                Stack stack=bag.get(i);
+                data.writeInt(i).writeBoolean(stack.item!=null);
+                if(stack.item!=null){
+                    byte[] name=stack.item.getBytes(StandardCharsets.UTF_8);
+                    data.writeInt(name.length).writeBytes(name);
+                }
+                data.writeInt(stack.count).writeInt(stack.stackLimit).writeInt(stack.slotLimit).writeBoolean(false).writeBoolean(false);
+            }
+            data.writeInt(0);reply.fromBytes(data);
+        }finally{data.release();}
+        for(int status:new int[]{0,1,4,RemoteProtocol.NO_SPACE}){
+            reply.status=status;
+            try{RemoteActions.rejectedGrid(action,reply);throw new AssertionError("非错配状态不得换摆法");}
+            catch(IllegalStateException expected){/* 不得消费候选。 */}
+        }
+        reply.status=RemoteProtocol.CRAFT_MISMATCH;
+        RemoteProtocol.Row last=reply.rows.remove(35);
+        try{RemoteActions.rejectedGrid(action,reply);throw new AssertionError("缺少背包行不得换摆法");}
+        catch(IllegalStateException expected){/* 必须完整核对背包。 */}
+        reply.rows.add(last);
+        List<String> states=new ArrayList<>();
+        CompletableFuture<Void> durable=new CompletableFuture<>();
+        RemoteDispatch dispatch=new RemoteDispatch(action,new RemoteDispatch.IO(){
+            public Future<?> record(String state,long moved){
+                states.add(state);
+                return states.size()==1?CompletableFuture.completedFuture(null):durable;
+            }
+            public boolean dispatched(){return false;}
+            public RemoteOp.Result poll(){return RemoteActions.rejectedGrid(action,reply);}
+        });
+        check(dispatch.tick()==null&&dispatch.tick()==null&&dispatch.tick()==null
+                &&states.equals(Arrays.asList("INTENT","CRAFT_MISMATCH")),"错配未落盘不能重排，不可作为合成成功");
+        durable.complete(null);
+        return dispatch.tick();
+    }
+    private static void variant(boolean allMismatch)throws Exception {
+        String a="16:minecraft:planks:0:null",b="16:minecraft:planks:1:compound{finish=i2;}";
+        Map<String,Long> inputs=new LinkedHashMap<>();
+        inputs.put(a,1L);inputs.put(b,1L);
+        ExecutionPlan.Node recipe=new ExecutionPlan.Node(0,"variant","stick",1,1,inputs,Collections.emptyMap(),Collections.emptyList(),true);
+        ExecutionPlan plan=ExecutionPlan.compile("variant",Collections.singletonList(recipe),Collections.singletonList(0));
+        Endpoint at=Endpoint.block("world",0,5,4,0,"minecraft-workbench",1,0,-1);
+        SerialRoute route=new SerialRoute("world",PLAYER,0,Collections.singletonList(SerialRoute.Node.craft("craft",0,1,at)))
+                .withRecipes(new SerialRecipeConfiguration(Collections.singletonList(new SerialRecipeConfiguration.Group(
+                        0,"variant",Collections.singletonList("craft"),Collections.emptyMap()))));
+        List<String> grid=new ArrayList<>(Collections.nCopies(9,null));grid.set(0,a);grid.set(1,b);
+        Set<String> options=new LinkedHashSet<>(Arrays.asList(a,b,"other"));
+        List<Set<String>> legal=new ArrayList<>(Collections.nCopies(9,null));legal.set(0,options);legal.set(1,options);
+        WorkbenchSelection choice=WorkbenchSelection.select(recipe,grid,Arrays.asList(
+                new WorkbenchSelection.Material(a,Collections.singletonList(a),a,options,false),
+                new WorkbenchSelection.Material(b,Collections.singletonList(b),b,options,false)),legal);
+        Job job=new Job(SCOPE,plan,route,null,StationBindings.empty(plan,"world","episode",PLAYER,0),null);
+        RemoteSchedule schedule=new RemoteSchedule(Collections.singletonList(job),Collections.emptyMap(),
+                Collections.singletonMap(SCOPE,Collections.singletonList(choice)));
+        List<Stack> bag=new ArrayList<>(Collections.nCopies(36,stack(null,0)));
+        bag.set(0,stack(a,1));bag.set(1,stack(b,1));bag.set(2,stack("other",1));
+        next(schedule,Kind.BAG);schedule.accept(receipt(0,Collections.emptyMap(),bag.toArray(new Stack[0])));
+        RemoteOp first=next(schedule,Kind.CRAFT);
+        check(first.craft.grid.equals(choice.grid),"首次按冻结用量定位 "+first.craft.grid);
+        RemoteOp.Result rejected=mismatch(first,bag);
+        schedule.accept(rejected);
+        RemoteOp second=next(schedule,Kind.CRAFT);
+        check(!second.craft.mismatch(rejected)&&rejected.grid.equals(choice.grid),"不沿用首次错配回执或改写旧九格");
+        List<String> swapped=new ArrayList<>(choice.grid);Collections.swap(swapped,choice.grid.indexOf(a),choice.grid.indexOf(b));
+        check(second.craft.grid.equals(swapped),"错配后应尝试已分配的两件原料对调");
+        if(allMismatch){
+            try{
+                schedule.accept(mismatch(second,bag));
+                throw new AssertionError("全部错配不能重复派发或扩大预算");
+            }catch(IllegalStateException failure){check(failure.getMessage().contains("合法摆法")&&schedule.next()==null&&!schedule.done(),"无可用摆法时终止");}
+            return;
+        }
+        bag.set(0,stack("stick",1));bag.set(1,stack(null,0));
+        schedule.accept(new RemoteOp.Result(bag,Collections.emptyMap(),Collections.emptyMap(),Collections.emptyMap(),
+                1,null,null,second.craft.grid));
+        check(schedule.next()==null&&schedule.done(),"只实做通过原生核验的组合");
+    }
     private static void tools()throws Exception {
         String saw="23:gregtech:gt.metatool.01:10:compound{wear=i0;}";
         String worn="23:gregtech:gt.metatool.01:10:compound{wear=i100;}";
@@ -172,7 +262,7 @@ public final class RemoteBenchParityTest {
         check(!RemoteActions.movedExactly(from,to,4,stack("mold",2),new Stack("mold",5,16,64)),"堆叠上限改变不可确认");
     }
     public static void main(String[] args)throws Exception {
-        workbench();tools();move();
+        workbench();tools();move();variant(false);variant(true);
         catalyst(2,1);catalyst(2,2);catalyst(4,0);catalyst(6,0);
         System.out.println("RemoteBenchParityTest OK");
     }

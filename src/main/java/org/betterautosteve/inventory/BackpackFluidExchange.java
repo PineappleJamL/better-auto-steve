@@ -70,6 +70,9 @@ public final class BackpackFluidExchange {
     private final Thread owner=Thread.currentThread();
     private Request prepared;
     private boolean unknown,discarded;
+    private boolean lacksSpace;
+    /** 仅供本次只读准备失败后区分无接收件和已有接收件但无法落位。 */
+    public boolean lacksSpace(){return lacksSpace;}
 
     public BackpackFluidExchange(Object player,String worldKey)throws ReflectiveOperationException {
         this(player,worldKey,null);
@@ -84,6 +87,7 @@ public final class BackpackFluidExchange {
     public void discard(){checkThread();discarded=true;prepared=null;}
 
     public Request prepare(Endpoint anchor,List<Integer> reserved,List<Stack> expected,String identity,int sourceSlot,int tailMb)throws Exception {
+        lacksSpace=false;
         Frame bag=read(anchor,reserved,expected,sourceSlot,tailMb);
         Object[] array=context.contents(bag.inventory);
         Plan plan=scan(bag,reserved,identity,sourceSlot,tailMb,-1);
@@ -214,9 +218,9 @@ public final class BackpackFluidExchange {
             // 先拆出两件，再分别安置空壳与已装液的单件，绝不把余液并入无法单独排出的堆。
             remove(plan,source);remove(plan,target);
             plan.shell=place(plan,reserved,source,drained.after,true);
-            if(plan.shell<0){continue;}
+            if(plan.shell<0){lacksSpace=true;continue;}
             plan.filled=place(plan,reserved,target,filled,false);
-            if(plan.filled<0){continue;}
+            if(plan.filled<0){lacksSpace=true;continue;}
             permit(bag,plan);
             return plan;
         }

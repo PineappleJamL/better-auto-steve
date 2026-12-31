@@ -85,6 +85,11 @@ final class RemoteActions {
             dispatched=false;
             return finished;
         }
+        if(reply.status==RemoteProtocol.CRAFT_MISMATCH){
+            finished=rejectedGrid(op,reply);
+            dispatched=false;
+            return finished;
+        }
         if(reply.status==4&&reply.rows.isEmpty()&&reply.fluids.isEmpty()&&!reply.nativeCleanup){dispatched=false;}
         require(reply.status==1,reply.reason);
         require(reply.fluids.isEmpty()&&!reply.nativeCleanup,"工作台回执混入其它操作");
@@ -92,6 +97,14 @@ final class RemoteActions {
         finished=new Result(RemoteMove.bag(reply.rows,contents),Collections.emptyMap(),Collections.emptyMap(),contents,
                 1,null,null,op.craft.grid);
         return finished;
+    }
+    static Result rejectedGrid(RemoteOp action,RemoteProtocol.Snapshot reply){
+        require(action.kind==Kind.CRAFT&&action.craft!=null&&reply.status==RemoteProtocol.CRAFT_MISMATCH
+                &&reply.fluids.isEmpty()&&!reply.nativeCleanup&&reply.reason!=null&&!reply.reason.isEmpty(),
+                "工作台预演错配回执不完整");
+        Map<String,Contents> contents=new LinkedHashMap<>();
+        List<Stack> bag=RemoteMove.bag(reply.rows,contents);
+        return action.craft.rejectedGrid(bag,contents);
     }
     private boolean toolsReady(List<Stack> bag,List<Integer> slots,List<Object> raw)throws ReflectiveOperationException {
         List<Stack> tools=new ArrayList<>();

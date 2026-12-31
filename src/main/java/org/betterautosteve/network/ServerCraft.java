@@ -32,6 +32,7 @@ public final class ServerCraft implements IMessage {
     private final Map<String,Long> required=new LinkedHashMap<>();
     private boolean attempted;
     private List<Stack> initialBag;
+    private WorkbenchAdapter.ResultMismatchException mismatch;
 
     public ServerCraft(){}
     public ServerCraft(Endpoint at,String recipe,List<String> grid,String output,long count,Map<String,Long> required){
@@ -84,11 +85,11 @@ public final class ServerCraft implements IMessage {
                     (UUID)field(player,"entityUniqueID","field_96093_i"));
             Receipt receipt;
             try{receipt=execute(adapter,permission,file);}
-            catch(WorkbenchAdapter.BackpackFullException full){
-                if(attempted){throw full;}
+            catch(WorkbenchAdapter.BackpackFullException|WorkbenchAdapter.ResultMismatchException rejected){
+                if(attempted){throw rejected;}
                 List<Row> rows=new ArrayList<>(36);
                 TransferObservation.readBag(player,port,rows);
-                return spaceReply(full,rows);
+                return rejection(rejected,rows);
             }
             Snapshot result=reply(1,"");
             TransferObservation.readBag(player,port,result.rows);
@@ -100,10 +101,13 @@ public final class ServerCraft implements IMessage {
             return reply(4,reason==null?"无法核实工作台或配方":reason.substring(0,Math.min(180,reason.length())));
         }
     }
-    Snapshot spaceReply(WorkbenchAdapter.BackpackFullException full,List<Row> rows){
+    Snapshot rejection(ReflectiveOperationException rejected,List<Row> rows){
         if(attempted||initialBag==null){throw new IllegalStateException("工作台已尝试操作或缺少实物基线");}
+        if(rejected==null||rejected!=mismatch&&!(rejected instanceof WorkbenchAdapter.BackpackFullException)){
+            throw new IllegalStateException("工作台没有可重排的原生预演回执");
+        }
         verifyBag(initialBag,rows);
-        Snapshot result=reply(NO_SPACE,full.getMessage());
+        Snapshot result=reply(rejected==mismatch?CRAFT_MISMATCH:NO_SPACE,rejected.getMessage());
         result.rows.addAll(rows);
         return fits(result)?result:reply(4,"工作台背包回执超过协议容量");
     }
@@ -137,8 +141,16 @@ public final class ServerCraft implements IMessage {
             }
         }
     }
+    private List<Stack> preview(WorkbenchAdapter adapter,Intent plan,WorkbenchAdapter.GridReturn cleanup)throws ReflectiveOperationException {
+        try{return adapter.preflight(plan,cleanup);}
+        catch(WorkbenchAdapter.ResultMismatchException rejected){
+            // 仅接受本次真实预览返回的错配。合成站退料后出现的任何失败都不能再次派发。
+            if(!attempted){mismatch=rejected;}
+            throw rejected;
+        }
+    }
     Receipt execute(WorkbenchAdapter adapter,Permission permission,Path file)throws Exception {
-        if(attempted||id<=0){throw new IllegalStateException("工作台请求不可重复执行");}
+        if(attempted||initialBag!=null||id<=0){throw new IllegalStateException("工作台请求不可重复执行");}
         Endpoint at=station();
         Object origin=adapter.validatedStation(at);
         if(!permission.allowed(port,origin)||adapter.validatedStation(at)!=origin){
@@ -151,7 +163,7 @@ public final class ServerCraft implements IMessage {
         WorkbenchAdapter.GridReturn cleanup=adapter.planGridReturn(at,bag);
         if(cleanup!=null){
             // 退料后才发现格位不足时本请求已经写入，不能再请求自动腾位。先联合预演。
-            verifyReturns(adapter.preflight(plan,cleanup));
+            verifyReturns(preview(adapter,plan,cleanup));
             if(!permission.allowed(port,origin)||adapter.validatedStation(at)!=origin){
                 throw new IllegalStateException("退料前合成站权限或方块已变化");
             }
@@ -161,7 +173,7 @@ public final class ServerCraft implements IMessage {
             bag=adapter.stationBackpack(at);
             plan=intent(at,bag,Collections.emptyList());
         }
-        List<Stack> returns=adapter.preflight(plan);
+        List<Stack> returns=preview(adapter,plan,null);
         verifyReturns(returns);
         Intent actual=intent(at,bag,returns);
         if(!permission.allowed(port,origin)||adapter.validatedStation(at)!=origin){

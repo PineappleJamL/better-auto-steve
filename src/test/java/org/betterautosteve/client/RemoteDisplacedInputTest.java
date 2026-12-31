@@ -47,7 +47,61 @@ public final class RemoteDisplacedInputTest {
         return stock;
     }
     private static void check(boolean ok,String reason){if(!ok){throw new AssertionError(reason);}}
+    private static void sharedInput(boolean needsWater){
+        Job job=job(true);
+        RemoteScheduleStock stock=observed(job);
+        stock.contents.put("oilcell",new org.betterautosteve.inventory.GenericFluidTransfer.Contents(OIL,1000,true));
+        List<Stack> bag=new ArrayList<>(Collections.nCopies(36,new Stack(null,0,64,64)));
+        bag.set(0,new Stack("oilcell",1,64,64));
+        if(!needsWater){bag.set(1,new Stack("raw",1,64,64));}
+        stock.bag=bag;
+        RemoteSchedulePlan plan=new RemoteSchedulePlan(stock,Collections.emptyMap(),Collections.emptyMap(),Collections.emptyMap());
+        List<RemoteScheduleBatch> ready=plan.batches(job,new LinkedHashMap<>());
+        check(ready.size()==1&&ready.get(0).plannedBatch().recipeNodeId==(needsWater?0:1),
+                "同一物理罐不同面只保护实际占用。优先使用已有水，水配方已满足时允许核验取回");
+        if(needsWater){
+            check(ready.get(0).machine.scope.credits.containsValue(1000),"只抵扣本批需要的水，余量未凭空消失");
+            Map<Integer,Long> reverse=new LinkedHashMap<>();
+            reverse.put(1,1L);reverse.put(0,1L);
+            InputTankRules.order(job.plan,job.route,reverse,Collections.emptyList(),Collections.singletonMap("fluid0",1000L));
+            check(reverse.keySet().iterator().next()==0,"原液对应配方排在后面时也应优先");
+            check(stock.refreshInputs(ready.get(0).machine.scope),"收齐后必须按物理罐使旧抵扣失效");
+            check(stock.inputs.isEmpty()&&stock.visits.size()==2,"同罐两面都必须重新核验");
+            while(!stock.visits.isEmpty()){
+                RemoteOp read=stock.visits.removeFirst();
+                check(stock.refreshing(read),"只把定向重读当作盘点");
+                stock.update(read,new RemoteOp.Result(Collections.emptyList(),Collections.emptyMap(),Collections.emptyMap(),
+                        Collections.emptyMap(),0,null,Tank.fromIdentity(WATER,300,4000)));
+                check(!stock.refreshing(read),"本次回执不得再用于下一次盘点");
+            }
+            bag.set(1,new Stack("raw",1,64,64));
+            ready=plan.batches(job,new LinkedHashMap<>());
+            check(ready.size()==1&&ready.get(0).plannedBatch().recipeNodeId==1,"重新读取原罐余量后允许切换");
+            check(ready.get(0).machine.scope.credits.isEmpty(),"剩余的水不能抵扣油");
+        }
+    }
+    private static void priorityBoundaries(){
+        Job shared=job(true);
+        Map<Integer,Long> runs=new LinkedHashMap<>();
+        runs.put(2,1L);runs.put(1,1L);runs.put(0,1L);
+        Map<String,Long> credits=Collections.singletonMap("fluid0",1000L);
+        Job separate=job(false);
+        InputTankRules.order(separate.plan,separate.route,runs,Collections.emptyList(),credits);
+        check(new ArrayList<>(runs.keySet()).equals(Arrays.asList(2,1,0)),"不同罐保留原次序");
+        InputTankRules.order(shared.plan,shared.route,runs,Collections.emptyList(),credits);
+        check(new ArrayList<>(runs.keySet()).equals(Arrays.asList(2,0,1)),"不越过无关的先行配方");
+        ExecutionPlan.Node first=SerialRecipeConfiguration.recipe(shared.plan,1);
+        ExecutionPlan.Node dependent=new ExecutionPlan.Node(0,"recipe0","raw",1,1,Collections.singletonMap("other",1L),
+                Collections.emptyMap(),Collections.singletonMap(WATER,1000L),Collections.singletonList(1),true);
+        ExecutionPlan plan=ExecutionPlan.compile("ordered",Arrays.asList(first,dependent),Collections.singletonList(0));
+        runs.clear();runs.put(1,1L);runs.put(0,1L);
+        InputTankRules.order(plan,shared.route,runs,Collections.emptyList(),credits);
+        check(runs.keySet().iterator().next()==1,"原液抵扣不能越过上游依赖");
+    }
     public static void main(String[] args){
+        priorityBoundaries();
+        sharedInput(false);
+        sharedInput(true);
         Job job=job(false);
         RemoteScheduleStock stock=observed(job);
         RemoteReportStock report=new RemoteReportStock(stock,Collections.emptyMap());

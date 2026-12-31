@@ -36,6 +36,9 @@ final class RemoteScheduleStock {
     private final Map<String,Set<String>> machineSlots=new LinkedHashMap<>();
     private final Map<String,Endpoint> sources=new LinkedHashMap<>(),sharedStores=new LinkedHashMap<>();
     private final Set<String> fixedProof=new LinkedHashSet<>();
+    private final Set<String> inaccessible=new LinkedHashSet<>();
+    private final Map<String,RemoteOp> boundInputs=new LinkedHashMap<>();
+    private final Set<RemoteOp> refreshing=new LinkedHashSet<>();
     private final Map<String,Address> tanks=new LinkedHashMap<>();
     private final Map<String,Set<String>> restricted=new LinkedHashMap<>();
     private final Map<String,Map<String,Long>> liquids=new LinkedHashMap<>();
@@ -50,6 +53,7 @@ final class RemoteScheduleStock {
     final RemoteDisplacedInputs displaced=new RemoteDisplacedInputs();
     boolean reservedInput(Address at,String id){return displaced.local(at,id);}
     final Map<String,Tank> inputs=new LinkedHashMap<>();
+    final Set<String> emptyCarriers=new LinkedHashSet<>();
     final Map<String,Contents> contents=new LinkedHashMap<>();
     private final Map<String,Set<String>> failedOutputs=new LinkedHashMap<>();
     private final Set<String> failedItems=new LinkedHashSet<>(),failedFluids=new LinkedHashSet<>();
@@ -103,7 +107,7 @@ final class RemoteScheduleStock {
             required.add(owner);
             if(!stores.containsKey(owner)){output(binding.address,binding.fluidIdentity);}
         });
-        Map<String,RemoteOp> readInputs=new LinkedHashMap<>();
+        Map<String,RemoteOp> readInputs=boundInputs;
         Set<String> catalysts=new LinkedHashSet<>();
         for(Job job:jobs){
             displaced.include(job);
@@ -166,11 +170,24 @@ final class RemoteScheduleStock {
         for(Job job:jobs){
             for(SerialRoute.Node node:job.route.nodes){
                 if(node.kind==SerialRoute.Kind.ITEM_INPUT){scope.add(Port.item(node.item),node.item.slot,RemoteScope.CLEANUP);}
-                if(node.kind==SerialRoute.Kind.ITEM_OUTPUT){scope.add(Port.item(node.item),node.item.slot,RemoteScope.OUTPUT);}
-                if(node.kind==SerialRoute.Kind.FLUID_OUTPUT){scope.add(Port.fluid(node.fluid),0,RemoteScope.FLUID);}
+                if(node.kind==SerialRoute.Kind.ITEM_OUTPUT){authorizeOutput(scope,node.item);}
+                if(node.kind==SerialRoute.Kind.FLUID_OUTPUT){authorizeOutput(scope,node.fluid);}
+                if(node.kind.collection()){
+                    for(Endpoint at:node.collection.itemSlots){authorizeOutput(scope,at);}
+                    for(Address at:node.collection.fluidPorts){authorizeOutput(scope,at);}
+                }
             }
         }
         return scope.packets();
+    }
+
+    private static void authorizeOutput(RemoteScope scope,Endpoint at){
+        scope.add(Port.item(at),at.slot,RemoteScope.OUTPUT);
+        if(at.side<0||at.doubleChestAxis!=0){scope.add(Port.item(at),at.slot,RemoteScope.STORE);}
+    }
+    private static void authorizeOutput(RemoteScope scope,Address at){
+        scope.add(Port.fluid(at),0,RemoteScope.FLUID);
+        scope.add(Port.fluid(at),0,RemoteScope.BOUND_OUTPUT);
     }
 
     private void survey(Address at,int count,boolean optional){
@@ -190,6 +207,51 @@ final class RemoteScheduleStock {
     }
     static String view(Endpoint at){
         return at.physicalInventoryId()+"|"+at.adapter+"|"+at.adapterVersion+"|"+at.inventorySlots+"|"+at.side;
+    }
+    Iterable<Endpoint> pickupStores(){return sources.values();}
+    boolean inaccessible(Endpoint at){return inaccessible.contains(at.physicalInventoryId());}
+    boolean pickupStore(Endpoint at){
+        String key=at.stockSlotId();
+        return sources.containsKey(key)&&!machineSlots.containsKey(key)&&!moldSlots.containsKey(key)
+                &&!inaccessible.contains(at.physicalInventoryId());
+    }
+    boolean skipUnreachable(RemoteOp op){
+        if((op.kind!=Kind.TAKE&&op.kind!=Kind.STOW)||op.item==null||op.automaticItemSide||!pickupStore(op.item)){return false;}
+        String owner=op.item.physicalInventoryId();
+        if(!inaccessible.add(owner)){return false;}
+        for(Endpoint at:sources.values()){
+            if(owner.equals(at.physicalInventoryId())){observed.remove(at.stockSlotId());}
+        }
+        failedItems.add(where(op)+" 仓储无安全通路");
+        return true;
+    }
+    boolean canReselect(RemoteOp op,RemoteOp.Result result){
+        // 明确零写入且已核对原槽实物变化。不能将拒绝、无回执、原物仍在等情况当作可重试。
+        if(op.kind!=Kind.TAKE||op.item==null||result.moved!=0||result.unavailable!=null
+                ||result.bag.size()!=36||result.slots.size()!=1){return false;}
+        Stack actual=result.slots.get(op.item.slot);
+        return actual!=null&&!op.identity.equals(actual.item)&&at(op.item)==actual;
+    }
+
+    boolean refreshing(RemoteOp op){return refreshing.contains(op);}
+    boolean refreshInputs(org.betterautosteve.task.RemoteMachineRoute scope){
+        Set<String> owners=new LinkedHashSet<>();
+        for(SerialRoute.Node node:scope.batch.nodes){
+            if(node.kind==SerialRoute.Kind.FLUID_INPUT){owners.add(node.fluid.physicalOwnerId());}
+        }
+        if(owners.isEmpty()){return false;}
+        // 只重读本批碰过的共用罐或留有抵扣记录的原罐。不能从收货成功推断原液已经消耗。
+        owners.removeIf(owner->boundInputs.values().stream().filter(read->owner.equals(read.fluid.physicalOwnerId())).limit(2).count()<2
+                &&scope.credits.keySet().stream().noneMatch(node->owner.equals(node.fluid.physicalOwnerId())));
+        if(owners.isEmpty()){return false;}
+        for(String owner:owners){displaced.invalidate(owner);}
+        inputs.keySet().removeIf(key->owners.contains(key.substring(0,key.lastIndexOf(':'))));
+        for(RemoteOp input:boundInputs.values()){
+            if(!owners.contains(input.fluid.physicalOwnerId())){continue;}
+            RemoteOp read=new RemoteOp(Kind.READ,null,input.fluid,input.identity,1,null);
+            refreshing.add(read);visits.addLast(read);
+        }
+        return true;
     }
     private void machineOutput(Endpoint e,String identity){
         String key=e.stockSlotId();
@@ -213,7 +275,9 @@ final class RemoteScheduleStock {
     static String where(RemoteOp op){
         return op.kind==Kind.BAG?"背包":"("+op.x()+","+op.y()+","+op.z()+")"+(op.item==null?" 流体接口":" 槽 "+op.item.slot);
     }
-    void update(RemoteOp op,RemoteOp.Result result){
+    void update(RemoteOp op,RemoteOp.Result result){update(op,result,backpack.auditing(op));}
+    void update(RemoteOp op,RemoteOp.Result result,boolean audit){
+        if(refreshing.remove(op)&&result.tank==null){throw new IllegalStateException("未确认收货后原输入罐余量");}
         if(result.unavailable!=null){
             String reason=where(op)+" "+result.unavailable;
             if(op.kind!=Kind.READ){throw new IllegalStateException(reason);}
@@ -222,7 +286,7 @@ final class RemoteScheduleStock {
                 Map<Integer,Endpoint> group=views.getOrDefault(view(op.item),Collections.emptyMap());
                 for(int slot:op.readSlots){
                     Endpoint at=group.get(slot);
-                    if(backpack.auditing(op)&&at!=null){observed.remove(at.stockSlotId());}
+                    if(audit&&at!=null){observed.remove(at.stockSlotId());}
                     failedItem(at,reason);
                 }
             }
@@ -230,8 +294,9 @@ final class RemoteScheduleStock {
         }
         if(op.kind!=Kind.READ||!result.bag.isEmpty()){bag=result.bag;}
         result.contents.forEach((item,liquid)->liquid.record(contents,item));
+        emptyCarriers.addAll(result.emptyCarriers);
         // 已核准输入的回执只更新背包，不授予相同坐标新的仓储来源权限。
-        if(op.inputCleanup){return;}
+        if(op.inputCleanup||op.boundOutput){return;}
         if(op.item!=null){
             Map<Integer,Endpoint> fallback=new LinkedHashMap<>();
             for(Endpoint e:views.getOrDefault(view(op.item),Collections.emptyMap()).values()){
@@ -245,7 +310,7 @@ final class RemoteScheduleStock {
                     throw new IllegalStateException("同一模具槽不同面的物品或数量已改变 "+where(op));
                 }
                 Endpoint fixed=sharedStores.get(key);
-                if(fixed!=null&&sources.containsKey(key)&&stack!=null&&op.kind==Kind.READ){
+                if(!op.outputCleanup&&fixed!=null&&sources.containsKey(key)&&stack!=null&&op.kind==Kind.READ){
                     if(!op.automaticItemSide&&view(fixed).equals(view(op.item))){
                         fixedProof.add(key);
                     }else if(stack.count>0&&!machineSlots.get(key).contains(stack.item)){
@@ -343,7 +408,7 @@ final class RemoteScheduleStock {
         if(stack==null||stack.count!=0){throw new IllegalStateException("取回旧模具后原槽未确认清空");}
         observed.put(at.stockSlotId(),stack);
     }
-    Stack at(Endpoint at){return observed.get(at.stockSlotId());}
+    Stack at(Endpoint at){return inaccessible.contains(at.physicalInventoryId())?null:observed.get(at.stockSlotId());}
     Map<String,Long> at(Address at){return liquids.getOrDefault(fluidKey(at),Collections.emptyMap());}
     Map<String,Long> carried(){
         Map<String,Long> items=new LinkedHashMap<>();
@@ -408,7 +473,8 @@ final class RemoteScheduleStock {
     RemoteOp take(String id,boolean fluid,long amount,Map<String,Long> held,org.betterautosteve.task.RemoteMachineRoute scope){
         Map<String,Long> total=fluid?items():Collections.emptyMap();
         Map<String,Long> bag=fluid?carried():Collections.emptyMap();
-        RemoteOp best=null;
+        RemoteOp best=null,whole=null;
+        int smallest=Integer.MAX_VALUE;
         double nearest=Double.POSITIVE_INFINITY;
         for(Endpoint at:sources.values()){
             Stack stack=source(at);
@@ -418,11 +484,21 @@ final class RemoteScheduleStock {
             long count=Math.min(stack.count,amount);
             if(fluid){
                 Contents carrier=contents.get(stack.item);
-                if(carrier==null||!id.equals(carrier.identity)||!carrier.partial&&carrier.amountMb>amount){continue;}
+                if(carrier==null||!id.equals(carrier.identity)){continue;}
                 // 可部分排液的容器按件向上取整，实际注液仍只允许本次缺量，余液留在背包。
                 long need=carrier.partial?1+(amount-1)/carrier.amountMb:amount/carrier.amountMb;
                 long free=total.get(stack.item)-held.getOrDefault(stack.item,0L)-bag.getOrDefault(stack.item,0L);
                 if(free<=0){continue;}
+                if(need==0){
+                    // 其它来源不能精确补足时只取一件，余液须由服务端另行换装确认。
+                    String source=at.stockSlotId();
+                    Endpoint from=fixedProof.contains(source)?sharedStores.get(source):at;
+                    if(whole==null||carrier.amountMb<smallest||carrier.amountMb==smallest&&distance(from)<distance(whole.item)){
+                        whole=RemoteOp.take(from,stack.item,1,machineSlots.containsKey(source)&&!fixedProof.contains(source));
+                        smallest=carrier.amountMb;
+                    }
+                    continue;
+                }
                 count=Math.min(free,Math.min(stack.count,need));
             }else if(!id.equals(stack.item)){continue;}
             String key=at.stockSlotId();
@@ -452,6 +528,7 @@ final class RemoteScheduleStock {
                 if(source!=null){return source;}
             }
         }
+        if(whole!=null){return whole;}
         throw shortage(id,fluid,amount);
     }
     // 批次与整链复核用同一实物口径。先占用整件，再按剩余件数统计可用液量。

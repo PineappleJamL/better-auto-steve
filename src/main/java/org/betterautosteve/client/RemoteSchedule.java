@@ -20,7 +20,7 @@ final class RemoteSchedule {
     private final Map<String,List<WorkbenchSelection>> choices;
     private final ArrayDeque<RemoteScheduleBatch> ready=new ArrayDeque<>(),waiting=new ArrayDeque<>();
     private RemoteScheduleBatch current;
-    private RemoteMachine finishing;
+    private RemoteScheduleBatch finishing;
     private boolean guardMachines;
     private long retryMachine;
     private String waitingForMachine;
@@ -88,6 +88,21 @@ final class RemoteSchedule {
         return new RemoteReportStock(stock,choices);
     }
     int survey(){return stock.survey(pending);}
+    // 仅由未派发、无在途回执且已松键的导航分支调用。移除不可达仓储后复核全链，不推进原动作。
+    boolean skipUnreachable(RemoteOp op){
+        if(blocked||done||op==null||pending!=op||current==null||plan==null||!stock.skipUnreachable(op)){return false;}
+        try{
+            if(op.kind==RemoteOp.Kind.STOW){stock.backpack.skipStore();}
+            if(op.borrow!=null){current.carriers.skip(op);}
+            plan.confirm(op,new RemoteOp.Result(stock.bag,java.util.Collections.emptyMap(),
+                    java.util.Collections.emptyMap(),java.util.Collections.emptyMap(),0,null));
+            pending=null;
+            return true;
+        }catch(RuntimeException failure){blocked=true;throw failure;}
+    }
+    boolean auditing(RemoteOp op){
+        return stock.backpack.auditing(op)||current!=null&&current.carriers.auditing(op);
+    }
     boolean done(){return done;}
     String status(){return status;}
 
@@ -96,7 +111,8 @@ final class RemoteSchedule {
         tick++;
         try{
             if(finishing!=null){
-                if(!finishing.finish()){status="正在核实本批机器收尾";return null;}
+                if(!finishing.machine.finish()){status="正在核实本批机器收尾";return null;}
+                if(stock.refreshInputs(finishing.machine.scope)){ready.clear();}
                 finishing=null;retryMachine=0;
             }
             if(!stock.visits.isEmpty()){
@@ -118,7 +134,8 @@ final class RemoteSchedule {
                 if(monitor!=null){monitor.planned(ready,stock);}
             }
             // 先完成当前批次投料。其它分支启动时必须扣除已移出仓库和背包的实物。
-            int candidates=tick>=retryMachine?ready.size():0;
+            int candidates=tick>=retryMachine&&!stock.backpack.parked()
+                    &&waiting.stream().noneMatch(batch->batch.carriers.waiting())?ready.size():0;
             ArrayDeque<RemoteScheduleBatch> deferred=new ArrayDeque<>();
             while(current==null&&candidates-->0){
                 RemoteScheduleBatch batch=ready.removeFirst();
@@ -142,42 +159,69 @@ final class RemoteSchedule {
             }
             if(current!=null){
                 pending=nextAction();
-                if(stock.backpack.waiting()){status=stock.backpack.status();return pending;}
+                if(stock.backpack.waiting()){return waitingForSpace();}
+                if(current.carriers.waiting()){return waitingForCarrier();}
                 status=(current.collecting()?"收货 · ":"准备配方 · ")+current.label();
                 if(pending==null){yieldBatch();}
                 return pending;
             }
             for(int i=waiting.size();i>0;i--){
                 current=waiting.removeFirst();
+                if(!stock.backpack.resume(current,tick)){yieldBatch();continue;}
                 pending=nextAction();
-                if(stock.backpack.waiting()){status=stock.backpack.status();return pending;}
-                if(pending!=null){status="收货或归还模具 · "+current.label();return pending;}
+                if(stock.backpack.waiting()){return waitingForSpace();}
+                if(current.carriers.waiting()){return waitingForCarrier();}
+                if(pending!=null){status=(current.collecting()?"收货或归还模具 · ":"准备配方 · ")+current.label();return pending;}
                 yieldBatch();
             }
             if(waiting.isEmpty()&&tick<retryMachine){status=waitingForMachine;return null;}
             if(waiting.isEmpty()){throw new IllegalStateException("当前库存不足以启动下一批，未重复投料");}
-            status="等待 "+waiting.size()+" 个已投批次收货";
+            status=stock.backpack.parked()?stock.backpack.status():"等待 "+waiting.size()+" 个已投批次收货";
             return null;
         }catch(RuntimeException failure){blocked=true;throw failure;}
     }
+    private RemoteOp waitingForCarrier(){
+        status=current.carriers.status();
+        // 载体需求、重查队列归当前批次所有。没有在途操作时可先收其它已投产物。
+        if(pending==null&&!waiting.isEmpty()){yieldBatch();}
+        return pending;
+    }
+    private RemoteOp waitingForSpace(){
+        status=stock.backpack.status();
+        // 取料和收货遇到缺位时，均可在没有在途动作后保锁让出。只轮询已启动批次，不回新批队列。
+        if(pending==null&&!waiting.isEmpty()&&stock.backpack.park(current,tick)){yieldBatch();}
+        return pending;
+    }
     private RemoteOp nextAction(){
-        RemoteOp next=current.next(tick,plan.heldItems());
+        RemoteOp next=current.carriers.waiting()
+                ?current.carriers.next(stock,tick,plan.heldItems(),plan.heldFluids()):current.next(tick,plan.heldItems());
         return stock.backpack.prepare(next,tick,current.spaceHolds(next,plan.heldItems()),plan.heldFluids());
     }
     void accept(RemoteOp.Result result){
         if(pending==null||blocked){throw new IllegalStateException("联机回执没有对应的待确认动作");}
         try{
             // 未写入的缺位回执和独立合堆只刷新背包，不能据此清空罐、扣预留或推进原批次。
-            boolean bagOnly=result.noSpace||pending.kind==RemoteOp.Kind.MERGE;
+            boolean mismatch=pending.kind==RemoteOp.Kind.CRAFT&&pending.craft!=null&&pending.craft.mismatch(result);
+            boolean bagOnly=result.noSpace||pending.kind==RemoteOp.Kind.MERGE||mismatch
+                    ||result.need!=null||result.exchangeBefore!=null||result.borrowRejected;
             RemoteOp observed=bagOnly?new RemoteOp(RemoteOp.Kind.BAG,null,null,null,0,null):pending;
-            stock.update(observed,result);
+            stock.update(observed,result,auditing(pending));
             if(stock.backpack.accept(pending,result,tick)){
                 plan.confirm(observed,result);
                 pending=null;return;
             }
+            if(current!=null&&current.carriers.accept(pending,result,tick)){
+                plan.confirm(observed,result);
+                pending=null;return;
+            }
+            if(mismatch){
+                plan.confirm(observed,result);
+                pending.craft.nextVariant(result);
+                pending=null;return;
+            }
             pending=stock.backpack.toBatch(pending);
             boolean finished=false;
-            if(current==null){checkGoal(result);}
+            if(current==null&&plan==null&&!planned){checkGoal(result);}
             if(current!=null){
                 // 确认零搬运也带回现场库存。先核全链预留，仍有足量实物才归为其它取料障碍。
                 if(result.moved==0&&(pending.kind==RemoteOp.Kind.TAKE||pending.kind==RemoteOp.Kind.FLUID_TAKE)){
@@ -197,7 +241,7 @@ final class RemoteSchedule {
     }
     private void yieldBatch(){
         if(!current.done()){waiting.addLast(current);}
-        else if(guardMachines){finishing=current.machine;}
+        else if(guardMachines){finishing=current;}
         current=null;
     }
 }

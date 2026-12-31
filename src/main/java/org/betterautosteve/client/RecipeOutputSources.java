@@ -49,6 +49,23 @@ final class RecipeOutputSources {
                 ||!fluid&&(recipe.verifiedOutputAlternatives.contains(identity)||recipe.returnsPerRun.containsKey(identity));
     }
 
+    static boolean clearBeforeFeed(ExecutionPlan plan,SerialRoute route,SerialRoute.Node node,String item,int count,
+            int stackLimit,int slotLimit,long available){
+        if(count==0){return false;}
+        boolean expected=node.kind.collection()?node.collection.resources.stream().anyMatch(r->!r.fluid&&r.identity.equals(item))
+                :candidates(plan,route,node,node.identity).contains(item);
+        return !expected||available==0||count>=Math.min(stackLimit,slotLimit);
+    }
+
+    // 负值表示异液中仍有预留，整罐保留。收货时其它目标液仍由自己的资源行结算。
+    static long oldFluidAmount(SerialRoute.Node node,GenericFluidPort.Tank tank,boolean beforeFeed,long available){
+        if(tank.amountMb==0){return 0;}
+        boolean expected=node.kind.collection()?node.collection.resources.stream().anyMatch(r->r.fluid&&tank.identity.equals(r.identity))
+                :tank.identity.equals(node.identity);
+        if(expected&&!beforeFeed){return 0;}
+        return !expected&&available<tank.amountMb?-1:available;
+    }
+
     static List<String> candidates(ExecutionPlan plan,SerialRoute route,SerialRoute.Node node,String identity){
         if(route.recipes==null){return Collections.singletonList(identity);}
         SerialRecipeConfiguration.Group group=route.recipes.groupFor(node.id);

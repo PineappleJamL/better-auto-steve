@@ -23,6 +23,14 @@ final class BackpackSpace {
         return free;
     }
 
+    // 每次仅决定一笔暂存。确认后重读剩余份额，允许将同一堆分散存入多个已授权槽。
+    static int stowCount(Stack source,Stack target,long movable,long demand){
+        if(source.count==0||target.count>0&&!source.item.equals(target.item)){return 0;}
+        int limit=Math.min(source.stackLimit,target.slotLimit);
+        if(target.count>0){limit=Math.min(limit,target.stackLimit);}
+        return (int)Math.max(0L,Math.min(Math.min(movable,demand),Math.min(source.count,limit-target.count)));
+    }
+
     // 这里只排除无法腾格的组合。空载体身份和槽位权限由原生合并事务核实。
     static boolean mayCompact(List<Stack> bag){
         Map<String,Integer> slack=new HashMap<>();

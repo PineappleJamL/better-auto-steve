@@ -75,6 +75,13 @@ public final class GenericFluidTransfer {
         if(!(access instanceof ReflectiveAccess)){return null;}
         return ((ReflectiveAccess)access).carrierRegistry().taggedFluid(identity,amount);
     }
+    void rememberExchangeSample(String identity,Object sample)throws Exception {
+        thread();
+        if(unknown||sample==null||!identity.equals(GenericFluidPort.sampleIdentity(sample))||!(access instanceof ReflectiveAccess)){
+            throw new IllegalStateException("本轮借用试装样本身份无效");
+        }
+        ((ReflectiveAccess)access).carrierRegistry().rememberTagged(identity,sample);
+    }
     public void rememberFillSample(GenericFluidPort.Address address,String identity,boolean inputOnly)throws Exception {
         thread();if(unknown){throw new IllegalStateException("前次流体结果未知，禁止发现新载体");}
         if(!identity.endsWith(":null")){access.rememberFillSample(address,identity,inputOnly);}

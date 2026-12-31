@@ -11,6 +11,7 @@ public final class RemoteGtCarrier {
         return copy;
     }
     private static int amount(Object fluid)throws Exception {return fluid.getClass().getField("amount").getInt(fluid);}
+    public boolean empty(Object raw)throws Exception {return raw!=null&&containers.empty(one(raw));}
     public GenericFluidTransfer.Contents contents(Object raw)throws Exception {
         if(raw==null){return null;}
         Object carrier=one(raw),fluid=containers.contained(carrier);

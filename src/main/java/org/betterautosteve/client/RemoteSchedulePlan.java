@@ -57,6 +57,14 @@ final class RemoteSchedulePlan {
         this.incidentalRunsLeft=incidentalRunsLeft;
         snapshot=new RemoteReportStock(stock,choices);
         Budget left=inspect(root,0,new Budget());
+        // 先完成所有树的预留，再剔除会抽走其它批次实物的候选。已投批次收齐后重新规划。
+        boolean postponed=left.ready.removeIf(step->step.machine.waitsForInput(left.ledger.carried,stock));
+        if(postponed&&left.ready.isEmpty()){
+            throw new IllegalStateException("输入罐异液已被其它配方预留，不能抽出");
+        }
+        if(left.ready.size()>16){left.ready.subList(16,left.ready.size()).clear();}
+        // 输出清理也必须看到本树和后续补料树的完整占用，不能复用构造候选时的半份账。
+        for(RemoteScheduleBatch step:left.ready){step.reserveOutputs(left.ledger);}
         heldItems=left.claimedItems;heldFluids=left.claimedFluids;
         return left.ready;
     }
@@ -101,7 +109,7 @@ final class RemoteSchedulePlan {
                     throw new IllegalStateException("预检与实际配方缺口不一致");
                 }
                 Map<Integer,Long> ordered=new LinkedHashMap<>(actual.runs);
-                FrozenSlotInputBatch.producersFirst(ordered,actual.slotInputDependencies);
+                InputTankRules.order(job.plan,job.route,ordered,actual.slotInputDependencies,actual.inputFluidCredits);
                 for(Map.Entry<Integer,Long> entry:ordered.entrySet()){
                     int id=entry.getKey();
                     if(incidental>=0&&id!=incidental){continue;}
@@ -122,7 +130,8 @@ final class RemoteSchedulePlan {
                         step.incidental(batch,actual.missing);
                     }
                     budget.ready.add(step);
-                    if(budget.ready.size()>=16){break;}
+                    // 前 16 个候选可能全部需要切罐，至少保留一个无需清罐的可执行分支。
+                    if(budget.ready.size()>=16&&!step.machine.hasDisplacedInput()){break;}
                 }
             }
             budget.reserve(checked,rules.view);

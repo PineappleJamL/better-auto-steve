@@ -19,10 +19,10 @@ import java.nio.charset.StandardCharsets;
 
 /** 双端库存与近距物流。准备只核实目标，提交仅消费同一会话的一次许可。 */
 public final class RemoteProtocol {
-    public static final int VERSION=11;
-    public static final String CHANNEL="bas-stock-v11";
+    public static final int VERSION=12;
+    public static final String CHANNEL="bas-stock-v12";
     /** 只用于确认本次尚未改写库存，缺少返还位置。必须带回经服务端核验的完整背包。 */
-    public static final int NO_SPACE=6;
+    public static final int NO_SPACE=6, CRAFT_MISMATCH=7, EXCHANGED=8, NEED_CARRIER=9, BORROW_REJECTED=10;
     public static final String MERGE_EMPTY="merge-empty-carriers";
     private static final class Channel { static final SimpleNetworkWrapper VALUE=NetworkRegistry.INSTANCE.newSimpleChannel(CHANNEL); }
     public static SimpleNetworkWrapper network(){return Channel.VALUE;}
@@ -99,7 +99,7 @@ public final class RemoteProtocol {
         public long session,requestId,surveyAfter;
         public Port port;
         public int kind;
-        public boolean onSite,automaticItemSide,inputCleanup,verifyDisplaced;
+        public boolean onSite,automaticItemSide,inputCleanup,verifyDisplaced,boundOutput;
         // 仅整罐盘点使用。1 开始，2 继续，4 在本次回执后结束。
         public static final int OPTIONAL_FLUID=8;
         public int survey;
@@ -117,7 +117,7 @@ public final class RemoteProtocol {
             this.slots.addAll(slots);this.input=input;
         }
         public void fromBytes(ByteBuf b){
-            session=b.readLong();requestId=b.readLong();kind=b.readByte();onSite=b.readBoolean();automaticItemSide=b.readBoolean();inputCleanup=b.readBoolean();verifyDisplaced=b.readBoolean();survey=b.readUnsignedByte();port=Port.read(b);
+            session=b.readLong();requestId=b.readLong();kind=b.readByte();onSite=b.readBoolean();automaticItemSide=b.readBoolean();inputCleanup=b.readBoolean();verifyDisplaced=b.readBoolean();boundOutput=b.readBoolean();survey=b.readUnsignedByte();port=Port.read(b);
             if(kind==4){surveyAfter=b.readLong();}
             int count=bounded(b.readInt(),0,4096);
             for(int i=0;i<count;i++){slots.add(b.readUnsignedShort());}
@@ -126,7 +126,7 @@ public final class RemoteProtocol {
             for(int i=0;i<inputs;i++){catalysts.add(b.readUnsignedShort());}
         }
         public void toBytes(ByteBuf b){
-            b.writeLong(session);b.writeLong(requestId);b.writeByte(kind);b.writeBoolean(onSite);b.writeBoolean(automaticItemSide);b.writeBoolean(inputCleanup);b.writeBoolean(verifyDisplaced);b.writeByte(survey);port.write(b);
+            b.writeLong(session);b.writeLong(requestId);b.writeByte(kind);b.writeBoolean(onSite);b.writeBoolean(automaticItemSide);b.writeBoolean(inputCleanup);b.writeBoolean(verifyDisplaced);b.writeBoolean(boundOutput);b.writeByte(survey);port.write(b);
             if(kind==4){b.writeLong(surveyAfter);}
             b.writeInt(bounded(slots.size(),0,4096));
             for(int slot:slots){b.writeShort(bounded(slot,0,4095));}
@@ -139,6 +139,7 @@ public final class RemoteProtocol {
                     ||port.y<0||port.y>255||Math.abs((long)port.x)>29999984||Math.abs((long)port.z)>29999984
                     ||port.side< -1||port.side>5||requestId<=0){return false;}
             if(surveyAfter<0||surveyAfter>=requestId||kind!=4&&surveyAfter!=0){return false;}
+            if(boundOutput&&(kind!=1||input==null||verifyDisplaced||survey!=0)){return false;}
             if(verifyDisplaced&&(kind!=1||input==null)){return false;}
             int phase=survey&~OPTIONAL_FLUID;
             if(survey!=0&&(kind!=1||input!=null||phase!=1&&phase!=2&&phase!=5&&phase!=6)){return false;}
@@ -188,6 +189,28 @@ public final class RemoteProtocol {
             b.writeInt(fluids.size());for(FluidRow row:fluids){row.write(b);}
         }
     }
+    public static final class CarrierNeed {
+        public final String identity;
+        public final int maximum,tail;
+        public final long ticket;
+        public CarrierNeed(String identity,int maximum,int tail){
+            this(identity,maximum,tail,0);
+        }
+        public CarrierNeed(String identity,int maximum,int tail,long ticket){
+            if(identity==null||identity.isEmpty()||maximum<=0||tail<0||tail>=maximum||ticket<0){
+                throw new IllegalArgumentException("载体需求无效");
+            }
+            this.identity=identity;this.maximum=maximum;this.tail=tail;this.ticket=ticket;
+        }
+        public boolean same(CarrierNeed other){
+            return other!=null&&identity.equals(other.identity)&&maximum==other.maximum&&tail==other.tail&&ticket==other.ticket;
+        }
+        static CarrierNeed read(ByteBuf b){return b.readBoolean()?new CarrierNeed(readText(b),b.readInt(),b.readInt(),b.readLong()):null;}
+        static void write(ByteBuf b,CarrierNeed need){
+            b.writeBoolean(need!=null);
+            if(need!=null){writeText(b,need.identity);b.writeInt(need.maximum);b.writeInt(need.tail);b.writeLong(need.ticket);}
+        }
+    }
     /** 每个提交都要引用服务端刚核实的同一个目标和用量。0 仅请求准备，不执行。 */
     public static final class Move implements IMessage {
         public final Query target=new Query();
@@ -196,6 +219,8 @@ public final class RemoteProtocol {
         public long amount,permit;
         public int bagSlot=-1,bagCount,cleanupCapacity,expectedInputAmount;
         public long bagTotal;
+        public int outputCapacity;
+        public CarrierNeed borrow;
         public final List<String> acceptedTargetItems=new ArrayList<>();
         public final Map<String,Long> reservedItems=new LinkedHashMap<>();
         public Move(){}
@@ -214,6 +239,9 @@ public final class RemoteProtocol {
             if(deposit&&target.kind==0){acceptedTargetItems.add(identity);}
         }
         boolean valid(){
+            if(target.boundOutput||outputCapacity<0||outputCapacity>0&&(target.kind!=1||deposit||inputCleanup
+                    ||cleanupCapacity!=0||amount>outputCapacity)){return false;}
+            if(borrow!=null&&(borrow.ticket<=0||borrow.ticket>=target.requestId||target.kind!=0||target.automaticItemSide||amount!=1||deposit||inputCleanup)){return false;}
             // 仅整理本玩家的空载体，不能夹带目标方块、其它物品、批次数量或清理权限。
             if(target.kind==2){
                 return target.valid()&&target.port.x==0&&target.port.y==0&&target.port.z==0
@@ -246,12 +274,13 @@ public final class RemoteProtocol {
                     &&target.session==prepared.target.session&&target.kind==prepared.target.kind&&target.port.equals(prepared.target.port)
                     &&target.automaticItemSide==prepared.target.automaticItemSide&&acceptedTargetItems.equals(prepared.acceptedTargetItems)
                     &&expectedInputAmount==prepared.expectedInputAmount&&inputCleanup==prepared.inputCleanup&&cleanupCapacity==prepared.cleanupCapacity&&bagSlot==prepared.bagSlot&&bagCount==prepared.bagCount&&bagTotal==prepared.bagTotal
-                    &&reservedItems.equals(prepared.reservedItems)
+                    &&reservedItems.equals(prepared.reservedItems)&&outputCapacity==prepared.outputCapacity
+                    &&(borrow==null?prepared.borrow==null:borrow.same(prepared.borrow))
                     &&deposit==prepared.deposit&&amount==prepared.amount&&identity.equals(prepared.identity);
         }
         public void fromBytes(ByteBuf b){
             target.fromBytes(b);identity=readText(b);amount=b.readLong();deposit=b.readBoolean();permit=b.readLong();
-            bagSlot=b.readByte();bagCount=b.readInt();bagTotal=b.readLong();cleanupCapacity=b.readInt();expectedInputAmount=b.readInt();inputCleanup=b.readBoolean();
+            bagSlot=b.readByte();bagCount=b.readInt();bagTotal=b.readLong();cleanupCapacity=b.readInt();expectedInputAmount=b.readInt();outputCapacity=b.readInt();borrow=CarrierNeed.read(b);inputCleanup=b.readBoolean();
             int count=bounded(b.readInt(),0,64);
             for(int i=0;i<count;i++){acceptedTargetItems.add(readText(b));}
             int reserved=bounded(b.readInt(),0,36);
@@ -265,7 +294,7 @@ public final class RemoteProtocol {
         }
         public void toBytes(ByteBuf b){
             target.toBytes(b);writeText(b,identity);b.writeLong(amount);b.writeBoolean(deposit);b.writeLong(permit);
-            b.writeByte(bagSlot);b.writeInt(bagCount);b.writeLong(bagTotal);b.writeInt(cleanupCapacity);b.writeInt(expectedInputAmount);b.writeBoolean(inputCleanup);
+            b.writeByte(bagSlot);b.writeInt(bagCount);b.writeLong(bagTotal);b.writeInt(cleanupCapacity);b.writeInt(expectedInputAmount);b.writeInt(outputCapacity);CarrierNeed.write(b,borrow);b.writeBoolean(inputCleanup);
             b.writeInt(bounded(acceptedTargetItems.size(),0,64));
             for(String item:acceptedTargetItems){writeText(b,item);}
             b.writeInt(bounded(reservedItems.size(),0,36));
@@ -279,17 +308,25 @@ public final class RemoteProtocol {
         public int keepSlot=-1;
         public String carrierFrom,carrierTo;
         public final List<Row> bag=new ArrayList<>();
+        public final List<Row> changedBefore=new ArrayList<>();
+        public CarrierNeed need;
         public Moved(){state=new Snapshot();}
         Moved(Move request,int status,String reason){state=new Snapshot(request.target,status,reason);}
         public void fromBytes(ByteBuf b){
             state.fromBytes(b);moved=b.readLong();keepSlot=bounded(b.readByte(),-1,35);
             carrierFrom=nullableText(b);carrierTo=nullableText(b);
+            need=CarrierNeed.read(b);
+            int changes=bounded(b.readInt(),0,4);
+            for(int i=0;i<changes;i++){changedBefore.add(Row.read(b));}
             int size=bounded(b.readInt(),0,36);
             for(int i=0;i<size;i++){bag.add(Row.read(b));}
         }
         public void toBytes(ByteBuf b){
             state.toBytes(b);b.writeLong(moved);b.writeByte(bounded(keepSlot,-1,35));
             writeNullable(b,carrierFrom);writeNullable(b,carrierTo);
+            CarrierNeed.write(b,need);
+            b.writeInt(bounded(changedBefore.size(),0,4));
+            for(Row row:changedBefore){row.write(b);}
             b.writeInt(bounded(bag.size(),0,36));
             for(Row row:bag){row.write(b);}
         }
@@ -303,15 +340,16 @@ public final class RemoteProtocol {
         public void toBytes(ByteBuf b){b.writeLong(session);b.writeLong(through);b.writeBoolean(endRun);}
     }
     public static final class Row {
-        public int slot,count,stackLimit,slotLimit;public String item;public Contents contents;
+        public int slot,count,stackLimit,slotLimit;public String item;public Contents contents;public boolean emptyCarrier;
         Row(int slot,String item,int count,int stackLimit,int slotLimit){this.slot=slot;this.item=item;this.count=count;this.stackLimit=stackLimit;this.slotLimit=slotLimit;}
         static Row read(ByteBuf b){
             Row row=new Row(b.readInt(),nullableText(b),b.readInt(),b.readInt(),b.readInt());
+            row.emptyCarrier=b.readBoolean();
             if(b.readBoolean()){row.contents=new Contents(readText(b),b.readInt(),b.readBoolean());}
             return row;
         }
         void write(ByteBuf b){b.writeInt(slot);writeNullable(b,item);b.writeInt(count);b.writeInt(stackLimit);b.writeInt(slotLimit);
-            b.writeBoolean(contents!=null);
+            b.writeBoolean(emptyCarrier);b.writeBoolean(contents!=null);
             if(contents!=null){writeText(b,contents.identity);b.writeInt(contents.amountMb);b.writeBoolean(contents.partial);}
         }
     }

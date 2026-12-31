@@ -45,9 +45,16 @@ final class RemoteDispatch {
             if(!op.write()){ended=true;return result;}
             if(result.unavailable!=null){throw new IllegalStateException(result.unavailable);}
             confirmed=result;
-            pending=io.record(result.noSpace?"NO_SPACE":"CONFIRMED",result.moved);
+            pending=io.record(state(result),result.moved);
             return null;
         }catch(Exception|LinkageError failure){ended=true;throw failure;}
+    }
+    private String state(RemoteOp.Result result){
+        if(result.need!=null){return "NEED_CARRIER";}
+        if(result.exchangeBefore!=null){return "EXCHANGED";}
+        if(result.borrowRejected){return "BORROW_REJECTED";}
+        if(op.kind==RemoteOp.Kind.CRAFT&&op.craft!=null&&op.craft.mismatch(result)){return "CRAFT_MISMATCH";}
+        return result.noSpace?"NO_SPACE":"CONFIRMED";
     }
     static void append(Path file,RemoteOp op,int id,String state,long moved)throws IOException {
         Map<String,Object> row=new LinkedHashMap<>();

@@ -183,6 +183,7 @@ public final class RemoteProtocolClient {
             request=new RemoteProtocol.Move(session,++serial,port,op.identity,op.amount,op.deposit(),permit);
         }
         request.inputCleanup=op.kind==RemoteOp.Kind.ITEM_CLEAR;
+        request.borrow=op.borrow;request.outputCapacity=op.outputCapacity;
         request.cleanupCapacity=op.cleanupCapacity;request.expectedInputAmount=op.expectedInputAmount;
         request.bagSlot=op.bagSlot;request.bagCount=op.bagCount;request.bagTotal=op.bagTotal;
         request.reservedItems.putAll(op.reservedItems);
@@ -238,7 +239,7 @@ public final class RemoteProtocolClient {
         }else{
             Port port=op.item==null?Port.fluid(op.fluid):Port.item(op.item);
             request=new RemoteProtocol.Query(connectionId,id,port,op.readSlots,op.fluid==null?null:op.identity);
-            request.inputCleanup=op.inputCleanup;request.verifyDisplaced=op.verifyDisplaced;request.survey=survey;request.automaticItemSide=op.automaticItemSide;request.onSite=onSite;request.catalysts.addAll(op.catalystSlots);
+            request.inputCleanup=op.inputCleanup;request.verifyDisplaced=op.verifyDisplaced;request.boundOutput=op.boundOutput;request.survey=survey;request.automaticItemSide=op.automaticItemSide;request.onSite=onSite;request.catalysts.addAll(op.catalystSlots);
         }
         return request;
     }

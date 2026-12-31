@@ -598,7 +598,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
             this.bag=new ArrayList<>(bag);this.amount=amount;this.input=input;
         }
         boolean acceptsWhole(int amountMb){
-            return pickupLimit<0||pickupLimit>0&&pickupLimit%amountMb==0;
+            return BatchPickup.fitsUnit(pickupLimit,amountMb);
         }
     }
     private boolean discarded;
@@ -874,13 +874,12 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
             if(target==null){throw new ReadPending();}
             if(!target.endpoint.toData().equals(dest.toData())){throw new IllegalStateException("存放槽或访问面发生变化");}
             if(storage!=null){storage.confirmedStorage(dest);}
+            Stack destination=Stack.external(target);
             while(wait.choice<wait.candidates.size()){
                 int from=wait.candidates.get(wait.choice);
                 Stack stack=actual.get(from);
-                if(target.count!=0&&!stack.item.equals(target.item)||target.count>=Math.min(stack.stackLimit,target.slotLimit)){
-                    wait.choice++;continue;
-                }
-                long quantity=Math.min(stack.count,wait.movable.get(stack.item));
+                long quantity=BackpackSpace.stowCount(stack,destination,wait.movable.get(stack.item),stack.count);
+                if(quantity==0){wait.choice++;continue;}
                 if(stack.item.equals(wait.incoming)){
                     long room=0;
                     for(Stack other:actual){
@@ -3095,7 +3094,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         }else{recipeRuns.putAll(calculated.runs);}
         calculated.slotInputAllocations.forEach((id,allocations)->slotInputAllocations.put(id,new ArrayList<>(allocations)));
         slotInputDependencies.addAll(calculated.slotInputDependencies);
-        orderSlotCandidateProducersFirst();
+        InputTankRules.order(plan,route,recipeRuns,slotInputDependencies,inputFluidCredits);
         recipeOutputDemand.clear();recipeOutputDemand.putAll(calculated.outputDemand);
         recipeItemBudgets.clear();calculated.recipeItems.forEach((id,amounts)->recipeItemBudgets.put(id,new LinkedHashMap<>(amounts)));
         copyBudgets(calculated.machineItemBudgets,machineItemBudgets);
@@ -3674,9 +3673,6 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                 .withCatalystBindings(selectedBindings);
         cleanupGroups.clear();cleanupGroups.putAll(SerialInputCleanupPlan.build(physical));
         return false;
-    }
-    private void orderSlotCandidateProducersFirst(){
-        FrozenSlotInputBatch.producersFirst(recipeRuns,slotInputDependencies);
     }
     private FrozenSlotInputBatch frozenSlotInputBatch(int recipeId,long remainingRuns){
         return FrozenSlotInputBatch.freeze(plan,route,recipeId,remainingRuns,recipes.containsKey(recipeId),
@@ -4557,7 +4553,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                 cleaning.fluids++;combinationScan=null;
                 return Progress.busy("已核对输入罐现货，仅补足缺量");
             }
-            if(ancestorBag.heldFluid(ChainStock.inputKey(endpoint,contents.identity,observed.tanks.size()>1))>0){
+            if(!InputTankRules.canClear(ancestorBag,endpoint,contents.identity,observed.tanks.size()>1)){
                 return Progress.blocked("输入罐异液已被其它配方预留，不能抽出");
             }
             cleaning.fluidIdentity=contents.identity;
@@ -4859,9 +4855,8 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                 if(!reach(at,"投料前核对输出槽")){return Progress.busy(action);}
                 TaskRuntime.Slot seen=readSlot(at);
                 if(seen.count>0){
-                    boolean expected=output.kind.collection()?output.collection.resources.stream()
-                            .anyMatch(r->!r.fluid&&r.identity.equals(seen.item)):outputCandidates(output).contains(seen.item);
-                    if(!expected||availableItems(seen)==0||seen.count>=Math.min(seen.stackLimit,seen.slotLimit)){
+                    if(RecipeOutputSources.clearBeforeFeed(plan,route,output,seen.item,seen.count,
+                            seen.stackLimit,seen.slotLimit,availableItems(seen))){
                         Progress cleanup=clearItemOutput(at,seen,"投料前清理输出槽");
                         if(pending!=null){clearedBeforeFeed.add(output.id);}
                         return cleanup;
@@ -4908,13 +4903,9 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         }
         GenericFluidPort.Tank tank=seen.tanks.get(seen.directedTank);
         if(tank.amountMb==0){return null;}
-        boolean expected=node.kind.collection()?node.collection.resources.stream().anyMatch(r->r.fluid&&tank.identity.equals(r.identity))
-                :tank.identity.equals(node.identity);
-        // 收货中另一种目标由自己的资源行结算。首次投料前新到的现货也要清走，回执不计本批产量。
-        if(expected&&!beforeFeed){return null;}
-        long amount=availableFluid(endpoint,tank.identity,tank.amountMb);
-        if(expected&&amount==0){return null;}
-        if(!expected&&amount<tank.amountMb){
+        long amount=RecipeOutputSources.oldFluidAmount(node,tank,beforeFeed,availableFluid(endpoint,tank.identity,tank.amountMb));
+        if(amount==0){return null;}
+        if(amount<0){
             return Progress.blocked("输出罐中的其他流体仍有预留份额，已保留原液");
         }
         GenericFluidPort.Observation actual=tank.identity.equals(seen.checkedFluidIdentity)?seen:readFluid(endpoint,tank.identity,false);
@@ -5097,25 +5088,11 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         return false;
     }
 
-    private static int pickupOutputSlots(SerialRoute.Node node){
-        // 同种产物也可能分成多栈，包含只能单件堆叠的物品。
-        return Math.max(node.collection.resources.size(),node.collection.itemSlots.size()+node.collection.fluidPorts.size());
-    }
-
     // 每批只在首次备料时扩大范围。投料仍逐槽执行，不能乘单个槽的分摊量。
     private void batchInputs(SerialRoute.Node node,List<Stack> before){
-        pickupNeeds=new LinkedHashMap<>();pickupAlternates.clear();pickupReserve=0;
-        boolean first=true;
-        for(SerialRoute.Node input:recipeBatch.nodes){
-            if(input.kind!=SerialRoute.Kind.ITEM_INPUT){
-                if(input.kind.collection()){pickupReserve+=pickupOutputSlots(input);}
-                else if(!input.kind.circuit()){pickupReserve++;}
-                continue;
-            }
-            if(node!=null&&pickupNeeds.isEmpty()&&!input.id.equals(node.id)){first=false;continue;}
-            pickupNeeds.merge(input.identity,input.amount,Math::addExact);
-        }
-        if(!first||pickupNeeds.isEmpty()||itemPickupBatch==recipeBatch){return;}
+        BatchPickup pickup=new BatchPickup(recipeBatch.nodes,node,null);
+        pickupNeeds=pickup.items;pickupAlternates.clear();pickupReserve=pickup.itemReserve;
+        if(!pickup.first||pickupNeeds.isEmpty()||itemPickupBatch==recipeBatch){return;}
         expandPickup(before);
         preferSingleStore(before);
     }
@@ -5178,28 +5155,20 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
     }
 
     private int pickupSpace(List<Stack> before){
-        int free=0;
-        for(Stack stack:before){if(stack.count==0){free++;}}
-        for(Map.Entry<String,Long> entry:pickupNeeds.entrySet()){
-            String item=entry.getKey();
-            if(entry.getValue()>0&&bagAmount(before,item)-reservedBag.items.getOrDefault(item,0L)<entry.getValue()){free--;}
-        }
-        return free;
+        return BatchPickup.spare(before,pickupNeeds,item->bagAmount(before,item)-reservedBag.items.getOrDefault(item,0L));
     }
 
     private long pickupGoal(String item,int spare,long carried,long minimum){
         long current=pickupNeeds.getOrDefault(item,minimum);
-        // 背包紧张时先保证本批各材料、流体载体和收货有机会落位。后续批次到时再取。
-        if(spare<0){return minimum;}
-        if(pickupTotals==null||spare+(carried<current?1:0)<=pickupReserve){return current;}
-        return Math.max(current,pickupTotals.getOrDefault(item,0L));
+        return BatchPickup.itemGoal(current,minimum,spare,carried,pickupReserve,
+                pickupTotals==null?0L:pickupTotals.getOrDefault(item,0L));
     }
 
     private boolean takeBatchInputs(List<Stack> before)throws Exception {
         // 先取所在仓的其它材料，再走向已盘点的另一仓。盘点仅用于选站，取前重读、逐笔确认。
         int spare=pickupSpace(before);
         // 先投液的路线每笔都须给装液与空载体返还留位，尤其同种物品需分多栈携带时。
-        if(spare<0||recipeBatchNodes.get(nodeId).kind.fluid()&&spare<pickupReserve){return false;}
+        if(!BatchPickup.allowItems(recipeBatchNodes.get(nodeId).kind.fluid(),spare,pickupReserve)){return false;}
         for(int pass=0;pass<2;pass++)for(Map.Entry<String,Long> entry:pickupNeeds.entrySet()){
             String item=entry.getKey();
             int index=pickupAlternates.getOrDefault(item,itemLocations.getOrDefault(item,-1));
@@ -6216,26 +6185,17 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
     private void planFluidPickup(List<Stack> before){
         boolean laterBatch=fluidPickupBatch!=null&&fluidPickupBatch.recipeNodeId==recipeBatch.recipeNodeId;
         fluidPickupBatch=recipeBatch;
-        fluidPickupGoals.clear();fluidPickupPortLimits.clear();fluidPickupSource=0;fluidPickupReserve=1;fluidPickupChecks=0;
-        Map<String,Long> current=new LinkedHashMap<>(),items=new LinkedHashMap<>();
-        for(SerialRoute.Node input:recipeBatch.nodes){
-            if(input.kind==SerialRoute.Kind.FLUID_INPUT){
-                long missing=input.amount-inputCredit(input);
-                if(missing==0){continue;}
-                current.merge(input.identity,missing,Math::addExact);
-                fluidPickupPortLimits.merge(input.identity,missing,SerialRouteWorldPort::commonFluidUnit);
-            }else if(input.kind==SerialRoute.Kind.ITEM_INPUT){
-                items.merge(input.identity,input.amount,Math::addExact);
-            }else if(input.kind.collection()){fluidPickupReserve+=pickupOutputSlots(input);}
-            else if(!input.kind.circuit()){fluidPickupReserve++;}
-        }
+        fluidPickupGoals.clear();fluidPickupPortLimits.clear();fluidPickupSource=0;fluidPickupChecks=0;
+        BatchPickup pickup=new BatchPickup(recipeBatch.nodes,null,this::inputCredit);
+        fluidPickupPortLimits.putAll(pickup.units);fluidPickupReserve=pickup.fluidReserve;
+        Map<String,Long> current=pickup.fluids,items=pickup.items;
         if(current.isEmpty()||confirmedInputs!=0||!reservedBag.fluids.isEmpty()){return;}
         for(Map.Entry<String,Long> item:items.entrySet()){
             if(bagAmount(before,item.getKey())-reservedBag.items.getOrDefault(item.getKey(),0L)<item.getValue()){return;}
         }
         long runs=pickupRuns();
         if(runs<=recipeBatch.runs){
-            if(!items.isEmpty()||current.size()>1||!current.equals(fluidPickupPortLimits)){fluidPickupGoals.addAll(current.entrySet());}
+            if(pickup.groupFluids()){fluidPickupGoals.addAll(current.entrySet());}
             return;
         }
         Map<String,Long> total=new LinkedHashMap<>();
@@ -6253,11 +6213,6 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         }
     }
 
-    private static long commonFluidUnit(long a,long b){
-        while(b!=0){long rest=a%b;a=b;b=rest;}
-        return a;
-    }
-
     private boolean prefetchRecipeFluids()throws Exception {
         if(recipeBatch==null){return false;}
         List<Stack> before=checkedBag();
@@ -6273,7 +6228,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         for(SerialFluidCombination.Carrier carrier:scan.carriers){need=Math.max(0,need-(long)carrier.count*carrier.contained);}
         // 上次受载体容量限制时，优先用完已携带的整批，避免每次腾出一件就折返。
         if(need>0){fluidPickupChecks=0;}
-        if(need>0&&before.stream().filter(stack->stack.count==0).count()>fluidPickupReserve){
+        if(need>0&&BatchPickup.allowFluids(before,fluidPickupReserve)){
             scan.sourceNeed=need;
             scan.pickupLimit=fluidPickupPortLimits.getOrDefault(identity,0L);
             Progress stored=takeStoredCarrier(carrierStock,identity,goal.getValue(),before,scan);

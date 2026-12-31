@@ -45,6 +45,10 @@ final class RemoteDisplacedInputs {
             }
         }
     }
+    void invalidate(String owner){
+        probes.remove(owner);sources.remove(owner);
+        separate.removeIf(key->key.startsWith(owner+":"));
+    }
     boolean local(Address at,String id){return local.getOrDefault(at.physicalOwnerId(),Collections.emptySet()).contains(id);}
     boolean separate(Address at){return separate.contains(RemoteScheduleStock.fluidKey(at));}
     private boolean eligible(String scope,Address at,String id,int capacity){

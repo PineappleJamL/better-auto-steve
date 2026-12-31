@@ -127,6 +127,16 @@ public final class ServerStockReader {
         return port.new RemoteOutputRead(first,true).finishCatalyst(slots);
     }
 
+    public static Map<Integer,Stack> items(GenericInventoryPort port,Endpoint anchor,List<Integer> slots,
+            Map<String,Contents> contents,java.util.Set<String> empties)throws Exception {
+        RemoteGtCarrier reader=new RemoteGtCarrier();
+        return items(port,anchor,slots,contents,raw->{
+            Contents found=reader.contents(raw);
+            if(found==null&&reader.empty(raw)){empties.add(port.describe(raw,64).item);}
+            return found;
+        });
+    }
+
     interface CarrierReader {Contents inspect(Object isolated)throws Exception;}
 
     static Map<Integer,Stack> items(GenericInventoryPort port,Endpoint anchor,List<Integer> slots,Map<String,Contents> contents,

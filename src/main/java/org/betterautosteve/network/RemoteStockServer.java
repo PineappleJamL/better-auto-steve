@@ -93,14 +93,36 @@ public final class RemoteStockServer {
         // 预检仅记录弱引用。重查必须重新读证，旧执行权和本轮核对之间不能共用清理许可。
         private final Map<Port,InputProof> pendingInputs=new LinkedHashMap<>(),activeInputs=new LinkedHashMap<>();
         private RemoteScope activeScope;
-        void dropInputs(){pendingInputs.clear();activeInputs.clear();activeScope=null;}
+        // 仅保留本轮已验证的试装需求及其隔离样本；不得用样本替代任何机器现货或仓储读取。
+        private final Map<Long,BorrowProof> carrierNeeds=new LinkedHashMap<>();
+        private static final class BorrowProof {
+            final RemoteProtocol.CarrierNeed need;
+            final Object sample;
+            BorrowProof(RemoteProtocol.CarrierNeed need,Object sample){this.need=need;this.sample=sample;}
+        }
+        void rememberCarrier(RemoteProtocol.CarrierNeed need,Object sample){
+            if(carrierNeeds.size()>=36){carrierNeeds.remove(carrierNeeds.keySet().iterator().next());}
+            carrierNeeds.put(need.ticket,new BorrowProof(need,sample));
+        }
+        boolean permitsBorrow(Move move){
+            BorrowProof proof=carrierNeeds.get(move.borrow.ticket);
+            return proof!=null&&proof.need.same(move.borrow)&&canMerge(move.target.port)&&scope.permits(move.target);
+        }
+        void dropInputs(){carrierNeeds.clear();pendingInputs.clear();activeInputs.clear();activeScope=null;}
         void rememberInput(Query q,Snapshot snapshot,Access access){
             if(!q.verifyDisplaced||q.session!=id||snapshot.session!=id||snapshot.requestId!=q.requestId
                     ||snapshot.status!=1||snapshot.fluids.size()!=1||!q.input.equals(snapshot.fluids.get(0).identity)){return;}
-            if(pendingInputs.size()>=4096){pendingInputs.remove(pendingInputs.keySet().iterator().next());}
-            pendingInputs.put(q.port,new InputProof(access,q.requestId,snapshot.fluids.get(0)));
+            // 收货后的定向重查只更新本轮当前端点，不把新许可混入下次任务的预检。
+            Map<Port,InputProof> proofs=pendingInputs;
+            if(activeScope!=null){
+                if(scope!=activeScope||access.generation!=scope.generation||last!=q.requestId||!scope.permits(q)){return;}
+                proofs=activeInputs;
+            }
+            if(proofs.size()>=4096&&!proofs.containsKey(q.port)){proofs.remove(proofs.keySet().iterator().next());}
+            proofs.put(q.port,new InputProof(access,q.requestId,snapshot.fluids.get(0)));
         }
         void beginInputs(long after){
+            carrierNeeds.clear();
             activeScope=scope;
             activeInputs.clear();
             pendingInputs.forEach((point,proof)->{if(proof.request>after){activeInputs.put(point,proof);}});
@@ -506,6 +528,10 @@ public final class RemoteStockServer {
         for(Row row:actual){if(row.count>0){counts.merge(row.item,-(long)row.count,Math::addExact);}}
         if(counts.values().stream().anyMatch(n->n!=0)){throw new IllegalStateException("合堆后载体或背包数量已改变");}
     }
+    private static boolean matches(Stack stack,Row row){
+        return stack.count==row.count&&stack.stackLimit==row.stackLimit&&stack.slotLimit==row.slotLimit
+                &&java.util.Objects.equals(stack.item,row.item);
+    }
     private Moved transfer(Session session,Move move,Permit prior){
         Object player=session.player,world=session.world;
         Port p=move.target.port;
@@ -524,6 +550,9 @@ public final class RemoteStockServer {
                     ||!(move.target.kind==0?InteractionReach.canReach(player,p.endpoint()):InteractionReach.canReach(player,p.x,p.y,p.z))){
                 return new Moved(move,0,"玩家、光标、默认容器或原生触及范围不符");
             }
+            if(move.borrow!=null&&!session.permitsBorrow(move)){
+                return new Moved(move,4,"借用位置不在本轮共享仓储");
+            }
             if(move.expectedInputAmount>0&&!session.permitsInput(move,first)){
                 return new Moved(move,4,"本轮原输入罐的取回凭据已失效");
             }
@@ -538,6 +567,9 @@ public final class RemoteStockServer {
             if(!allowed(session,p,first,second)){return new Moved(move,4,"服务器拒绝交互或目标在核验时变化");}
             // 客户端已经持久记录本动作。服务端同样在提交前保留可独立核对的玩家与端口证据。
             session.machines.beforeMove(move);
+            if(move.outputCapacity>0){
+                org.betterautosteve.inventory.OutputTankRead.verify(player,p.address(),move.identity,move.amount,move.outputCapacity);
+            }
             if(move.cleanupCapacity!=0){
                 Tank tank=ServerStockReader.cleanup(player,p.address(),move.cleanupCapacity<0,true);
                 if(tank.capacityMb!=Math.abs(move.cleanupCapacity)||tank.amountMb!=(move.expectedInputAmount>0?move.expectedInputAmount:move.amount)||!move.identity.equals(tank.identity)){
@@ -560,8 +592,35 @@ public final class RemoteStockServer {
                         Direction direction=move.cleanupCapacity<0?Direction.SEPARATE_INPUT_TANK_TO_CARRIER:
                                 move.cleanupCapacity>0?Direction.INPUT_TANK_TO_CARRIER:
                                 move.deposit?Direction.CARRIER_TO_TANK:Direction.TANK_TO_CARRIER;
+                        List<Row> before=new java.util.ArrayList<>();
+                        ServerFluidTransfer.Recovery recovery=new ServerFluidTransfer.Recovery(
+                                ()->TransferObservation.readBag(player,p,before),
+                                move.outputCapacity==0&&session.machines.collectingFluid());
                         GenericFluidTransfer.Result result=ServerFluidTransfer.transfer(player,p.address(),move.identity,move.amount,
-                                direction,move.reservedItems,move.expectedInputAmount,move.cleanupCapacity);
+                                direction,move.reservedItems,move.expectedInputAmount,move.cleanupCapacity,recovery);
+                        if(recovery.exchanged!=null){
+                            Moved exchanged=new Moved(move,RemoteProtocol.EXCHANGED,"");
+                            TransferObservation.readBag(player,p,exchanged.bag);
+                            verifyCarrierTotals(recovery.exchanged.operationBefore,before);
+                            verifyCarrierTotals(recovery.exchanged.backpackAfter,exchanged.bag);
+                            for(int index=0;index<36;index++){
+                                Stack original=recovery.exchanged.operationBefore.get(index);
+                                Stack actual=recovery.exchanged.backpackAfter.get(index);
+                                if(!matches(original,before.get(index))||!matches(actual,exchanged.bag.get(index))){
+                                    throw new IllegalStateException("换装回执与背包实际槽位不一致");
+                                }
+                                if(!original.sameValue(actual)){exchanged.changedBefore.add(before.get(index));}
+                            }
+                            log.confirm(0);session.machines.moved(p.x,p.y,p.z,move.deposit,0);
+                            return exchanged;
+                        }
+                        if(recovery.maximum>0){
+                            Moved need=skipped(session,move,log,RemoteProtocol.NEED_CARRIER,
+                                    new IllegalStateException("缺少兼容流体载体"));
+                            need.need=new RemoteProtocol.CarrierNeed(move.identity,recovery.maximum,recovery.tail,move.target.requestId);
+                            session.rememberCarrier(need.need,recovery.sample());
+                            return need;
+                        }
                         if(result!=null){
                             converted=result.backpackAfter;
                             reply.moved=result.actualMb;
@@ -569,6 +628,12 @@ public final class RemoteStockServer {
                             reply.carrierTo=result.request.carrierAfter.item;
                         }
                     }else{
+                        if(move.borrow!=null&&!ServerFluidTransfer.acceptsBorrow(player,p.endpoint(),move.identity,
+                                move.borrow.identity,move.borrow.maximum,move.borrow.tail,
+                                session.carrierNeeds.get(move.borrow.ticket).sample)){
+                            return skipped(session,move,log,RemoteProtocol.BORROW_REJECTED,
+                                    new IllegalStateException("本仓位空容器不能按量填排"));
+                        }
                         reply.moved=move.inputCleanup
                             ?ServerItemTransfer.cleanup(player,p.endpoint(),move.identity,move.amount,log::beforeItem)
                             :ServerItemTransfer.move(player,p.endpoint(),move.identity,move.amount,move.deposit,move.acceptedTargetItems,
@@ -581,6 +646,7 @@ public final class RemoteStockServer {
             if(reply.moved<0||reply.moved>move.amount){throw new IllegalStateException("搬运数量异常");}
             log.confirm(reply.moved);
             session.machines.moved(p.x,p.y,p.z,move.deposit,reply.moved);
+            if(move.borrow!=null&&reply.moved>0){session.carrierNeeds.remove(move.borrow.ticket);}
             if(move.target.kind==1&&reply.moved>0){session.inputMoved(move,reply.moved);}
             TransferObservation.capture(player,move,reply);
             if(converted!=null){verifyCarrierTotals(converted,reply.bag);}
@@ -698,6 +764,7 @@ public final class RemoteStockServer {
         Snapshot result=new Snapshot(q,1,"");
         if(q.kind==0){
             Map<String,Contents> contents=new LinkedHashMap<>();
+            java.util.Set<String> emptyCarriers=new java.util.HashSet<>();
             Map<Integer,Stack> stacks=new LinkedHashMap<>();
             org.betterautosteve.inventory.GenericInventoryPort port=ServerStockReader.itemPort(player,p.worldKey,q.onSite,visited);
             java.util.List<Integer> outputs=new java.util.ArrayList<>(q.slots);
@@ -713,12 +780,12 @@ public final class RemoteStockServer {
             }
             if(!outputs.isEmpty()){
                 stacks.putAll(q.automaticItemSide?ServerStockReader.machine(port,p.endpoint(),outputs,contents,false)
-                        :ServerStockReader.items(port,p.endpoint(),outputs,contents));
+                        :ServerStockReader.items(port,p.endpoint(),outputs,contents,emptyCarriers));
             }
             for(int slot:q.slots){
                 Stack stack=stacks.get(slot);
                 Row row=new Row(slot,stack.item,stack.count,stack.stackLimit,stack.slotLimit);
-                row.contents=contents.get(stack.item);
+                row.contents=contents.get(stack.item);row.emptyCarrier=emptyCarriers.contains(stack.item);
                 result.rows.add(row);
             }
         }else{
@@ -733,6 +800,11 @@ public final class RemoteStockServer {
                     return NativeBlockAccess.allowed(world,player,playerType,p.x,p.y,p.z)?result
                             :new Snapshot(q,0,"领地或世界规则拒绝读取仓储");
                 }
+            }
+            if(q.boundOutput){
+                Tank tank=org.betterautosteve.inventory.OutputTankRead.read(player,p.address(),q.input,q.onSite,visited);
+                result.fluids.add(new FluidRow(tank.identity,tank.amountMb,tank.capacityMb));
+                return result;
             }
             if(q.input!=null){
                 org.betterautosteve.inventory.GenericFluidPort.Observation observed=

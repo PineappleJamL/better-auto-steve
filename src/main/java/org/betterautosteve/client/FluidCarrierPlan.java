@@ -15,7 +15,7 @@ public final class FluidCarrierPlan {
     public interface Probe {
         FluidCarrierSelection inspect(int slot,int maximum)throws Exception;
     }
-    public final int slot,amount;
+    public final int slot,amount,exchangeSlot,tail;
     public final boolean noSpace;
     /** 仅取液确实缺位时保留一组本轮可用的载体，不能把它暂存掉。 */
     public final int keepSlot;
@@ -23,7 +23,11 @@ public final class FluidCarrierPlan {
         this(slot,amount,noSpace,-1);
     }
     private FluidCarrierPlan(int slot,int amount,boolean noSpace,int keepSlot){
-        this.slot=slot;this.amount=amount;this.noSpace=noSpace;this.keepSlot=keepSlot;
+        this.slot=slot;this.amount=amount;this.noSpace=noSpace;this.keepSlot=keepSlot;exchangeSlot=-1;tail=0;
+    }
+    private FluidCarrierPlan(Carrier unit,int tail){
+        this.slot=-1;this.amount=unit.amount;this.noSpace=false;this.keepSlot=-1;
+        this.exchangeSlot=unit.slot;this.tail=tail;
     }
 
     static Carrier candidate(int slot,int count,FluidCarrierSelection selection,boolean input){
@@ -52,6 +56,7 @@ public final class FluidCarrierPlan {
         if(bag.size()!=36||maximum<1){throw new IllegalArgumentException("载体选择须完整背包和正数需求");}
         Map<String,Long> held=new HashMap<>(reserved);
         List<Carrier> options=new ArrayList<>();
+        int[] oversize=new int[36];
         for(int slot=0;slot<bag.size();slot++){
             Stack stack=bag.get(slot);
             if(stack.count==0){continue;}
@@ -60,7 +65,7 @@ public final class FluidCarrierPlan {
             if(locked>0){held.put(stack.item,remaining-locked);}
             if(locked==stack.count){continue;}
             FluidCarrierSelection result=probe.inspect(slot,maximum);
-            if(result==null){continue;}
+            if(result==null){oversize[slot]=stack.count-locked;continue;}
             check(stack,result,maximum,input);
             options.add(candidate(slot,stack.count-locked,result,input));
         }
@@ -76,6 +81,19 @@ public final class FluidCarrierPlan {
             if(plan==null){
                 if(!input){return part(options,bag);}
                 if(probeStep(options,maximum,bag,probe)){continue;}
+                // 固定单元整件量可能超过本次需求。仅在直接组合失败时补查，绝不先投整件。
+                for(int slot=0;slot<36;slot++){
+                    if(oversize[slot]==0){continue;}
+                    FluidCarrierSelection whole=probe.inspect(slot,Integer.MAX_VALUE);
+                    if(whole==null||whole.amountMb<=maximum){continue;}
+                    check(bag.get(slot),whole,Integer.MAX_VALUE,true);
+                    options.add(candidate(slot,oversize[slot],whole,true));
+                }
+                for(Carrier unit:options){
+                    if(unit.partial||!unit.returnsContainer||unit.contained!=unit.amount){continue;}
+                    int tail=SerialFluidCombination.exchangeTail(options,unit,maximum);
+                    if(tail>0){return new FluidCarrierPlan(unit,tail);}
+                }
                 return new FluidCarrierPlan(-1,0,false);
             }
             boolean changed=false;

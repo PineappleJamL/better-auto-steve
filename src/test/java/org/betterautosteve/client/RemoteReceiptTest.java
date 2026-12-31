@@ -25,7 +25,7 @@ public final class RemoteReceiptTest {
             b.writeLong(9);b.writeLong(1);b.writeByte(1);b.writeBoolean(false);text(b,"");
             b.writeInt(slot<0?0:1);
             if(slot>=0){
-                b.writeInt(slot);b.writeBoolean(true);text(b,"iron");b.writeInt(2);b.writeInt(64);b.writeInt(64);b.writeBoolean(false);
+                b.writeInt(slot);b.writeBoolean(true);text(b,"iron");b.writeInt(2);b.writeInt(64);b.writeInt(64);b.writeBoolean(false);b.writeBoolean(false);
             }
             b.writeInt(tanks);
             for(int i=0;i<tanks;i++){
@@ -42,8 +42,36 @@ public final class RemoteReceiptTest {
         try{RemoteMove.receipt(op,reply);throw new AssertionError("无效搬运回执不能推进本轮");}
         catch(IllegalStateException expected){/* 现场不明时不得重发。 */}
     }
+    private static void exchangeReceipt(Address fluid){
+        String water="5:water:null";
+        RemoteProtocol.Moved swap=new RemoteProtocol.Moved();swap.state.status=RemoteProtocol.EXCHANGED;
+        for(int slot=0;slot<36;slot++){swap.bag.add(receipt(slot,0).rows.get(0));}
+        for(int slot=0;slot<2;slot++){
+            RemoteProtocol.Row old=receipt(slot,0).rows.get(0),now=swap.bag.get(slot);
+            old.count=1;now.count=1;
+            old.item=slot==0?"waterCell":"can";now.item=slot==0?"emptyCell":"waterCan";
+            swap.changedBefore.add(old);
+        }
+        swap.changedBefore.get(0).contents=new org.betterautosteve.inventory.GenericFluidTransfer.Contents(water,1000,false);
+        swap.bag.get(1).contents=new org.betterautosteve.inventory.GenericFluidTransfer.Contents(water,1000,true);
+        RemoteOp op=new RemoteOp(RemoteOp.Kind.FLUID_FEED,null,fluid,water,144,null);
+        ByteBuf wire=Unpooled.buffer();
+        try{
+            swap.toBytes(wire);RemoteProtocol.Moved reply=new RemoteProtocol.Moved();reply.fromBytes(wire);
+            RemoteOp.Result result=RemoteMove.receipt(op,reply);
+            assert result.moved==0&&result.exchangeBefore.get(0).item.equals("waterCell")&&result.bag.get(1).item.equals("waterCan");
+            reply.moved=144;rejectMove(reply,op);reply.moved=0;
+            reply.bag.get(1).contents=new org.betterautosteve.inventory.GenericFluidTransfer.Contents(water,999,true);
+            rejectMove(reply,op);
+        }finally{wire.release();}
+        swap.changedBefore.clear();swap.state.status=RemoteProtocol.NEED_CARRIER;
+        swap.need=new RemoteProtocol.CarrierNeed(water,1000,144);
+        assert RemoteMove.receipt(op,swap).need.tail==144;
+        swap.need=new RemoteProtocol.CarrierNeed(water,1000,145);rejectMove(swap,op);
+    }
     private static void spaceReceipt(Endpoint item){
         Address fluid=new Address("world",180,25,65,26,2);
+        exchangeReceipt(fluid);
         RemoteProtocol.Moved reply=new RemoteProtocol.Moved();
         reply.state=receipt(-1,0);reply.state.status=RemoteProtocol.NO_SPACE;reply.state.reason="返还需要空位";
         for(int slot=0;slot<36;slot++){reply.bag.add(receipt(slot,0).rows.get(0));}

@@ -78,11 +78,38 @@ public final class RemoteProtocolTest {
         snapshot.reason=new String(new char[31000]);
         check(!RemoteProtocol.fits(snapshot),"超长回执不能发送或截断");
         inputProof(probe.port);
+        refreshedInput(probe.port);
         cleanup(port);
         configurationSession();
         spaceReceipt(probe.port);
         reservations(probe.port,port);
         System.out.println("RemoteProtocolTest passed");
+    }
+    private static void refreshedInput(RemoteProtocol.Port port){
+        Object tile=new Object();
+        RemoteStockServer.Session session=new RemoteStockServer.Session(93,new Object(),new Object());
+        RemoteScope declared=new RemoteScope(port.worldKey,port.dimension);
+        declared.add(port,0,RemoteScope.INPUT);
+        session.scope=new RemoteScope(port.worldKey,port.dimension);
+        for(RemoteScope.Packet page:declared.packets()){session.scope.accept(page);}
+        session.beginInputs(0);
+        RemoteProtocol.Query q=new RemoteProtocol.Query(93,20,port,java.util.Collections.emptyList(),"5:water:null");
+        q.verifyDisplaced=true;
+        RemoteProtocol.Snapshot seen=new RemoteProtocol.Snapshot(q,1,"");
+        seen.fluids.add(new RemoteProtocol.FluidRow(q.input,1300,4000));
+        RemoteStockServer.Access proof=new RemoteStockServer.Access(0,tile,null);
+        session.remember(port.dimension,port.x,port.y,port.z,proof);
+        check(session.accept(q.session,q.requestId),"重查请求须属于本轮");
+        session.rememberInput(q,seen,proof);
+        RemoteProtocol.Move move=new RemoteProtocol.Move(93,21,port,q.input,1000,false,0);
+        move.cleanupCapacity=4000;move.expectedInputAmount=1300;
+        check(session.permitsInput(move,tile),"收货后同一任务重查应立即更新原罐许可");
+        session.inputMoved(move,400);
+        check(session.accept(93,21),"后续请求必须递增");
+        session.rememberInput(q,seen,proof);
+        check(!session.permitsInput(move,tile),"迟到的重读不能恢复已取额度");
+        session.beginInputs(0);
+        check(!session.permitsInput(move,tile),"收尾证据不能加入下轮预检");
     }
     private static void inputProof(RemoteProtocol.Port port){
         Object tile=new Object();
@@ -196,7 +223,7 @@ public final class RemoteProtocolTest {
         check("filled".equals(decoded.carrierFrom)&&"empty".equals(decoded.carrierTo),"联合事务保留单件载体变形证据");
     }
     private static void configurationSession(){
-        check(RemoteProtocol.VERSION==11&&RemoteProtocol.CHANNEL.equals("bas-stock-v11"),"旧端不能混用缺空间回执和空容器合并动作");
+        check(RemoteProtocol.VERSION==12&&RemoteProtocol.CHANNEL.equals("bas-stock-v12"),"旧端不能混用缺空间回执和空容器合并动作");
         RemoteStockServer.Session left=new RemoteStockServer.Session(91,new Object(),new Object());
         RemoteStockServer.Session right=new RemoteStockServer.Session(92,new Object(),new Object());
         check(left.config!=null&&left.config!=right.config,"配置核验凭据必须按连接隔离");
@@ -257,6 +284,26 @@ public final class RemoteProtocolTest {
         take.reservedItems.put("empty",1L);
         check(take.valid(),"取液也应保护整件");
         RemoteProtocol.Move ore=new RemoteProtocol.Move(93,13,item,"ore",1,false,0);
+        ore.borrow=new RemoteProtocol.CarrierNeed("water",1000,500,12);
+        RemoteStockServer.Session owner=new RemoteStockServer.Session(93,new Object(),new Object());
+        RemoteScope stores=new RemoteScope("world",0);stores.add(item,item.slot,RemoteScope.STORE);
+        owner.scope=new RemoteScope("world",0);owner.scope.accept(stores.packets().removeFirst());
+        owner.beginInputs(0);
+        check(!owner.permitsBorrow(ore),"未实查缺接收件不得借用");
+        owner.rememberCarrier(ore.borrow,null);
+        check(owner.permitsBorrow(ore),"服务端认可本轮需求和已授权共享仓槽");
+        RemoteProtocol.Move wrong=new RemoteProtocol.Move(93,14,item,"ore",1,false,0);
+        wrong.borrow=new RemoteProtocol.CarrierNeed("water",1000,500,11);
+        check(!owner.permitsBorrow(wrong),"其它借用凭据不能重放");
+        owner.beginInputs(12);
+        check(!owner.permitsBorrow(ore),"新一轮不继承上轮载体需求");
+        RemoteProtocol.Move borrow=new RemoteProtocol.Move();roundTrip(ore,borrow);
+        borrow.target.requestId++;borrow.permit=13;
+        check(borrow.valid()&&borrow.commits(ore)&&borrow.borrow.ticket==12,"借用请求须原样往返");
+        borrow.borrow=new RemoteProtocol.CarrierNeed("water",1000,400,12);
+        check(!borrow.commits(ore),"不能替换换装尾量");
+        borrow.amount=2;check(!borrow.valid(),"每次只借一件空容器");
+        ore.borrow=null;
         ore.reservedItems.put("cell",1L);
         check(!ore.valid(),"物品搬运不允许附带载体保留");
         prepare.reservedItems.put("cell",0L);
