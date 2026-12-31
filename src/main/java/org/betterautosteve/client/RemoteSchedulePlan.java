@@ -8,13 +8,11 @@ import org.betterautosteve.task.CatalystRouteBindings.Binding;
 import org.betterautosteve.task.SerialRecipeConfiguration;
 import org.betterautosteve.task.SerialRecipePlan;
 import org.betterautosteve.task.SerialRecipePlan.Batch;
-import org.betterautosteve.task.SerialRecipePlan.Ingredient;
 import org.betterautosteve.task.SerialRecipePlan.Result;
 import org.betterautosteve.task.SerialRoute;
 import org.betterautosteve.task.SerialRouteRun;
 import org.betterautosteve.task.SlotCandidateAllocator;
 import org.betterautosteve.task.SupplyLink;
-import org.betterautosteve.task.WorkbenchTransaction;
 import org.betterautosteve.task.WorkbenchTransaction.Stack;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -144,13 +142,7 @@ final class RemoteSchedulePlan {
         }finally{ancestors.remove(ancestors.size()-1);}
     }
     private Budget supply(Job job,Result result,SerialRecipePlan.Missing need,Budget budget){
-        int index=-1;
-        if(need.routeNodeId!=null){
-            for(int i=0;i<job.route.nodes.size();i++){if(need.routeNodeId.equals(job.route.nodes.get(i).id)){index=i;break;}}
-        }
-        Map<String,Object> row=SupplyMaterial.preflightRow(job.plan,job.route,result,need,index);
-        SerialRouteRun.Missing missing=SerialRouteRun.Missing.preflightDetails(need.identity,need.fluid,need.amount,need.required,
-                index,Collections.singletonList(row));
+        SerialRouteRun.Missing missing=SupplyMaterial.preflightNeed(job.plan,job.route,result,need);
         SupplyMaterial material=SupplyMaterial.missing(job.plan,job.route,missing,choices.getOrDefault(job.scope,Collections.emptyList())).get(0);
         Map<SupplyLink,Job> valid=links.getOrDefault(job.scope,Collections.emptyMap());
         Set<SupplyLink> tried=new HashSet<>();
@@ -194,11 +186,11 @@ final class RemoteSchedulePlan {
                 result.inputFluidCredits,result.inputFluidIdentities):SerialRecipePlan.batchWithSlotInputs(job.plan,job.route,id,runs,demand,selected);
     }
 
-    private final class Rules implements SerialRecipePlan.StockRules {
-        final Map<Integer,WorkbenchSelection> benches=new LinkedHashMap<>();
+    private final class Rules extends WorkbenchStockRules {
         private final Job job;
         private final Budget budget;
         Rules(Job job,Budget budget){
+            super(new LinkedHashMap<>(),stock.bag);
             this.job=job;this.budget=budget;
             for(WorkbenchSelection selection:choices.getOrDefault(job.scope,Collections.emptyList())){benches.put(selection.nodeId,selection);}
         }
@@ -221,34 +213,5 @@ final class RemoteSchedulePlan {
             Contents liquid=stock.contents.get(item);return liquid==null?null:liquid.identity;
         }
         @Override public int containedMb(String item){return stock.contents.get(item).amountMb;}
-        @Override public List<Ingredient> ingredients(int id){
-            WorkbenchSelection selection=benches.get(id);
-            if(selection==null){return Collections.emptyList();}
-            List<Ingredient> result=new ArrayList<>();
-            for(int i=0;i<selection.grid.size();i++){
-                String item=selection.grid.get(i);
-                if(item!=null){result.add(new Ingredient(item,selection.candidates.get(i),selection.reuses(i,item)));}
-            }
-            return result;
-        }
-        @Override public List<Ingredient> selectTools(int id,List<Ingredient> cells,long runs,Map<String,Long> available){
-            return benches.get(id).selectTools(cells,runs,available,stock.bag,benches.values());
-        }
-        @Override public boolean matches(int id,String required,String actual){
-            WorkbenchSelection selection=benches.get(id);
-            if(selection==null){return required.equals(actual);}
-            for(int i=0;i<selection.grid.size();i++){
-                if(required.equals(selection.grid.get(i))&&WorkbenchTransaction.matchesIngredient(selection.candidates.get(i),actual)){return true;}
-            }
-            return false;
-        }
-        @Override public boolean reusable(int id,String required,String actual){
-            WorkbenchSelection selection=benches.get(id);
-            if(selection==null){return false;}
-            for(int i=0;i<selection.grid.size();i++){
-                if(required.equals(selection.grid.get(i))&&selection.reuses(i,actual)){return true;}
-            }
-            return false;
-        }
     }
 }

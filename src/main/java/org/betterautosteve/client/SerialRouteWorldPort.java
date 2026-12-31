@@ -2326,10 +2326,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
     List<SerialRouteRun.Missing> preflightNeeds(SerialRecipePlan.Result result){
         List<SerialRouteRun.Missing> needs=new ArrayList<>();
         for(SerialRecipePlan.Missing missing:result.supplyMissing){
-            int index=missing.routeNodeId==null?uniqueInputIndex(missing.identity,missing.fluid):routeInputIndex(missing.routeNodeId);
-            Map<String,Object> row=SupplyMaterial.preflightRow(plan,route,result,missing,index);
-            needs.add(SerialRouteRun.Missing.preflightDetails(missing.identity,missing.fluid,missing.amount,missing.required,
-                    index,Collections.singletonList(row)));
+            needs.add(SupplyMaterial.preflightNeed(plan,route,result,missing));
         }
         return needs;
     }
@@ -2989,7 +2986,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                 rootDemands.put(id,match?supplyRecipeTarget:0L);if(match){assigned=true;}
             }
         }
-        SerialRecipePlan.StockRules rules=new SerialRecipePlan.StockRules(){
+        SerialRecipePlan.StockRules rules=new WorkbenchStockRules(recipes,stock.backpack){
             @Override public GenericFluidPort.Tank inputTank(SerialRoute.Node node){return stock.inputs.get(node.id);}
             @Override public Map<String,Long> borrowedCatalysts(ExecutionPlan.Node recipe){
                 return catalystCheck==null?recipe.catalysts:catalystCheck.held(recipe);
@@ -3004,34 +3001,6 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                 if(free==null){return 0;}
                 long total=carrierCount(stock,item);
                 return Math.multiplyExact(total-free,containedMb(item));
-            }
-            @Override public List<SerialRecipePlan.Ingredient> ingredients(int recipeId){
-                WorkbenchSelection recipe=recipes.get(recipeId);if(recipe==null){return Collections.emptyList();}
-                List<SerialRecipePlan.Ingredient> cells=new ArrayList<>();
-                for(int cell=0;cell<recipe.grid.size();cell++){
-                    String required=recipe.grid.get(cell);
-                    if(required!=null){cells.add(new SerialRecipePlan.Ingredient(required,recipe.candidates.get(cell),recipe.reuses(cell,required)));}
-                }
-                return cells;
-            }
-            @Override public List<SerialRecipePlan.Ingredient> selectTools(int id,List<SerialRecipePlan.Ingredient> cells,
-                    long runs,Map<String,Long> available){
-                return recipes.get(id).selectTools(cells,runs,available,stock.backpack,recipes.values());
-            }
-            @Override public boolean matches(int recipeId,String required,String actual){
-                WorkbenchSelection recipe=recipes.get(recipeId);
-                if(recipe==null){return required.equals(actual);}
-                for(int cell=0;cell<recipe.grid.size();cell++){
-                    if(required.equals(recipe.grid.get(cell))&&WorkbenchTransaction.matchesIngredient(recipe.candidates.get(cell),actual)){return true;}
-                }
-                return false;
-            }
-            @Override public boolean reusable(int recipeId,String required,String actual){
-                WorkbenchSelection recipe=recipes.get(recipeId);if(recipe==null){return false;}
-                for(int cell=0;cell<recipe.grid.size();cell++){
-                    if(required.equals(recipe.grid.get(cell))&&recipe.reuses(cell,actual)){return true;}
-                }
-                return false;
             }
         };
         if(!stock.checks.isEmpty()){
@@ -3085,7 +3054,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         shortageStocks.clear();
         if(!calculated.supplyMissing.isEmpty()){
             for(SerialRecipePlan.Missing need:calculated.supplyMissing){
-                int index=need.routeNodeId==null?uniqueInputIndex(need.identity,need.fluid):routeInputIndex(need.routeNodeId);
+                int index=SupplyMaterial.inputIndex(route,need);
                 long physical=(need.fluid?physicalFluids:physicalItems).getOrDefault(need.identity,0L);
                 long available=(need.fluid?fluids:items).getOrDefault(need.identity,0L);
                 if(preflight!=null){
@@ -3131,11 +3100,9 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
             recordClaimedMigration();
             SerialRecipePlan.Missing missing=calculated.supplyMissing.get(0);
             List<Map<String,Object>> allMissing=new ArrayList<>();
-            int missingNodeIndex=missing.routeNodeId==null?uniqueInputIndex(missing.identity,missing.fluid)
-                    :routeInputIndex(missing.routeNodeId);
+            int missingNodeIndex=SupplyMaterial.inputIndex(route,missing);
             for(SerialRecipePlan.Missing absent:calculated.supplyMissing){
-                int nodeIndex=absent.routeNodeId==null?uniqueInputIndex(absent.identity,absent.fluid)
-                        :routeInputIndex(absent.routeNodeId);
+                int nodeIndex=SupplyMaterial.inputIndex(route,absent);
                 Map<String,Object> detail=new LinkedHashMap<>(SupplyMaterial.preflightRow(plan,route,calculated,absent,nodeIndex));
                 detail.put("required",absent.required);
                 allMissing.add(Collections.unmodifiableMap(detail));
@@ -3349,27 +3316,6 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
             result=calculateStock(items,fluids,rules,roots);
         }
         throw new IllegalArgumentException("容器整件和内部流体的共享用量无法在本次预算内确定");
-    }
-    private int uniqueInputIndex(String identity,boolean fluid){
-        java.util.Set<String> heads=new java.util.LinkedHashSet<>();
-        for(int i=0;i<route.nodes.size();i++){
-            SerialRoute.Node candidate=route.nodes.get(i);
-            if(candidate.kind.input()&&candidate.kind.fluid()==fluid&&identity.equals(candidate.identity)){
-                SerialRecipeConfiguration.Group group=route.recipes==null?null:route.recipes.groupFor(candidate.id);
-                heads.add(group==null?candidate.id:SerialRecipeConfiguration.inputHead(candidate,group));
-            }
-        }
-        if(heads.size()!=1){return -1;}
-        String head=heads.iterator().next();
-        for(int i=0;i<route.nodes.size();i++){if(route.nodes.get(i).id.equals(head)){return i;}}
-        return -1;
-    }
-    private int routeInputIndex(String routeNodeId){
-        for(int index=0;index<route.nodes.size();index++){
-            SerialRoute.Node node=route.nodes.get(index);
-            if(routeNodeId.equals(node.id)&&(node.kind.input()||node.kind.craft())){return index;}
-        }
-        return -1;
     }
     private static void copyBudgets(Map<Integer,Map<String,Map<String,Long>>> source,Map<Integer,Map<String,Map<String,Long>>> target){
         target.clear();
@@ -6536,7 +6482,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         if(checkpoint!=null){
             CatalystLedger.Snapshot saved=checkpoint.poll();
             if(saved==null){return Progress.busy();}
-            if(saved.pending!=null||saved.nextNode!=routeInputIndex(node.id)||saved.remaining!=remaining-settlingCredit){
+            if(saved.pending!=null||saved.nextNode!=SupplyMaterial.routeInputIndex(route,node.id)||saved.remaining!=remaining-settlingCredit){
                 throw new IllegalStateException("输入罐抵扣与持久批次进度不一致");
             }
             if(settlingCredit==0){

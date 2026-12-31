@@ -154,6 +154,39 @@ final class SupplyMaterial {
         return null;
     }
 
+    static SerialRouteRun.Missing preflightNeed(ExecutionPlan plan,SerialRoute route,SerialRecipePlan.Result result,
+            SerialRecipePlan.Missing missing){
+        int index=inputIndex(route,missing);
+        Map<String,Object> row=preflightRow(plan,route,result,missing,index);
+        return SerialRouteRun.Missing.preflightDetails(missing.identity,missing.fluid,missing.amount,missing.required,
+                index,Collections.singletonList(row));
+    }
+
+    static int inputIndex(SerialRoute route,SerialRecipePlan.Missing need){
+        return need.routeNodeId==null?uniqueInputIndex(route,need.identity,need.fluid):routeInputIndex(route,need.routeNodeId);
+    }
+    private static int uniqueInputIndex(SerialRoute route,String identity,boolean fluid){
+        java.util.Set<String> heads=new java.util.LinkedHashSet<>();
+        for(int i=0;i<route.nodes.size();i++){
+            SerialRoute.Node candidate=route.nodes.get(i);
+            if(candidate.kind.input()&&candidate.kind.fluid()==fluid&&identity.equals(candidate.identity)){
+                SerialRecipeConfiguration.Group group=route.recipes==null?null:route.recipes.groupFor(candidate.id);
+                heads.add(group==null?candidate.id:SerialRecipeConfiguration.inputHead(candidate,group));
+            }
+        }
+        if(heads.size()!=1){return -1;}
+        String head=heads.iterator().next();
+        for(int i=0;i<route.nodes.size();i++){if(route.nodes.get(i).id.equals(head)){return i;}}
+        return -1;
+    }
+    static int routeInputIndex(SerialRoute route,String routeNodeId){
+        for(int index=0;index<route.nodes.size();index++){
+            SerialRoute.Node node=route.nodes.get(index);
+            if(routeNodeId.equals(node.id)&&(node.kind.input()||node.kind.craft())){return index;}
+        }
+        return -1;
+    }
+
     /** 只公开该缺口候选未分配的实物零头。后续选择时仍根据当时的槽位授权核验候选。 */
     static Map<String,Object> preflightRow(ExecutionPlan plan,SerialRoute route,SerialRecipePlan.Result result,
             SerialRecipePlan.Missing need,int index){
