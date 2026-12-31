@@ -69,7 +69,10 @@ final class TaskRunInputLock implements ConfigurationGraphInputBridge.Handler {
 
     static TaskFailureFeedback routeFailure(boolean remote,Map<?,?> route){
         // 联机没有单人批次和投料记录，不能推断「尚未投料」或建议直接重试。
-        return !remote&&"BLOCKED".equals(route.get("phase"))?TaskFailureFeedback.from(route):null;
+        if(!"BLOCKED".equals(route.get("phase"))){return null;}
+        if(remote&&(Boolean.TRUE.equals(route.get("unknown"))||!(route.get("reasonItems") instanceof List<?>)
+                ||!TaskFailureFeedback.materialShortage(String.valueOf(route.get("reason"))))){return null;}
+        return TaskFailureFeedback.from(route);
     }
 
     static List<String> routeDetails(boolean remote,Map<?,?> route){

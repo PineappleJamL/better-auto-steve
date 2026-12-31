@@ -104,6 +104,9 @@ final class ChainPreflight {
             this.needs=needs;this.problems=problems;this.surplus=surplus;
         }
         static Scan read(Job job,SerialRouteWorldPort port,SerialRecipePlan.Result result){
+            return read(job,result,Collections.emptyList(),port);
+        }
+        static Scan read(Job job,SerialRecipePlan.Result result,List<WorkbenchSelection> benches,SerialRouteWorldPort port){
             List<Need> needs=new ArrayList<>();
             // 同一身份拆到多个消费槽时，原始总需求只计一次。逐槽分配产生的独立需求则分别累计。
             Map<String,Long> available=new LinkedHashMap<>();
@@ -112,14 +115,16 @@ final class ChainPreflight {
                 if(need.routeNodeId!=null){separate.add(need);continue;}
                 available.merge((need.fluid?"f:":"i:")+need.identity,need.required-need.amount,Math::addExact);
             }
+            // 单人使用已复核容量和候选的现场端口，联机只使用本次已验证的树和回执。
+            List<SerialRouteRun.Missing> local=port==null?null:port.preflightNeeds(result);
             int index=0;
-            for(SerialRouteRun.Missing need:port.preflightNeeds(result)){
-                SerialRecipePlan.Missing source=result.supplyMissing.get(index++);
+            for(SerialRecipePlan.Missing source:result.supplyMissing){
+                SerialRouteRun.Missing need=local==null?SupplyMaterial.preflightNeed(job.plan,job.route,result,source):local.get(index++);
                 // 主路线先确认本来就需要的首批。若没收到概率产物，实际路线仍按新鲜库存报告缺量。
                 if(job.target==null&&!result.incidentalBatches.isEmpty()){continue;}
-                SupplyMaterial row=port.supplyMaterials(need).get(0);
-                if(port.uncertainPreflight(need.identity,need.fluid)
-                        ||row.outputs.keySet().stream().anyMatch(id->port.uncertainPreflight(id,need.fluid))){continue;}
+                SupplyMaterial row=(port==null?SupplyMaterial.missing(job.plan,job.route,need,benches):port.supplyMaterials(need)).get(0);
+                if(port!=null&&(port.uncertainPreflight(need.identity,need.fluid)
+                        ||row.outputs.keySet().stream().anyMatch(id->port.uncertainPreflight(id,need.fluid)))){continue;}
                 String key=(need.fluid?"f:":"i:")+need.identity;
                 long required=source.required;
                 if(!separate.contains(source)){
@@ -127,24 +132,28 @@ final class ChainPreflight {
                     available.remove(key);
                 }
                 needs.add(new Need(need,new SupplyMaterial(row.identity,row.fluid,row.recipeId,row.amount,
-                        row.outputs,row.configured,required,false),port.shortageStock(source)));
+                        row.outputs,row.configured,required,false),port==null?null:port.shortageStock(source)));
             }
             Map<Integer,List<RecipeCapacityIssue>> byRecipe=new LinkedHashMap<>();
             for(RecipeCapacityIssue issue:result.capacityIssues){
                 byRecipe.computeIfAbsent(issue.recipeId,k->new ArrayList<>()).add(issue);
             }
             List<ChainReport.Problem> problems=new ArrayList<>();
-            for(String reason:port.preflightProblems()){
-                problems.add(job.problem(-1,reason,true,Collections.emptyList()));
+            if(port!=null){
+                for(String reason:port.preflightProblems()){
+                    problems.add(job.problem(-1,reason,true,Collections.emptyList()));
+                }
+                port.addCatalystReport(job,needs,problems);
             }
-            port.addCatalystReport(job,needs,problems);
             byRecipe.forEach((id,issues)->problems.add(job.problem(id,"绑定容量不足",false,issues)));
             result.unverified.forEach((id,reason)->problems.add(job.problem(id,reason,true,Collections.emptyList())));
             if(result.dependencyFailure!=null){problems.add(job.dependency(result.dependencyFailure));}
             Scan scan=new Scan(needs,problems,job.target==null?0:result.surplus(job.target.output,
                     job.target.outputKind==ExecutionPlan.OutputKind.FLUID_MB));
-            scan.monitor=port.monitor;
-            scan.catalysts=port.checkedCatalysts();
+            if(port!=null){
+                scan.monitor=port.monitor;
+                scan.catalysts=port.checkedCatalysts();
+            }
             return scan;
         }
     }

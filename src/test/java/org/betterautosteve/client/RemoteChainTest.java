@@ -42,7 +42,14 @@ public final class RemoteChainTest {
         final Map<SupplyLink,Job> found=new LinkedHashMap<>();
         int polls;
         boolean cancelled;
-        @Override public Map<SupplyLink,Job> search(Job job,List<SupplyMaterial> rows){
+        List<SupplyLink> requested;
+        ReflectiveOperationException failure;
+        @Override public Map<SupplyLink,Job> discover(Job job,List<SupplyMaterial> rows,List<SupplyLink> links)throws Exception {
+            requested=links;
+            return search(job,rows);
+        }
+        @Override public Map<SupplyLink,Job> search(Job job,List<SupplyMaterial> rows)throws Exception {
+            if(failure!=null){throw failure;}
             return ++polls%2==1?null:found;
         }
         @Override public void cancel(){cancelled=true;}
@@ -74,6 +81,63 @@ public final class RemoteChainTest {
         check(catalog.polls==4,"复用同一目标的核验结果");
         try{chain.links().get(main.scope).clear();throw new AssertionError("可篡改来源");}
         catch(UnsupportedOperationException expected){checks++;}
+    }
+    private static void reportAndSelections()throws Exception {
+        SupplyLink saved=link(1,"part"),once=link(2,"part"),alternative=link(3,"part"),nested=link(4,"raw");
+        Job main=job(0,"goal",saved),child=job(2,"part",nested);
+        Catalog catalog=new Catalog();
+        catalog.found.put(saved,job(1,"part"));catalog.found.put(once,child);
+        catalog.found.put(alternative,job(3,"part"));catalog.found.put(nested,job(4,"raw"));
+        Map<String,List<SupplyLink>> selections=new LinkedHashMap<>();
+        selections.put(main.scope,new ArrayList<>(Collections.singletonList(once)));
+        selections.put(child.scope,Collections.emptyList());
+        RemoteChain chain=new RemoteChain(main,Collections.emptyList(),catalog,selections);
+        selections.get(main.scope).clear();selections.clear();
+        List<SupplyMaterial> rows=SupplyMaterial.all(main.plan,main.route);
+        try{chain.search(main,rows);throw new AssertionError("未核验即检索报告");}
+        catch(IllegalStateException expected){checks++;}
+        run(chain,catalog);
+        check(catalog.requested.equals(Collections.singletonList(once)),"仓储核验只检索本次选择的书签");
+        check(chain.jobs().equals(Arrays.asList(main,child)),"本次替换和下级取消选择均冻结，不读取旧仓储");
+        check(chain.links().get(main.scope).equals(Collections.singletonMap(once,child))&&chain.links().get(child.scope).isEmpty(),
+                "本次仅授权核实过的选中项");
+        check(main.route.supplyLinks.equals(Collections.singletonList(saved))&&child.route.supplyLinks.equals(Collections.singletonList(nested)),
+                "原路线保留，供按原值安全保存");
+        check(chain.search(main,Collections.emptyList()).isEmpty(),"空缺料不启动目录搜索");
+        check(chain.search(main,rows)==null,"报告分刻等候检索");
+        Map<SupplyLink,Job> choices=chain.search(main,rows);
+        check(new ArrayList<>(choices.keySet()).equals(Arrays.asList(saved,once,alternative)),"缺料报告可选未链接书签，排除无关材料");
+        check(chain.jobs().size()==2&&chain.links().get(main.scope).size()==1,"报告查候选不扩展仓储和执行权限");
+        SupplyMaterial configured=new SupplyMaterial("part",false,0,1,Collections.singletonMap("part",1L),true);
+        List<SupplyMaterial> mixed=Arrays.asList(configured,new SupplyMaterial("raw",false,0,1,Collections.singletonMap("raw",1L),false));
+        check(chain.search(main,mixed)==null&&chain.search(main,mixed).keySet().equals(Collections.singleton(nested)),
+                "已配置生产节点不能改用备选");
+        catalog.failure=new ReflectiveOperationException("检索期间 NEI 书签变化");
+        try{chain.search(main,rows);throw new AssertionError("接受变化中的目录");}
+        catch(IllegalStateException expected){
+            check(ChainStorageSearch.localDiscoveryFailure(expected)&&catalog.cancelled,"检索变化清空本批，交给单人预检处理");
+        }
+        RemoteChain incomplete=new RemoteChain(main,Collections.emptyList(),catalog);
+        run(incomplete,catalog);
+        check(!incomplete.problems().isEmpty()&&incomplete.links().get(main.scope).isEmpty(),
+                "检索期间书签变化应产生预检问题，不能授权下级");
+        catalog.failure=null;
+        catalog.found.put(once,new Job(child.scope,child.plan,child.route.withSupplyLinks(Collections.emptyList()),
+                child.source,child.stations,child.target));
+        check(chain.search(main,rows)==null,"重新核验下级配置");
+        try{chain.search(main,rows);throw new AssertionError("允许本轮已选书签更换授权");}
+        catch(IllegalStateException expected){check(expected.getMessage().contains("已变化"),"已核实的路线不能在报告中被替换");}
+        catalog.found.put(once,child);
+        catalog.found.put(alternative,stations(job(3,"part"),StationBindings.empty(child.plan,"other","episode",PLAYER,0)));
+        check(chain.search(main,rows)==null,"重查目录不沿用上次结果");
+        try{chain.search(main,rows);throw new AssertionError("可选异服来源");}
+        catch(IllegalStateException expected){check(expected.getMessage().contains("服务器"),"报告仍核对服务器身份");}
+        check(chain.search(main,rows)==null,"报告检索等待中可取消");
+        catalog.cancelled=false;
+        chain.cancel();
+        check(catalog.cancelled,"取消同时终止目录检索");
+        try{chain.search(main,rows);throw new AssertionError("取消后仍能检索报告");}
+        catch(IllegalStateException expected){checks++;}
     }
     private static void multipleRoots()throws Exception {
         Job x=job(1,"part"),y=job(2,"board");
@@ -132,7 +196,7 @@ public final class RemoteChainTest {
         catch(IllegalStateException expected){check(expected.getMessage().contains("账号"),"跨账号明确中止");}
     }
     public static void main(String[] args)throws Exception {
-        nested();multipleRoots();cancellation();wrongAccount();optionalStorage();
+        nested();reportAndSelections();multipleRoots();cancellation();wrongAccount();optionalStorage();
         System.out.println("RemoteChainTest: "+checks+" checks passed");
     }
 }

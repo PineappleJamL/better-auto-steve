@@ -11,6 +11,7 @@ import org.betterautosteve.task.SupplyLink;
 /** 联机调度只接收已核实的窗口回执。未收齐的批次保留在队列中，不能再次参与投料规划。 */
 final class RemoteSchedule {
     private final Job root;
+    private final Map<String,List<SupplyLink>> selections;
     private final Map<Integer,Long> incidentalRunsLeft=new LinkedHashMap<>();
     private final Map<String,Long> goals=new LinkedHashMap<>();
     private final boolean fluidGoals;
@@ -19,6 +20,8 @@ final class RemoteSchedule {
     private final Map<String,List<WorkbenchSelection>> choices;
     private final ArrayDeque<RemoteScheduleBatch> ready=new ArrayDeque<>(),waiting=new ArrayDeque<>();
     private RemoteScheduleBatch current;
+    private RemoteTaskMonitor monitor;
+    void monitor(RemoteTaskMonitor value){monitor=value;}
     private RemoteSchedulePlan plan;
     private RemoteOp pending;
     private long tick;
@@ -26,6 +29,11 @@ final class RemoteSchedule {
     private String status="核对联机仓储和输出端口";
 
     RemoteSchedule(List<Job> jobs,Map<String,Map<SupplyLink,Job>> links,Map<String,List<WorkbenchSelection>> choices){
+        this(jobs,links,choices,java.util.Collections.emptyMap());
+    }
+    RemoteSchedule(List<Job> jobs,Map<String,Map<SupplyLink,Job>> links,Map<String,List<WorkbenchSelection>> choices,
+            Map<String,List<SupplyLink>> selections){
+        this.selections=selections;
         if(jobs.isEmpty()){throw new IllegalArgumentException("没有联机主任务");}
         root=jobs.get(0);
         stock=new RemoteScheduleStock(jobs);
@@ -44,7 +52,7 @@ final class RemoteSchedule {
         if(!goals.isEmpty()&&stock.visits.size()>1){stock.visits.addFirst(new RemoteOp(RemoteOp.Kind.BAG,null,null,null,0,null));}
     }
     private void checkGoal(RemoteOp.Result result){
-        if(goals.isEmpty()||result.unavailable!=null){return;}
+        if(goals.isEmpty()||stock.incomplete()){return;}
         boolean bag=pending.kind==RemoteOp.Kind.BAG;
         if(!bag&&(stock.visits.size()<=1||(fluidGoals
                 ?result.fluids.keySet().stream().noneMatch(goals::containsKey)
@@ -56,8 +64,16 @@ final class RemoteSchedule {
             if(totals.getOrDefault(goal.getKey(),0L)<goal.getValue()){return;}
         }
         // 走访期间背包可能改变，只有最新背包回执才能判定目标已满足。
-        if(bag){done=true;status="目标已满足";}
+        if(bag){
+            done=true;status="目标已满足";
+            if(monitor!=null){monitor.satisfied(stock);}
+        }
         else{stock.visits.addFirst(new RemoteOp(RemoteOp.Kind.BAG,null,null,null,0,null));}
+    }
+    boolean initialStockReady(){return !blocked&&!done&&plan==null&&pending==null&&stock.visits.isEmpty();}
+    RemoteReportStock reportStock(){
+        if(!initialStockReady()){throw new IllegalStateException("盘点尚未结束或已进入执行");}
+        return new RemoteReportStock(stock,choices);
     }
     int survey(){return stock.survey(pending);}
     boolean checkingMold(){return current!=null&&pending!=null&&pending.kind==RemoteOp.Kind.READ;}
@@ -76,10 +92,15 @@ final class RemoteSchedule {
             if(current==null&&waiting.isEmpty()&&!planned){
                 // 上一批已收齐，后续批次必须按新回执重算。旧候选失去实物时不能陷入等待零批次。
                 ready.clear();
-                plan=new RemoteSchedulePlan(stock,links,choices);
+                plan=new RemoteSchedulePlan(stock,links,choices,selections);
                 ready.addAll(plan.batches(root,incidentalRunsLeft));
                 planned=true;
-                if(ready.isEmpty()){done=true;status="目标已满足";return null;}
+                if(ready.isEmpty()){
+                    done=true;status="目标已满足";
+                    if(monitor!=null){monitor.satisfied(stock);}
+                    return null;
+                }
+                if(monitor!=null){monitor.planned(ready,stock);}
             }
             // 先完成当前批次投料。其它分支启动时必须扣除已移出仓库和背包的实物。
             int candidates=ready.size();
@@ -120,6 +141,10 @@ final class RemoteSchedule {
             boolean finished=false;
             if(current==null){checkGoal(result);}
             if(current!=null){
+                // 确认零搬运也带回现场库存。先核全链预留，仍有足量实物才归为其它取料障碍。
+                if(result.moved==0&&(pending.kind==RemoteOp.Kind.TAKE||pending.kind==RemoteOp.Kind.FLUID_TAKE)){
+                    plan.confirm(pending,result);
+                }
                 current.accept(pending,result,tick);
                 finished=current.done();
                 if(current.collecting()){yieldBatch();}

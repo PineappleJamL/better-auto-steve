@@ -167,6 +167,11 @@ final class TaskMonitorView {
         return index>=0&&index<total?"第 "+(index+1)+" / "+total+" 步":"";
     }
 
+    static String progressLabel(boolean remote,Map<?,?> route,TaskMonitor.Snapshot data){
+        if(data==null){return remote?remoteProgress(route):"";}
+        return data.total>0?"合成 "+data.completed+" / "+data.total:"";
+    }
+
     static String status(Map<?,?> route,boolean ended,boolean stopping,boolean shortage){
         if(!ended){return stopping?"正在停止…":"执行中";}
         Object phase=route.get("phase");
@@ -195,7 +200,7 @@ final class TaskMonitorView {
         fill(x+2,y+3,w,f.height,0x70000000);
         bevel(x,y,w,f.height,MonitorStyle.PANEL,false);
         fill(x+7,y+7,3,10,0xFF000000|color);
-        String progress=remote?remoteProgress(route):data!=null&&data.total>0?"合成 "+data.completed+" / "+data.total:"";
+        String progress=progressLabel(remote,route,data);
         int labelWidth=Math.min(w/2-6,ui.textWidth(progress));
         label("合成监控 · "+status,x+14,y+8,w-labelWidth-25,color);
         label(progress,x+w-labelWidth-8,y+8,labelWidth,INK);
@@ -203,7 +208,7 @@ final class TaskMonitorView {
         int filled=data==null?0:progress(data.completed,data.total,w-16);
         if(filled>0){fill(x+8,y+21,filled,4,0xFF000000|color);}
         String target=ended||data==null||data.target.isEmpty()?"":data.target+machine+"  ·  ";
-        label(remote?protocolHint(remote,RemoteProtocolClient.status()):target+"库存为上次盘点",x+8,y+30,w-16,INK);
+        label(remote&&data==null?protocolHint(true,RemoteProtocolClient.status()):target+"库存为上次盘点",x+8,y+30,w-16,INK);
         int hovered=f.index(mx,my,scroll);
         for(int i=0;i<f.rows*f.columns;i++){
             int index=i+scroll*f.columns;
@@ -238,7 +243,7 @@ final class TaskMonitorView {
             int knob=Math.max(8,h*f.rows/(f.rows+f.maxScroll));
             bevel(x+w-13,rail+(h-knob)*scroll/Math.max(1,f.maxScroll),6,knob,MonitorStyle.BUTTON,false);
             if(f.count==0){
-                String hint=remote?(ended?status:"助手操作原生窗口时，按 Esc 暂停并接管"):ended?"无材料记录":"等待物资核对结果…";
+                String hint=remote&&data==null?(ended?status:"助手操作原生窗口时，按 Esc 暂停并接管"):ended?"无材料记录":"等待物资核对结果…";
                 label(hint,x+14,rail+12,w-28,INK);
             }
         }

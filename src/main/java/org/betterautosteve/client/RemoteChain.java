@@ -2,6 +2,7 @@ package org.betterautosteve.client;
 
 import org.betterautosteve.client.ChainPreflight.Job;
 import org.betterautosteve.task.SerialRoute;
+import org.betterautosteve.task.SerialRouteStore;
 import org.betterautosteve.task.SupplyLink;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -18,12 +19,16 @@ import java.util.concurrent.Future;
 final class RemoteChain {
     interface Catalog {
         Map<SupplyLink,Job> search(Job parent,List<SupplyMaterial> rows)throws Exception;
+        default Map<SupplyLink,Job> discover(Job parent,List<SupplyMaterial> rows,List<SupplyLink> links)throws Exception {
+            return search(parent,rows);
+        }
         void cancel();
     }
 
     private final Job root;
     private final ChainStorageSearch discovery;
     private final Catalog catalog;
+    private final Map<String,List<SupplyLink>> selections=new LinkedHashMap<>();
     private final Map<String,Map<SupplyLink,Job>> found=new LinkedHashMap<>();
     private final Map<String,Map<SupplyLink,Job>> selected=new LinkedHashMap<>();
     private final Map<String,List<WorkbenchSelection>> benches=new LinkedHashMap<>();
@@ -38,32 +43,46 @@ final class RemoteChain {
             throw new UnsupportedOperationException("联机任务链核验不能访问单人库存");
         }
         @Override public Map<SupplyLink,Job> search(Job job,List<SupplyMaterial> rows)throws Exception {
-            Map<SupplyLink,Job> verified=catalog.search(job,rows);
+            Map<SupplyLink,Job> verified=lookup(job,rows,selected(job));
             if(verified!=null){found.put(job.scope,verified);}
             return verified;
         }
     };
 
     RemoteChain(Path folder,ExecutorService files,String episode,Job root,List<WorkbenchSelection> rootBenches){
-        this(root,rootBenches,new NativeCatalog(folder,files,episode,root.route));
+        this(folder,files,episode,root,rootBenches,Collections.emptyMap());
+    }
+
+    RemoteChain(Path folder,ExecutorService files,String episode,Job root,List<WorkbenchSelection> rootBenches,
+            Map<String,List<SupplyLink>> selections){
+        this(root,rootBenches,new NativeCatalog(folder,files,episode,root.route),selections);
     }
 
     RemoteChain(Job main,List<WorkbenchSelection> rootBenches,Catalog catalog){
+        this(main,rootBenches,catalog,Collections.emptyMap());
+    }
+
+    RemoteChain(Job main,List<WorkbenchSelection> rootBenches,Catalog catalog,Map<String,List<SupplyLink>> selections){
         root=main.scope==null||main.scope.isEmpty()
                 ?new Job("remote-main",main.plan,main.route,main.source,main.stations,null):main;
         this.catalog=catalog;
         benches.put(root.scope,Collections.unmodifiableList(new ArrayList<>(rootBenches)));
-        discovery=new ChainStorageSearch(root,Collections.emptyMap(),benches.get(root.scope));
+        selections.forEach((scope,links)->this.selections.put(scope,Collections.unmodifiableList(new ArrayList<>(links))));
+        discovery=new ChainStorageSearch(root,this.selections,benches.get(root.scope));
+    }
+
+    private List<SupplyLink> selected(Job job){
+        return selections.getOrDefault(job.scope,job.route.supplyLinks);
     }
 
     boolean tick()throws Exception {
         if(cancelled||done){return done;}
         if(order==null){
             if(!discovery.tick(access)){return false;}
-            if(!discovery.problems().isEmpty()){throw new IllegalStateException(discovery.problems().get(0));}
             order=Collections.unmodifiableList(new ArrayList<>(discovery.jobs().values()));
         }
         Job parent=order.get(parentIndex);
+        List<SupplyLink> links=selected(parent);
         if(current==null){
             requireContext(parent);
             if(parent!=root){
@@ -71,12 +90,12 @@ final class RemoteChain {
                         Collections.unmodifiableList(new ArrayList<>(parent.source.selections.workbenches)));
             }
             current=new LinkedHashMap<>();
-            byOutput=parent.route.supplyLinks.isEmpty()?Collections.emptyMap():
+            byOutput=links.isEmpty()?Collections.emptyMap():
                     SupplyLinkSearch.byOutput(SupplyMaterial.all(parent.plan,parent.route,benches.get(parent.scope)));
         }
-        for(int n=0;linkIndex<parent.route.supplyLinks.size();n++){
+        for(int n=0;linkIndex<links.size();n++){
             if(n==16){return false;}
-            SupplyLink link=parent.route.supplyLinks.get(linkIndex++);
+            SupplyLink link=links.get(linkIndex++);
             Job first=discovery.jobs().get(link.treeScope);
             if(first==null||first==root||first==parent||first.identity().equals(root.identity())
                     ||first.identity().equals(parent.identity())){continue;}
@@ -99,6 +118,46 @@ final class RemoteChain {
         return done;
     }
 
+    /** 报告可列出未链接的合法书签，但不把它们加入本轮仓储或执行清单。 */
+    Map<SupplyLink,Job> search(Job job,List<SupplyMaterial> rows)throws Exception {
+        requireReady();requireContext(job);
+        if(rows.isEmpty()){return Collections.emptyMap();}
+        Map<SupplyLink,Job> matches=lookup(job,rows,null);
+        if(matches==null){return null;}
+        Map<String,List<SupplyMaterial>> requested=new LinkedHashMap<>();
+        for(SupplyMaterial row:rows){
+            if(!row.configured){requested.computeIfAbsent(SupplyPriority.key(row.fluid,row.identity),k->new ArrayList<>()).add(row);}
+        }
+        Set<Job> checked=new HashSet<>();
+        Map<SupplyLink,Job> result=new LinkedHashMap<>();
+        for(Map.Entry<SupplyLink,Job> entry:matches.entrySet()){
+            SupplyLink link=entry.getKey();
+            Job child=entry.getValue();
+            if(child.target==null){continue;}
+            String key=SupplyPriority.key(link.fluid,link.material);
+            for(SupplyMaterial row:requested.getOrDefault(key,Collections.emptyList())){
+                if(!link.equals(SupplyLinkSearch.link(row,child.target,child.scope))){continue;}
+                if(checked.add(child)){
+                    requireContext(child);
+                    Job known=discovery.jobs().get(child.scope);
+                    if(known!=null&&(!known.identity().equals(child.identity())||!SerialRouteStore.sameRoute(known.route,child.route))){
+                        throw new IllegalStateException("核验期间补料书签已变化，请重新开始");
+                    }
+                }
+                result.put(link,child);break;
+            }
+        }
+        return Collections.unmodifiableMap(result);
+    }
+
+    List<String> problems(){requireReady();return discovery.problems();}
+    private Map<SupplyLink,Job> lookup(Job job,List<SupplyMaterial> rows,List<SupplyLink> links)throws Exception{
+        try{return links==null?catalog.search(job,rows):catalog.discover(job,rows,links);}
+        catch(ReflectiveOperationException failure){
+            catalog.cancel();
+            throw new IllegalStateException("无法检索 NEI 合成树："+failure.getClass().getSimpleName()+": "+failure.getMessage());
+        }
+    }
     private void requireContext(Job job){
         SerialRoute route=job.route;
         StationBindings stations=job.stations;
@@ -127,6 +186,7 @@ final class RemoteChain {
         private Set<Map<String,Object>> confirmed;
         private NeiSupplyCatalog.Search search;
         private Map<SupplyLink,Job> result;
+        private List<SupplyMaterial> materials;
         private Map<String,List<SupplyMaterial>> rowsByOutput;
         private List<NeiSupplyCatalog.Candidate> batch;
         private Future<TaskRuntimeHost.SupplyMatches> reading;
@@ -136,12 +196,19 @@ final class RemoteChain {
         }
 
         @Override public Map<SupplyLink,Job> search(Job parent,List<SupplyMaterial> rows)throws Exception {
+            return discover(parent,rows,null);
+        }
+
+        @Override public Map<SupplyLink,Job> discover(Job parent,List<SupplyMaterial> rows,List<SupplyLink> links)throws Exception {
             if(search==null){
-                rowsByOutput=SupplyLinkSearch.byOutput(rows);
+                materials=new ArrayList<>();
+                for(SupplyMaterial row:rows){if(!row.configured){materials.add(row);}}
+                rowsByOutput=SupplyLinkSearch.byOutput(materials);
+                if(rowsByOutput.isEmpty()){return Collections.emptyMap();}
                 search=new NeiSupplyCatalog.Search(rowsByOutput.keySet());
                 confirmed=new HashSet<>();result=new LinkedHashMap<>();
                 scopes.clear();
-                for(SupplyLink link:parent.route.supplyLinks){scopes.add(link.treeScope);}
+                if(links!=null){for(SupplyLink link:links){scopes.add(link.treeScope);}}
             }
             if(reading!=null){
                 if(!reading.isDone()){return null;}
@@ -158,7 +225,7 @@ final class RemoteChain {
             List<NeiSupplyCatalog.Candidate> candidates=search.poll();
             if(search.finished()){
                 Map<SupplyLink,Job> verified=result;
-                search=null;result=null;confirmed=null;rowsByOutput=null;
+                search=null;result=null;confirmed=null;materials=null;rowsByOutput=null;
                 return verified;
             }
             if(candidates==null||candidates.isEmpty()){return null;}
@@ -166,10 +233,10 @@ final class RemoteChain {
             List<NeiPlanAdapter.RouteSelections> trees=new ArrayList<>();
             List<String> groups=new ArrayList<>();
             for(NeiSupplyCatalog.Candidate tree:candidates){
-                if(!scopes.contains(tree.treeScope)){continue;}
+                if(links!=null&&!scopes.contains(tree.treeScope)){continue;}
                 batch.add(tree);trees.add(tree.selections);groups.add(tree.treeScope);
             }
-            if(!trees.isEmpty()){reading=verify(files,folder,trees,rows,route,episode,confirmed,groups);}
+            if(!trees.isEmpty()){reading=verify(files,folder,trees,materials,route,episode,confirmed,groups);}
             return null;
         }
 
@@ -182,7 +249,7 @@ final class RemoteChain {
 
         @Override public void cancel(){
             if(reading!=null){reading.cancel(false);reading=null;}
-            search=null;result=null;batch=null;confirmed=null;rowsByOutput=null;
+            search=null;result=null;batch=null;confirmed=null;materials=null;rowsByOutput=null;
         }
     }
 }

@@ -99,7 +99,7 @@ public final class RemoteSupplyParityTest {
         return result;
     }
 
-    private void exercise()throws Exception {
+    private void exercise(String action)throws Exception {
         String main=scope(32612);
         ExecutionPlan plan=trees.get(main).plan;
         SerialRoute route=SerialRouteStore.readForSupply(stations,plan,WORLD,PLAYER,180,main);
@@ -128,17 +128,13 @@ public final class RemoteSupplyParityTest {
             }
         }
         assert recipes==16;
-        preflight(chain,32);
-        try{
-            preflight(chain,1);
-            throw new AssertionError("实物不足不能开始搬运");
-        }catch(IllegalStateException missing){
-            assert missing.getMessage().contains("11303:null × 7"):missing;
-        }
+        if("cancel".equals(action)){preflight(chain,32,action);}
+        preflight(chain,1,action);
+        if("save".equals(action)){return;}
         for(Map.Entry<Path,byte[]> file:originals.entrySet()){assert Arrays.equals(file.getValue(),Files.readAllBytes(file.getKey()));}
         System.out.println("RemoteSupplyParityTest OK trees=4 recipes=16 links=3");
     }
-    private void preflight(RemoteChain chain,int available){
+    private void preflight(RemoteChain chain,int available,String action)throws Exception{
         RemoteSchedule schedule=new RemoteSchedule(chain.jobs(),chain.links(),benches);
         List<Stack> bag=new ArrayList<>();
         for(Job job:chain.jobs()){
@@ -154,6 +150,10 @@ public final class RemoteSupplyParityTest {
         while(bag.size()<36){bag.add(new Stack(null,0,64,64));}
         int stores=0,tanks=0;
         for(int i=0;i<128;i++){
+            if(schedule.initialStockReady()){
+                RemoteShortageUiTest.verify(stations,chain,schedule,available,action);
+                if(available==1){return;}
+            }
             RemoteOp op=schedule.next();
             if(op==null){continue;}
             if(op.write()){
@@ -176,7 +176,7 @@ public final class RemoteSupplyParityTest {
     public static void main(String[] args)throws Exception {
         Path dir=Files.createTempDirectory(Paths.get("build"),"r18-supply-");
         RemoteSupplyParityTest test=new RemoteSupplyParityTest(dir);
-        try{test.exercise();}
+        try{test.exercise("cancel");test.exercise("once");test.exercise("save");}
         finally{
             for(Path file:test.originals.keySet()){Files.deleteIfExists(file);}
             Files.delete(test.stations);

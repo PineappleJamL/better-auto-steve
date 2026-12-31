@@ -5,6 +5,7 @@ import org.betterautosteve.inventory.GenericFluidPort;
 import org.betterautosteve.inventory.GenericFluidTransfer.Contents;
 import org.betterautosteve.network.RemoteProtocol;
 import org.betterautosteve.task.TaskConfiguration.Endpoint;
+import org.betterautosteve.task.SupplyLink;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -24,7 +25,12 @@ final class RemoteRun {
     private final Path journal;
     private final ExecutorService files;
     private final RemoteWindow window;
-    private final RemoteChain chain;
+    private final Path stations;
+    private final List<WorkbenchSelection> recipes;
+    private RemoteChain chain;
+    private Map<String,List<SupplyLink>> selections=Collections.emptyMap();
+    private boolean checked;
+    private RemoteTaskMonitor monitor;
     private RemoteSchedule schedule;
     private RemoteOp op;
     private RemoteDispatch dispatch;
@@ -32,7 +38,8 @@ final class RemoteRun {
     private final RemoteWalking navigation;
     private boolean awaitingElevator;
     private String phase="NODE",reason="正在核对主任务和补料链接";
-    private boolean unknown,onSite;
+    private boolean unknown,onSite,fed;
+    private RemoteScheduleStock.Shortage missing;
     private RemoteProtocolClient.Query query;
     private int sequence,confirmed,actionTicks;
 
@@ -40,11 +47,35 @@ final class RemoteRun {
             ChainPreflight.Job root,List<WorkbenchSelection> recipes){
         this.client=client;this.player=player;this.world=world;this.files=files;this.episode=episode;
         worldKey=root.route.worldKey;dimension=root.route.dimension;
+        monitor=new RemoteTaskMonitor(root.plan);
+        this.stations=stations;this.recipes=recipes;
         chain=new RemoteChain(stations,files,episode,root,recipes);
         // 补料使用与单人相同的站点目录，执行日志保留在其上级，不能混入配置。
         journal=stations.resolveSibling("remote-"+id+".jsonl");
         window=new RemoteWindow(client);
         navigation=new RemoteWalking(dimension);
+    }
+    boolean needsPreflight(){return running()&&!checked&&schedule!=null&&schedule.initialStockReady();}
+    TaskMonitor.Snapshot snapshot(){
+        monitor.status(reason);
+        return monitor.snapshot();
+    }
+    void report(ChainReport value){monitor.report(value);}
+    RemoteChain catalog(){return chain;}
+    RemoteReportStock reportStock(){return schedule.reportStock();}
+    void verified(){
+        if(!needsPreflight()||!chain.problems().isEmpty()){throw new IllegalStateException("盘点未核实，不能授权执行");}
+        checked=true;
+    }
+    void recheck(ChainPreflight.Job root,Map<String,List<SupplyLink>> links){
+        if(!needsPreflight()||op!=null||dispatch!=null||query!=null||sequence!=0){
+            throw new IllegalStateException("已经开始执行，不能更换本轮链接");
+        }
+        chain.cancel();
+        selections=Collections.unmodifiableMap(new LinkedHashMap<>(links));
+        chain=new RemoteChain(stations,files,episode,root,recipes,selections);
+        monitor=new RemoteTaskMonitor(root.plan);
+        schedule=null;reason="正在核对主任务和补料链接";
     }
     boolean running(){return "NODE".equals(phase);}
     boolean windowActive(){return running()&&window.active();}
@@ -71,6 +102,12 @@ final class RemoteRun {
         releaseWalk();
         window.abandon();
     }
+    void shortage(RemoteScheduleStock.Shortage cause){
+        stop("缺少材料，请核对库存",true);
+        if(unknown){return;}
+        missing=cause;
+        monitor.shortage(cause.identity,cause.fluid,cause.amount);
+    }
     boolean hasUnreleasedInput(){return walk!=null;}
     BoundedWalkingNavigator detachRelease(){
         if(running()){throw new IllegalStateException("运行中的导航不能交接");}
@@ -91,8 +128,11 @@ final class RemoteRun {
         if(schedule==null){
             if(!chain.tick()){return;}
             List<ChainPreflight.Job> jobs=chain.jobs();
-            schedule=new RemoteSchedule(jobs,chain.links(),chain.choices());
+            schedule=new RemoteSchedule(jobs,chain.links(),chain.choices(),selections);
+            schedule.monitor(monitor);
         }
+        // 首轮最后一份盘点和首个写动作之间必须完成整链预检。等待玩家选择期间不派发。
+        if(needsPreflight()){return;}
         if(op==null){
             if(schedule.done()){phase="COMPLETED";reason=confirmed==0?schedule.status():"任务已完成 · 已确认 "+confirmed+" 次操作";return;}
             op=schedule.next();reason=schedule.status();
@@ -113,9 +153,11 @@ final class RemoteRun {
             if(snapshot==null){return;}
             query=null;
             if(snapshot.status==3&&op.kind==RemoteOp.Kind.READ&&!onSite){onSite=true;return;}
-            if(snapshot.status==4){stop(snapshot.reason,true);return;}
+            if(snapshot.status==4&&(checked||op.kind!=RemoteOp.Kind.READ||op.item==null)){
+                stop(snapshot.reason,true);return;
+            }
             // 现场核验和远距核验均由服务端读取。客户端不能把同步显示槽充作真实库存。
-            try{result=serverRead(snapshot,op);}
+            try{result=checked?serverRead(snapshot,op):surveyRead(snapshot,op);}
             catch(OccupiedTank occupied){stop(occupied.getMessage(),true);return;}
             catch(RuntimeException invalid){unknown=true;stop("UNKNOWN · "+detail(invalid),true);return;}
         }else{
@@ -129,7 +171,10 @@ final class RemoteRun {
             result=dispatch.tick();
             if(result==null){return;}
         }
-        if(op.write()&&result.moved>0){confirmed++;}
+        if(op.write()&&result.moved>0){
+            confirmed++;
+            if(op.kind==RemoteOp.Kind.FEED||op.kind==RemoteOp.Kind.FLUID_FEED||op.kind==RemoteOp.Kind.CRAFT){fed=true;}
+        }
         schedule.accept(result);op=null;dispatch=null;onSite=false;
         reason=schedule.status();
     }
@@ -148,6 +193,15 @@ final class RemoteRun {
     private static final class OccupiedTank extends IllegalStateException {
         private static final long serialVersionUID=1L;
         OccupiedTank(){super("输入罐中有其它流体，已停止投料");}
+    }
+    // 仅首轮盘点的明确拒绝可转为预检问题。提交回执和未知读数仍按原协议立即中止。
+    static RemoteOp.Result surveyRead(RemoteProtocol.Snapshot snapshot,RemoteOp request){
+        if(snapshot.status==4&&request.kind==RemoteOp.Kind.READ&&request.item!=null
+                &&snapshot.rows.isEmpty()&&snapshot.fluids.isEmpty()&&snapshot.reason!=null&&!snapshot.reason.isEmpty()){
+            return new RemoteOp.Result(Collections.emptyList(),Collections.emptyMap(),Collections.emptyMap(),
+                    Collections.emptyMap(),0,snapshot.reason);
+        }
+        return serverRead(snapshot,request);
     }
     static RemoteOp.Result serverRead(RemoteProtocol.Snapshot snapshot,RemoteOp request){
         if(snapshot.status!=1){throw new IllegalStateException(snapshot.reason);}
@@ -256,6 +310,13 @@ final class RemoteRun {
         Map<String,Object> value=new LinkedHashMap<>();
         value.put("phase",phase);value.put("running",running());value.put("reason",reason);
         value.put("waiting",running()&&op==null);value.put("unknown",unknown);
+        if(missing!=null&&!unknown){
+            Map<String,Object> item=new LinkedHashMap<>();
+            item.put("identity",missing.identity);item.put("amount",missing.amount);item.put("fluid",missing.fluid);
+            value.put("reasonItems",Collections.singletonList(Collections.unmodifiableMap(item)));
+            value.put("feedState",fed?"CONFIRMED":"NONE");
+            value.put("failureAction","核对材料");
+        }
         value.put("index",confirmed);value.put("nodeCount",confirmed+(running()?1:0));
         return Collections.unmodifiableMap(value);
     }

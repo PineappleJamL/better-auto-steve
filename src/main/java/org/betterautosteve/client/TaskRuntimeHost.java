@@ -725,9 +725,10 @@ public final class TaskRuntimeHost implements AutoCloseable {
         String problem=route.configurationProblem(plan);if(!problem.isEmpty()){throw new IllegalStateException(problem);}
         requireSerialCraftRecipes(route,plan,recipes);
         ChainPreflight.Job root=new ChainPreflight.Job(scope==null?"remote-main":scope,plan,route,null,saved,null);
+        clearSupplyState();clearBindingReview();
         remoteRun=new RemoteRun(remoteClient,player,world,stationDirectory(route.worldKey),files,runningEpisode,root,recipes);
         serialInputEpisode=null;
-        serialMode=true;serialMainPlan=plan;serialMainRoute=route;serialMainScope=scope;serialStations=saved;
+        serialMode=true;serialMainPlan=plan;serialMainRoute=route;serialMainScope=root.scope;serialStations=saved;
         setSerialRunId(remoteRun.id);
     }
 
@@ -1641,7 +1642,22 @@ public final class TaskRuntimeHost implements AutoCloseable {
         ChainReport report;
         Future<?> saving;
         List<ChainSave> writes=Collections.emptyList();
+        final RemoteRun remote;
+        final RemoteReportStock receipts;
+        ChainSession(RemoteRun run){
+            remote=run;receipts=run.reportStock();
+            RemoteChain catalog=run.catalog();
+            ChainPreflight.Job root=catalog.jobs().get(0);
+            stations=root.stations;
+            usage=new ChainUsageIndex(root,supplySelections,catalog.choices().get(root.scope));
+            Map<String,ChainPreflight.Job> jobs=new LinkedHashMap<>();
+            for(ChainPreflight.Job job:catalog.jobs()){jobs.putIfAbsent(job.scope,job);}
+            usage.include(jobs);
+            check=new ChainPreflight(root,this,supplySelections);
+            check.unverifiedStorage(catalog.problems());
+        }
         ChainSession(StationBindings stations){
+            remote=null;receipts=null;
             this.stations=stations;
             ChainPreflight.Job root=new ChainPreflight.Job(serialMainScope,serialMainPlan,serialMainRoute,null,stations,null);
             List<WorkbenchSelection> benches=serialPort.workbenchSelections();
@@ -1676,6 +1692,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
             prompt.put("reason",status());return prompt;
         }
         @Override public ChainPreflight.Scan poll(ChainPreflight.Job job,ChainStock ledger,long demand)throws Exception{
+            if(remote!=null){return receipts.poll(job,ledger,demand);}
             SerialRouteWorldPort port=ports.get(job);
             if(port==null){
                 SerialRoute route=verifyNewAlternativeCapacities(job.plan,job.route);
@@ -1718,6 +1735,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
             return result==null?null:ChainPreflight.Scan.read(job,port,result);
         }
         @Override public long reserve(ChainPreflight.Job job,ChainStock stock,SerialRouteRun.Missing need,String output){
+            if(remote!=null){return receipts.reserve(job,stock,need,output);}
             return ports.get(job).reserveAlternative(stock,need,output);
         }
         @Override public void release(ChainPreflight.Job job){
@@ -1725,6 +1743,11 @@ public final class TaskRuntimeHost implements AutoCloseable {
             if(port!=null&&job.target!=null){port.discard();}
         }
         @Override public Map<SupplyLink,ChainPreflight.Job> search(ChainPreflight.Job job,List<SupplyMaterial> rows)throws Exception{
+            if(remote!=null){
+                Map<SupplyLink,ChainPreflight.Job> options=remote.catalog().search(job,rows);
+                if(options!=null&&!check.done()){usage.remember(rows,options);}
+                return options;
+            }
             if(search==null){
                 search=new SupplyRequest(serialRun,job.source);
                 search.materials=rows;
@@ -1839,7 +1862,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
                 ChainPreflight.Job failed=check.currentJob();
                 check.cancel();
                 String reason=changed.getMessage();
-                if(changed instanceof ChainStock.BagChanged){
+                if(remote==null&&changed instanceof ChainStock.BagChanged){
                     ChainStock.BagChanged difference=(ChainStock.BagChanged)changed;
                     boolean retry=backpackReplans<3;
                     LOG.info("event=chain_backpack_refresh run="+serialSupplyRunId+" group="+failed.scope
@@ -1874,7 +1897,8 @@ public final class TaskRuntimeHost implements AutoCloseable {
                 LOG.info("event=chain_backpack_refresh run="+serialSupplyRunId+" replans="+backpackReplans
                         +" result="+(check.ready()?"READY":"RECHECKED"));
             }
-            monitor.chain(check.monitors(),check.ready()?Collections.emptyList():check.report().totals);
+            if(remote==null){monitor.chain(check.monitors(),check.ready()?Collections.emptyList():check.report().totals);}
+            else if(report!=null){remote.report(report);}
             if(!check.ready()){
                 LOG.info("event=chain_preflight_blocked missing="+report.totals.size()+" problems="+report.problems.size());
                 check.logShortages(serialSupplyRunId,LOG::info);
@@ -1884,6 +1908,11 @@ public final class TaskRuntimeHost implements AutoCloseable {
                             +TaskFailureFeedback.dependencyLog(problem.dependency));
                 }
                 return true;
+            }
+            if(remote!=null){
+                remote.verified();
+                chain=null;
+                return false;
             }
             chainChoices=check.decisions();
             checkedJobs=ParallelLinks.jobs(check,serialMainScope);
@@ -1896,6 +1925,11 @@ public final class TaskRuntimeHost implements AutoCloseable {
             return false;
         }
         private void restart(){
+            if(remote!=null){
+                remote.recheck(new ChainPreflight.Job(serialMainScope,serialMainPlan,serialMainRoute,null,stations,null),supplySelections);
+                chain=null;
+                return;
+            }
             serialPort.resetPreflight();chainStorage=null;
             chain=new ChainSession(stations);
         }
@@ -3294,6 +3328,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
                     if(!serviceStopRequest()){serviceRemoteRun();}
                 }
             }
+            if(remoteRun!=null&&!remoteRun.running()&&chain!=null){clearSupplyState();}
             publish(player);
         }catch(Exception|LinkageError error){remoteFailure(error);}
         finally{walkLock.unlock();}
@@ -3302,8 +3337,23 @@ public final class TaskRuntimeHost implements AutoCloseable {
         if(remoteRun==null||!remoteRun.running()){return;}
         if(episode.equals(serialInputRevoked.get())||stopRequestedFor(episode)){pauseSerialRoute();return;}
         if(!episode.equals(serialInputSignal.get())){return;}
-        try{remoteRun.tick();}
-        catch(Exception|LinkageError error){remoteRun.stop(RemoteRun.detail(error),true);}
+        try{
+            if(remoteRun.needsPreflight()){
+                if(chain==null){chain=new ChainSession(remoteRun);}
+                SupplyInput input=supplyInput.getAndSet(null);
+                if(input!=null&&"cancel".equals(input.action)&&chain.token.equals(input.token)
+                        &&remoteRun.id.equals(input.runId)){pauseSerialRoute();return;}
+                chain.service(input);
+                return;
+            }
+            remoteRun.tick();
+        }catch(RemoteScheduleStock.Shortage missing){
+            remoteRun.shortage(missing);
+            clearSupplyState();
+        }catch(Exception|LinkageError error){
+            remoteRun.stop(RemoteRun.detail(error),true);
+            clearSupplyState();
+        }
     }
     private void remoteFailure(Throwable error){
         if(server!=null||closed){return;}
@@ -4429,8 +4479,8 @@ public final class TaskRuntimeHost implements AutoCloseable {
             }
             if(!supplyFailure.isEmpty()){report.put("supplyFailure",true);}
             if(!serialFailure.isEmpty()){report.put("reason",serialFailure);}
-            if(chain!=null){report.put("reason",chain.status());}
             }
+            if(chain!=null){report.put("reason",chain.status());}
             state.put("serialRoute",Collections.unmodifiableMap(report));
         }
         state.put("serverObservationSequence",serverObservationSequence);
@@ -4482,13 +4532,14 @@ public final class TaskRuntimeHost implements AutoCloseable {
         synchronized(supplyUiLock){publishedSupplyUi=ui;published=frozen;}
     }
     private SupplyUiView supplyView(Map<String,Object> state){
-        if((serialRun==null||monitor==null)&&supplyRequest==null&&supplyTerminalTree==null&&chainReview.isEmpty()
+        if(remoteRun==null&&(serialRun==null||monitor==null)&&supplyRequest==null&&supplyTerminalTree==null&&chainReview.isEmpty()
                 &&bindingReview==null&&bindingWarning.isEmpty()&&(chain==null||chain.report==null)){
             return null;
         }
         // 原生 NEI 对象只提供给本地弹窗，诊断、存档和通用状态继续使用纯数据。
         Map<String,Object> ui=new LinkedHashMap<>(state);
-        if(serialRun!=null&&monitor!=null){
+        if(remoteRun!=null){ui.put("taskMonitor",remoteRun.snapshot());}
+        else if(serialRun!=null&&monitor!=null){
             TaskMonitor.Snapshot view=monitor.snapshot();
             Object movement=state.get("movementWait");
             if(movement instanceof String&&serialOwnsTask()){

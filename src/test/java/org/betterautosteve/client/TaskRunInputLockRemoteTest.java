@@ -45,6 +45,16 @@ public final class TaskRunInputLockRemoteTest {
         check(String.join("",wrapped).equals(String.join("",lines)),"窄窗口完整展示动作和坐标");
         route.put("unknown",false);route.put("reason","仓库 (4,5,6) 无法核实");
         check(TaskFailureFeedback.remoteLines(route).size()==1,"未查仓库不能误报已投料或缺料");
+        route.put("reason","缺少材料，请补料后重试。");
+        Map<String,Object> row=new LinkedHashMap<>();
+        row.put("identity","iron");row.put("amount",7L);row.put("fluid",false);
+        route.put("reasonItems",java.util.Collections.singletonList(row));
+        route.put("feedState","CONFIRMED");
+        TaskFailureFeedback shortage=TaskRunInputLock.routeFailure(true,route);
+        check(shortage!=null&&shortage.items.size()==1&&shortage.items.get(0).amount==7,"执行中缺料保留单人物品明细");
+        route.put("unknown",true);
+        check(TaskRunInputLock.routeFailure(true,route)==null,"未知回执不能被缺料明细遮住");
+        route.put("unknown",false);
         route.put("phase","PAUSED");
         check(TaskRunInputLock.routeDetails(true,route).equals(java.util.Collections.singletonList(route.get("reason"))),
                 "玩家暂停保留现场原因且不误报未知回执");

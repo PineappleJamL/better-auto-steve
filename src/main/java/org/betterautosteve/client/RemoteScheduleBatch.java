@@ -30,7 +30,12 @@ final class RemoteScheduleBatch {
     private final ArrayDeque<Output> outputs=new ArrayDeque<>();
     private final Map<String,Long> items=new LinkedHashMap<>(),fluids=new LinkedHashMap<>();
     private final RemoteScheduleStock stock;
+    final ExecutionPlan plan;
+    final SerialRecipePlan.Result actual;
+    private final SerialRecipePlan.Batch batch;
+    TaskMonitor monitor;
     private final ExecutionPlan.Node recipe;
+    private String displayName;
     private boolean ready=true,collecting;
     private int polls;
     private long retryAt;
@@ -69,7 +74,7 @@ final class RemoteScheduleBatch {
 
     RemoteScheduleBatch(Job job,SerialRecipePlan.Batch batch,WorkbenchSelection bench,RemoteScheduleStock stock,
             SerialRecipePlan.Result actual,Map<String,Long> available,Map<String,String> selectedMolds){
-        this.stock=stock;
+        this.stock=stock;this.plan=job.plan;this.batch=batch;this.actual=actual;
         recipe=SerialRecipeConfiguration.recipe(job.plan,batch.recipeNodeId);
         Map<String,ArrayDeque<RemoteOp>> setups=new LinkedHashMap<>();
         for(Binding binding:job.route.catalystBindings){
@@ -219,7 +224,10 @@ final class RemoteScheduleBatch {
     }
     boolean collecting(){return collecting;}
     boolean done(){return collecting&&outputs.isEmpty()&&returns.isEmpty();}
-    String label(){return recipe.output;}
+    String label(){
+        if(displayName==null){displayName=GameDisplayNames.resource(recipe.output).name;}
+        return displayName;
+    }
     RemoteOp next(long tick,Map<String,Long> held){
         RemoteOp op=choose(tick,held);
         if(op!=null&&op.fluid!=null&&op.write()){op.reservedItems=stock.protectedBag(held);}
@@ -256,6 +264,15 @@ final class RemoteScheduleBatch {
         return outputs.peek().next();
     }
     void accept(RemoteOp op,RemoteOp.Result result,long tick){
+        boolean wasCollecting=collecting;
+        receive(op,result,tick);
+        if(monitor==null){return;}
+        if(op.kind==Kind.CIRCUIT&&op.amount<0){monitor.circuitCleared(op.item);}
+        if(op.kind==Kind.CRAFT){monitor.collected(recipe.output,false,recipe.outputPerRun);}
+        else if(!wasCollecting&&collecting){monitor.fed(batch,recipe);}
+        if(done()){monitor.batch(batch.runs,false);}
+    }
+    private void receive(RemoteOp op,RemoteOp.Result result,long tick){
         if(result.unavailable!=null){throw new IllegalStateException(RemoteScheduleStock.where(op)+" "+result.unavailable);}
         if(op.kind==Kind.READ){
             if(op.fluid!=null){
@@ -285,6 +302,9 @@ final class RemoteScheduleBatch {
         }
         if(op.kind==Kind.COLLECT||op.kind==Kind.FLUID_COLLECT){
             Output output=outputs.removeFirst();
+            if(monitor!=null&&result.moved>0){
+                monitor.collected(op.identity,op.kind==Kind.FLUID_COLLECT,result.moved,output.id);
+            }
             output.collectible=-1;output.retryGrowth=false;
             output.remaining-=Math.min(output.remaining,result.moved);
             if(output.remaining>0){
@@ -298,7 +318,10 @@ final class RemoteScheduleBatch {
             }
             return;
         }
-        if(result.moved==0){throw new IllegalStateException(RemoteScheduleStock.where(op)+" 未取到预期材料 "+op.identity);}
+        if(result.moved==0){
+            if(op.kind==Kind.TAKE||op.kind==Kind.FLUID_TAKE){requireRemaining();}
+            throw new IllegalStateException(RemoteScheduleStock.where(op)+" 未取到预期材料 "+GameDisplayNames.resource(op.identity).name);
+        }
         if(op.kind==Kind.TAKE||op.kind==Kind.FLUID_TAKE){requireRemaining();return;}
         ArrayDeque<RemoteOp> queue=op.kind==Kind.RETURN?returns:feed;
         if(queue.removeFirst()!=op){throw new IllegalStateException("回执与当前批次动作不符");}

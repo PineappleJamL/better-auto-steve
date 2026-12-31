@@ -33,6 +33,7 @@ final class RemoteScheduleStock {
     private final Map<String,Stack> observed=new LinkedHashMap<>();
     final Map<String,Tank> inputs=new LinkedHashMap<>();
     final Map<String,Contents> contents=new LinkedHashMap<>();
+    private final Map<String,Set<String>> failedOutputs=new LinkedHashMap<>();
     private final Set<String> failedItems=new LinkedHashSet<>(),failedFluids=new LinkedHashSet<>();
     List<Stack> bag=Collections.emptyList();
 
@@ -143,7 +144,11 @@ final class RemoteScheduleStock {
         if(result.unavailable!=null){
             String reason=where(op)+" "+result.unavailable;
             if(op.kind!=Kind.READ){throw new IllegalStateException(reason);}
-            (op.fluid==null?failedItems:failedFluids).add(reason);
+            if(op.fluid!=null){failedFluids.add(reason);}
+            else{
+                Map<Integer,Endpoint> group=views.getOrDefault(view(op.item),Collections.emptyMap());
+                for(int slot:op.readSlots){failedItem(group.get(slot),reason);}
+            }
             return;
         }
         if(op.kind!=Kind.READ||!result.bag.isEmpty()){bag=result.bag;}
@@ -166,7 +171,7 @@ final class RemoteScheduleStock {
                 if(stack!=null){
                     observed.put(e.stockSlotId(),stack);
                 }else if(op.kind==Kind.READ&&op.readSlots.contains(e.slot)){
-                    failedItems.add(where(new RemoteOp(Kind.READ,e,null,null,0,null))+" 服务器未同步槽位");
+                    failedItem(e,where(new RemoteOp(Kind.READ,e,null,null,0,null))+" 服务器未同步槽位");
                 }else if(e.slot==op.item.slot&&result.moved>0){
                     observed.remove(e.stockSlotId());
                 }
@@ -279,11 +284,39 @@ final class RemoteScheduleStock {
             if(missing>0){throw shortage(entry.getKey(),fluid,missing);}
         }
     }
-    IllegalStateException shortage(String id,boolean fluid,long amount){
+    static final class Shortage extends IllegalStateException {
+        private static final long serialVersionUID=1L;
+        final String identity;
+        final boolean fluid;
+        final long amount;
+        Shortage(String id,boolean fluid,long amount){
+            super("缺料 · "+id+" × "+amount+(fluid?" mB":""));
+            identity=id;this.fluid=fluid;this.amount=amount;
+        }
+    }
+    private void failedItem(Endpoint slot,String reason){
+        String key=slot==null?null:slot.stockSlotId();
+        Set<String> allowed=machineSlots.get(key);
+        if(allowed==null||sharedStores.containsKey(key)){failedItems.add(reason);return;}
+        failedOutputs.computeIfAbsent(reason,k->new LinkedHashSet<>()).addAll(allowed);
+    }
+    StorageUnavailable.Impact impact(Job job){
+        StorageUnavailable.Impact impact=new StorageUnavailable.Impact();
+        failedItems.forEach(impact::store);
+        failedOutputs.forEach(impact::output);
+        impact.fluidStores(failedFluids,job.plan);
+        return impact;
+    }
+    boolean incomplete(){return !failedItems.isEmpty()||!failedOutputs.isEmpty()||!failedFluids.isEmpty();}
+    String unavailable(boolean fluid){
         Set<String> unknown=new LinkedHashSet<>(failedItems);
+        unknown.addAll(failedOutputs.keySet());
         if(fluid){unknown.addAll(failedFluids);}
-        String missing=id+" × "+amount+(fluid?" mB":"");
-        return new IllegalStateException(unknown.isEmpty()?"缺料 · "+missing:
-                "已核实库存不足 · "+missing+" · 未核实仓库或端口 "+String.join("、",unknown));
+        return unknown.isEmpty()?"":"未核实仓库或端口 "+String.join("、",unknown);
+    }
+    IllegalStateException shortage(String id,boolean fluid,long amount){
+        String unknown=unavailable(fluid);
+        return unknown.isEmpty()?new Shortage(id,fluid,amount):
+                new IllegalStateException("已核实库存不足 · "+id+" × "+amount+(fluid?" mB":"")+" · "+unknown);
     }
 }

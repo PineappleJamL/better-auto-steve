@@ -63,7 +63,9 @@ public final class RemoteBatchParityTest {
             RemoteOp extra=schedule.next();
             throw new AssertionError("已知缺 "+id+" 后仍派发 "+(extra==null?"等待":extra.kind));
         }catch(IllegalStateException blocked){
-            assert blocked.getMessage().contains(id+" × 1"):blocked;
+            assert blocked instanceof RemoteScheduleStock.Shortage:blocked;
+            RemoteScheduleStock.Shortage missing=(RemoteScheduleStock.Shortage)blocked;
+            assert missing.identity.equals(id)&&missing.amount==1&&!missing.fluid;
             assert !schedule.done()&&schedule.next()==null;
         }
     }
@@ -177,6 +179,17 @@ public final class RemoteBatchParityTest {
         collectFluid(1000,144,true,false);
         collectFluid(100,100,true,true);
         fluid(false);fluid(true);
+        for(boolean empty:new boolean[]{true,false}){
+            RemoteSchedule changed=start();
+            try{
+                changed.accept(receipt(0,Collections.singletonMap(0,empty?stack(null,0):stack("iron",2)),stack("tin",1)));
+                throw new AssertionError("零搬运不能放行后续投料");
+            }catch(IllegalStateException stopped){
+                assert (stopped instanceof RemoteScheduleStock.Shortage)==empty:stopped;
+                if(empty){assert ((RemoteScheduleStock.Shortage)stopped).amount==2;}
+                assert changed.next()==null;
+            }
+        }
         missing("iron",stack("iron",1),stack("tin",1));
         missing("tin",stack("iron",2));
         RemoteSchedule schedule=start();

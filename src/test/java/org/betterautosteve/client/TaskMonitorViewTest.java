@@ -36,6 +36,13 @@ public final class TaskMonitorViewTest {
         check(!TaskMonitorView.sameRun("a",null,"b",null),"失去轮次的终态仍按世界隔离");
         check(TaskMonitorView.sameRun("a",null,"a",null),"已结束的窗口仍允许查看");
         java.util.Map<String,Object> state=new java.util.LinkedHashMap<>();
+        state.put("index",7);state.put("nodeCount",8);
+        TaskMonitor monitor=new TaskMonitor();
+        check(TaskMonitorView.progressLabel(true,state,monitor.snapshot()).isEmpty(),"联机盘点次数不能充当合成进度");
+        monitor.batch(2);
+        check(TaskMonitorView.progressLabel(true,state,monitor.snapshot()).equals("合成 2 / 2"),"双端使用同一批次进度");
+        check(TaskMonitorView.progressLabel(false,state,monitor.snapshot()).equals("合成 2 / 2"),"单人进度格式不变");
+        check(TaskMonitorView.progressLabel(true,state,null).equals("第 8 / 8 步"),"无回执的旧上下文保留步骤提示");
         state.put("phase","BLOCKED");
         state.put("reason","节点 23：旧编程电路未清空：编程电路写入前复核失败，未写入");
         check(TaskMonitorView.status(state,true,false,true).equals("任务受阻"),"其他材料的缺口不能覆盖电路阻断");

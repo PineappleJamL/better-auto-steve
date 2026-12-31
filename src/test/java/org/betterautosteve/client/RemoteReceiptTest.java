@@ -62,6 +62,12 @@ public final class RemoteReceiptTest {
         assert RemoteRun.serverRead(receipt(6,0),item).slots.get(6).count==2;
         rejected(receipt(0,0),item);
         RemoteProtocol.Snapshot unknown=receipt(6,0);unknown.status=0;rejected(unknown,item);
+        RemoteProtocol.Snapshot inaccessible=receipt(-1,0);
+        inaccessible.status=4;inaccessible.reason="已绑定输出槽没有允许取出的访问面";
+        assert RemoteRun.surveyRead(inaccessible,item).unavailable.equals(inaccessible.reason);
+        rejected(inaccessible,item);
+        try{RemoteRun.surveyRead(unknown,item);throw new AssertionError("未知回执不能转换成局部不可读");}
+        catch(IllegalStateException expected){/* 保留 UNKNOWN 屏障。 */}
         Address at=new Address("world",0,1,2,3,0);
         RemoteOp output=new RemoteOp(RemoteOp.Kind.READ,null,at,null,0,null);
         assert RemoteRun.serverRead(receipt(-1,2),output).fluids.get("5:water:null")==600;
