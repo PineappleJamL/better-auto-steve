@@ -1,7 +1,9 @@
 package org.betterautosteve.client;
 
 import java.util.ArrayDeque;
+import java.util.LinkedHashMap;
 import java.util.List;
+import org.betterautosteve.plan.ExecutionPlan;
 import java.util.Map;
 import org.betterautosteve.client.ChainPreflight.Job;
 import org.betterautosteve.task.SupplyLink;
@@ -9,6 +11,8 @@ import org.betterautosteve.task.SupplyLink;
 /** 联机调度只接收已核实的窗口回执。未收齐的批次保留在队列中，不能再次参与投料规划。 */
 final class RemoteSchedule {
     private final Job root;
+    private final Map<String,Long> goals=new LinkedHashMap<>();
+    private final boolean fluidGoals;
     private final RemoteScheduleStock stock;
     private final Map<String,Map<SupplyLink,Job>> links;
     private final Map<String,List<WorkbenchSelection>> choices;
@@ -24,7 +28,37 @@ final class RemoteSchedule {
         root=jobs.get(0);
         stock=new RemoteScheduleStock(jobs);
         this.links=links;this.choices=choices;
+        // 与单人一致，只对纯物品或纯流体目标提前结束。混合目标必须完整试算，防止整件与内含液量双算。
+        boolean items=false,fluids=false;
+        if(root.plan.stockOnlyTargets.isEmpty()){
+            for(ExecutionPlan.Step step:root.plan.treeSteps){
+                if(!root.plan.treeRoots.contains(step.node.id)||step.node.target<=0){continue;}
+                if(step.node.outputKind==ExecutionPlan.OutputKind.FLUID_MB){fluids=true;}else{items=true;}
+                goals.merge(step.node.output,step.node.target,Math::addExact);
+            }
+        }
+        fluidGoals=fluids;
+        if(items&&fluids){goals.clear();}
+        if(!goals.isEmpty()&&stock.visits.size()>1){stock.visits.addFirst(new RemoteOp(RemoteOp.Kind.BAG,null,null,null,0,null));}
     }
+    private void checkGoal(RemoteOp.Result result){
+        if(goals.isEmpty()||result.unavailable!=null){return;}
+        boolean bag=pending.kind==RemoteOp.Kind.BAG;
+        if(!bag&&(stock.visits.size()<=1||(fluidGoals
+                ?result.fluids.keySet().stream().noneMatch(goals::containsKey)
+                    &&result.contents.values().stream().noneMatch(content->goals.containsKey(content.identity))
+                :result.slots.values().stream().noneMatch(stack->goals.containsKey(stack.item))))){return;}
+        Map<String,Long> items=stock.items();
+        Map<String,Long> totals=fluidGoals?stock.fluids(items,false):items;
+        for(Map.Entry<String,Long> goal:goals.entrySet()){
+            if(totals.getOrDefault(goal.getKey(),0L)<goal.getValue()){return;}
+        }
+        // 走访期间背包可能改变，只有最新背包回执才能判定目标已满足。
+        if(bag){done=true;status="目标已满足";}
+        else{stock.visits.addFirst(new RemoteOp(RemoteOp.Kind.BAG,null,null,null,0,null));}
+    }
+    int survey(){return stock.survey(pending);}
+    boolean checkingMold(){return current!=null&&pending!=null&&pending.kind==RemoteOp.Kind.READ;}
     boolean done(){return done;}
     String status(){return status;}
 
@@ -37,7 +71,9 @@ final class RemoteSchedule {
                 status="核对联机仓储和输出端口 · 剩余 "+(stock.visits.size()+1)+" 处";
                 return pending;
             }
-            if(current==null&&ready.isEmpty()&&waiting.isEmpty()&&!planned){
+            if(current==null&&waiting.isEmpty()&&!planned){
+                // 上一批已收齐，后续批次必须按新回执重算。旧候选失去实物时不能陷入等待零批次。
+                ready.clear();
                 ready.addAll(new RemoteSchedulePlan(stock,links,choices).batches(root));
                 planned=true;
                 if(ready.isEmpty()){done=true;status="目标已满足";return null;}
@@ -69,6 +105,7 @@ final class RemoteSchedule {
                 if(pending!=null){status="收货或归还模具 · "+current.label();return pending;}
                 yieldBatch();
             }
+            if(waiting.isEmpty()){throw new IllegalStateException("当前库存不足以启动下一批，未重复投料");}
             status="等待 "+waiting.size()+" 个已投批次收货";
             return null;
         }catch(RuntimeException failure){blocked=true;throw failure;}
@@ -78,6 +115,7 @@ final class RemoteSchedule {
         try{
             stock.update(pending,result);
             boolean finished=false;
+            if(current==null){checkGoal(result);}
             if(current!=null){
                 current.accept(pending,result,tick);
                 finished=current.done();

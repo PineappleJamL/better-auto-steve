@@ -25,6 +25,8 @@ import java.util.Set;
 final class RemoteScheduleBatch {
     private final Set<String> locks=new HashSet<>();
     private final ArrayDeque<RemoteOp> feed=new ArrayDeque<>(),returns=new ArrayDeque<>();
+    private final List<RemoteOp> molds=new ArrayList<>();
+    private int checkedMolds;
     private final ArrayDeque<Output> outputs=new ArrayDeque<>();
     private final Map<String,Long> items=new LinkedHashMap<>(),fluids=new LinkedHashMap<>();
     private final RemoteScheduleStock stock;
@@ -77,6 +79,7 @@ final class RemoteScheduleBatch {
                     if(!binding.candidates(recipe,bound).contains(previous.item)||previous.count<amount){
                         throw new IllegalStateException("模具槽已有不匹配的物品 "+place(at)+" · "+previous.item);
                     }
+                    molds.add(new RemoteOp(Kind.INSTALL,at,null,previous.item,amount,null));
                     return;
                 }
                 String selected=bound;
@@ -86,7 +89,9 @@ final class RemoteScheduleBatch {
                 if(available.getOrDefault(selected,0L)<amount){throw stock.shortage(selected,false,amount);}
                 items.merge(selected,amount,Math::addExact);
                 String setup=binding.setup==null?binding.inputs.get(0):binding.setup;
-                setups.computeIfAbsent(setup,key->new ArrayDeque<>()).add(new RemoteOp(Kind.INSTALL,at,null,selected,amount,null));
+                RemoteOp install=new RemoteOp(Kind.INSTALL,at,null,selected,amount,null);
+                molds.add(install);
+                setups.computeIfAbsent(setup,key->new ArrayDeque<>()).add(install);
                 returns.add(new RemoteOp(Kind.RETURN,at,null,selected,amount,null));
             });
         }
@@ -203,6 +208,11 @@ final class RemoteScheduleBatch {
                     long left=op.amount-(fluid?stock.fluids(bag,true):bag).getOrDefault(op.identity,0L);
                     if(left>0){return stock.take(op.identity,fluid,left);}
                 }
+                // 取齐实际原料后再到站复核模具。包括预装和本轮借用的模具，不把输入槽当作来源。
+                if((op.kind==Kind.FEED||op.kind==Kind.FLUID_FEED)&&checkedMolds<molds.size()){
+                    Endpoint at=molds.get(checkedMolds).item;
+                    return new RemoteOp(Collections.singletonMap(at.slot,at),Collections.singleton(at.stockSlotId()),true);
+                }
                 return op;
             }
             collecting=true;
@@ -213,6 +223,16 @@ final class RemoteScheduleBatch {
     }
     void accept(RemoteOp op,RemoteOp.Result result,long tick){
         if(result.unavailable!=null){throw new IllegalStateException(RemoteScheduleStock.where(op)+" "+result.unavailable);}
+        if(op.kind==Kind.READ){
+            RemoteOp mold=molds.get(checkedMolds);
+            Stack seen=result.slots.get(mold.item.slot);
+            if(!op.item.sameInventorySlot(mold.item)||seen==null||!mold.identity.equals(seen.item)||seen.count<mold.amount){
+                throw new IllegalStateException("投料前模具已变化 "+place(mold.item));
+            }
+            checkedMolds++;
+            return;
+        }
+        checkedMolds=0;
         if(op.kind==Kind.COLLECT||op.kind==Kind.FLUID_COLLECT){
             Output output=outputs.removeFirst();
             output.remaining-=Math.min(output.remaining,result.moved);

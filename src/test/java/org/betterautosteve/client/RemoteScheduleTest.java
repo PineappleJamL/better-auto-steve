@@ -63,6 +63,64 @@ public final class RemoteScheduleTest {
         return new RemoteOp.Result(Arrays.asList(bag),slots,Collections.emptyMap(),Collections.emptyMap(),moved,reason);
     }
     private static RemoteOp.Result ok(long moved,Stack... bag){return answer(moved,Collections.emptyMap(),null,bag);}
+    private static void earlyGoal(){
+        Job main=job(0,new int[]{2},new String[]{"iron"},new String[]{"plate"});
+        RemoteSchedule schedule=start(main);
+        check(next(schedule).kind==Kind.BAG,"同单人先核背包，目标已足不走访其它机器");
+        schedule.accept(ok(0,stack("plate",1)));
+        check(schedule.next()==null&&schedule.done()&&schedule.status().contains("目标已满足"),"背包已足直接结束");
+        schedule=start(main);
+        check(next(schedule).kind==Kind.BAG,"先核背包目标");schedule.accept(ok(0));
+        RemoteOp store=next(schedule);
+        check(store.kind==Kind.READ&&!store.automaticItemSide&&store.x()==10,"先核仓库再核机器");
+        schedule.accept(answer(0,Collections.singletonMap(0,stack("plate",1)),null));
+        check(next(schedule).kind==Kind.BAG,"足量仓储只复核背包，不走无关机器");
+        schedule.accept(ok(0));check(schedule.next()==null&&schedule.done(),"足量库存不重复生产");
+        schedule=start(job(0,new int[]{2,3},new String[]{"iron","iron"},new String[]{"plate","rod"}));
+        check(next(schedule).kind==Kind.BAG,"多根核实物");schedule.accept(ok(0,stack("plate",1)));
+        check(next(schedule).kind==Kind.READ,"仅一根达到目标必须继续盘点");
+        schedule.accept(answer(0,Collections.singletonMap(0,stack("rod",1)),null));
+        check(next(schedule).kind==Kind.BAG,"背包和仓储合计达到目标后复读背包");
+        schedule.accept(ok(0));check(next(schedule).kind==Kind.READ,"背包目标移走后继续核对");
+    }
+    private static void earlyFluidGoal(){
+        String water="5:water:null";
+        Address output=new Address("world",0,2,4,1,1);
+        ExecutionPlan.Node recipe=new ExecutionPlan.Node(0,"water",water,1000,1000,Collections.emptyMap(),
+                Collections.emptyMap(),Collections.emptyMap(),Collections.emptyList(),true,ExecutionPlan.OutputKind.FLUID_MB);
+        Job job=machine(recipe,Collections.singletonList(new SerialRoute.Node("out",SerialRoute.Kind.FLUID_OUTPUT,
+                water,1000,null,output)),Collections.singletonMap(SerialRecipeConfiguration.fluidKey(output,water),Capacity.fluid(4000)));
+        RemoteSchedule schedule=start(job);
+        check(next(schedule).kind==Kind.BAG,"纯液体目标先核背包");
+        schedule.accept(new RemoteOp.Result(Collections.singletonList(stack("filled",2)),Collections.emptyMap(),
+                Collections.emptyMap(),Collections.singletonMap("filled",new Contents(water,500,true)),0,null));
+        check(schedule.done()&&schedule.next()==null,"背包已有足量流体时无需打开或盘点机器");
+    }
+    private static void partialCarrier(){
+        Job main=job(0,new int[]{2},new String[]{"iron"},new String[]{"plate"});
+        RemoteScheduleStock stock=new RemoteScheduleStock(Collections.singletonList(main));
+        RemoteOp store=stock.visits.removeFirst();
+        String rubber="13:molten.rubber:null";
+        stock.update(store,new RemoteOp.Result(Collections.emptyList(),Collections.singletonMap(0,stack("cell",3)),
+                Collections.emptyMap(),Collections.singletonMap("cell",new Contents(rubber,1000,true)),0,null));
+        RemoteOp take=stock.take(rubber,true,144);
+        check(take.kind==Kind.TAKE&&take.amount==1&&"cell".equals(take.identity),"可部分排液时按余量向上取整");
+        check(stock.take(rubber,true,1001).amount==2,"余量跨容器不得漏取最后一个");
+        stock.contents.put("cell",new Contents(rubber,1000,false));
+        try{stock.take(rubber,true,144);throw new AssertionError("不可拆分载体不能超量投料");}
+        catch(IllegalStateException expected){check(expected.getMessage().contains("缺料"),"不可拆分载体需精确数量");}
+    }
+    private static void stalledBatch(){
+        RemoteSchedule schedule=start(job(0,new int[]{2,3},new String[]{"iron","iron"},new String[]{"plate","rod"}));
+        inspect(schedule,stack("iron",2));
+        check(next(schedule).kind==Kind.FEED,"首批投料");
+        schedule.accept(ok(1));
+        RemoteOp collect=next(schedule);
+        check(collect.kind==Kind.COLLECT,"余下原料消失时先收已投批次");
+        schedule.accept(ok(1,stack(collect.identity,1)));
+        try{schedule.next();throw new AssertionError("未投批次缺料时不可无限等待零批次");}
+        catch(IllegalStateException expected){check(expected.getMessage().contains("iron"),"应明确余下缺料");}
+    }
     private static void unavailable(boolean enough,boolean readable)throws Exception{
         Job main=job(0,new int[]{2},new String[]{"iron"},new String[]{"plate"});
         RemoteSchedule schedule=start(main);
@@ -98,6 +156,7 @@ public final class RemoteScheduleTest {
         throw new AssertionError("没有下一条动作 · "+schedule.status());
     }
     private static void inspect(RemoteSchedule schedule,Stack... bag){
+        check(next(schedule).kind==Kind.BAG,"先核对目标背包");schedule.accept(ok(0,bag));
         for(;;){
             RemoteOp op=next(schedule);
             if(op.kind==Kind.BAG){schedule.accept(ok(0,bag));return;}
@@ -138,6 +197,7 @@ public final class RemoteScheduleTest {
         Job main=job(0,new int[]{2},new String[]{"iron"},new String[]{"plate"},link);
         RemoteSchedule schedule=new RemoteSchedule(Arrays.asList(main,child),
                 Collections.singletonMap(main.scope,Collections.singletonMap(link,child)),Collections.emptyMap());
+        check(next(schedule).kind==Kind.BAG,"补料树先核主目标背包");schedule.accept(ok(0));
         List<Integer> visits=new ArrayList<>();
         for(;;){
             RemoteOp op=next(schedule);
@@ -211,6 +271,7 @@ public final class RemoteScheduleTest {
             job=new Job(job.scope,job.plan,route,null,job.stations,null);
         }
         RemoteSchedule schedule=start(job);
+        check(next(schedule).kind==Kind.BAG,"流体树先核目标背包");schedule.accept(ok(0));
         for(;;){
             RemoteOp op=next(schedule);
             check(!op.write(),"核对输入罐和背包前禁止注液");
@@ -272,7 +333,7 @@ public final class RemoteScheduleTest {
         Constructor<Tank> constructor=Tank.class.getDeclaredConstructor(String.class,String.class,int.class,int.class);
         constructor.setAccessible(true);return constructor.newInstance(name,"null",amount,4000);
     }
-    private static void catalyst(){
+    private static void catalyst(boolean removed){
         Endpoint slot=Endpoint.inventory("world",0,8,4,0,3,0,1),input=slot.inventorySlot(3,1,1),out=slot.inventorySlot(3,2,1);
         Endpoint circuit=Endpoint.block("world",0,8,4,0,"gt-virtual-circuit",1,0,-1);
         ExecutionPlan.Node recipe=new ExecutionPlan.Node(0,"solidifier","made",1,1,Collections.singletonMap("raw",1L),
@@ -291,6 +352,7 @@ public final class RemoteScheduleTest {
                 0,"solidifier",Collections.singletonMap("mold",slot),"setup")));
         RemoteSchedule schedule=start(new Job(base.scope,base.plan,route,null,base.stations,null));
         Map<Integer,Stack> empty=new LinkedHashMap<>();empty.put(0,stack(null,0));empty.put(2,stack(null,0));
+        check(next(schedule).kind==Kind.BAG,"模具树先核目标背包");schedule.accept(ok(0));
         RemoteOp inspection=next(schedule);
         check(inspection.kind==Kind.READ&&inspection.catalystSlots.equals(Collections.singletonList(0))
                 &&inspection.readSlots.contains(2),"模具输入和产物合并核实，只有模具槽走只读输入权限");schedule.accept(answer(0,empty,null));
@@ -301,6 +363,15 @@ public final class RemoteScheduleTest {
         RemoteOp install=next(schedule);
         check(install.kind==Kind.INSTALL&&"alternate".equals(install.identity),"使用已核实的模具候选");
         schedule.accept(ok(1,stack("raw",1)));
+        RemoteOp verify=next(schedule);
+        check(verify.kind==Kind.READ&&verify.readSlots.equals(Collections.singletonList(0))
+                &&verify.catalystSlots.equals(verify.readSlots)&&verify.automaticItemSide,"临投前只复核已选模具槽");
+        if(removed){
+            try{schedule.accept(answer(0,Collections.singletonMap(0,stack(null,0)),null));throw new AssertionError("模具已移走不能投料");}
+            catch(IllegalStateException expected){check(expected.getMessage().contains("模具"),"说明模具变化");}
+            check(schedule.next()==null,"不补装不重发");return;
+        }
+        schedule.accept(answer(0,Collections.singletonMap(0,stack("alternate",1)),null));
         check(next(schedule).kind==Kind.FEED,"安装后再投料");schedule.accept(ok(1));
         check(next(schedule).kind==Kind.COLLECT,"完成前不归还模具");schedule.accept(ok(1,stack("made",1)));
         RemoteOp returned=next(schedule);
@@ -342,8 +413,9 @@ public final class RemoteScheduleTest {
         check(schedule.next()==null&&schedule.done(),"候选产物合计满足后停止");
     }
     public static void main(String[] args)throws Exception{
+        earlyGoal();earlyFluidGoal();partialCarrier();stalledBatch();
         unavailable(true,false);unavailable(false,false);unavailable(false,true);
-        parallel(false);parallel(true);supply();workbench();fluid(false);fluid(true);fluidSides();catalyst();candidatePool();
+        parallel(false);parallel(true);supply();workbench();fluid(false);fluid(true);fluidSides();catalyst(true);catalyst(false);candidatePool();
         System.out.println("RemoteScheduleTest passed");
     }
 }

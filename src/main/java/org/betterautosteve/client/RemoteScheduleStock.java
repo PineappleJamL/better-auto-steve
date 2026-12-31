@@ -21,6 +21,9 @@ import java.util.Set;
 final class RemoteScheduleStock {
     final ArrayDeque<RemoteOp> visits=new ArrayDeque<>();
     private final Map<String,Map<Integer,Endpoint>> views=new LinkedHashMap<>();
+    private final Map<RemoteOp,Integer> surveys=new LinkedHashMap<>();
+    int survey(RemoteOp op){return surveys.getOrDefault(op,0);}
+    private final Set<String> machineSlots=new LinkedHashSet<>();
     private final Map<String,Endpoint> sources=new LinkedHashMap<>();
     private final Map<String,Address> tanks=new LinkedHashMap<>();
     private final Map<String,Set<String>> restricted=new LinkedHashMap<>();
@@ -52,13 +55,13 @@ final class RemoteScheduleStock {
         Set<String> catalysts=new LinkedHashSet<>();
         for(Job job:jobs){
             for(SerialRoute.Node n:job.route.nodes){
-                if(n.kind==SerialRoute.Kind.ITEM_OUTPUT){authorize(n.item,true);}
+                if(n.kind==SerialRoute.Kind.ITEM_OUTPUT){machineOutput(n.item);}
                 if(n.kind==SerialRoute.Kind.FLUID_OUTPUT){output(n.fluid,n.identity);}
                 if(n.kind==SerialRoute.Kind.FLUID_INPUT){
                     readInputs.putIfAbsent(fluidKey(n.fluid)+"|"+n.identity,new RemoteOp(Kind.READ,null,n.fluid,n.identity,1,null));
                 }
                 if(n.collection!=null){
-                    n.collection.itemSlots.forEach(e->authorize(e,true));
+                    n.collection.itemSlots.forEach(this::machineOutput);
                     for(Address at:n.collection.fluidPorts){
                         for(SerialRoute.Resource resource:n.collection.resources){if(resource.fluid){output(at,resource.identity);}}
                     }
@@ -69,11 +72,23 @@ final class RemoteScheduleStock {
         // 即使另一条链接误把模具输入槽也标作来源，只读模具证据也不能转为提取授权。
         catalysts.forEach(sources::remove);
         for(Map<Integer,Endpoint> group:views.values()){
-            visits.add(new RemoteOp(group,catalysts));
+            Map<Integer,Endpoint> fixed=new LinkedHashMap<>(),automatic=new LinkedHashMap<>();
+            group.forEach((slot,e)->(machineSlots.contains(e.stockSlotId())||catalysts.contains(e.stockSlotId())
+                    ?automatic:fixed).put(slot,e));
+            if(!fixed.isEmpty()){visits.add(new RemoteOp(fixed,catalysts));}
+            if(!automatic.isEmpty()){visits.add(new RemoteOp(automatic,catalysts,true));}
         }
-        for(Address at:tanks.values()){
-            visits.add(new RemoteOp(Kind.READ,null,at,null,0,null));
+        // 整罐仓储先查。限定液种的机器输出不参与整罐去重，避免未授权液种占用额度。
+        int index=0;
+        for(String key:whole){
+            RemoteOp op=new RemoteOp(Kind.READ,null,tanks.get(key),null,0,null);
+            visits.add(op);
+            index++;
+            surveys.put(op,(index==1?1:2)|(index==whole.size()?4:0));
         }
+        tanks.forEach((key,at)->{
+            if(!whole.contains(key)){visits.add(new RemoteOp(Kind.READ,null,at,null,0,null));}
+        });
         visits.addAll(readInputs.values());
         visits.add(new RemoteOp(Kind.BAG,null,null,null,0,null));
     }
@@ -88,6 +103,10 @@ final class RemoteScheduleStock {
     }
     private static String view(Endpoint at){
         return at.physicalInventoryId()+"|"+at.adapter+"|"+at.adapterVersion+"|"+at.inventorySlots+"|"+at.side;
+    }
+    private void machineOutput(Endpoint e){
+        machineSlots.add(e.stockSlotId());
+        authorize(e,true);
     }
     private void authorize(Endpoint at,boolean source){
         views.computeIfAbsent(view(at),k->new LinkedHashMap<>()).putIfAbsent(at.slot,at);
@@ -111,7 +130,7 @@ final class RemoteScheduleStock {
                 Stack stack=result.slots.get(e.slot);
                 if(stack!=null){
                     observed.put(e.stockSlotId(),stack);
-                }else if(op.kind==Kind.READ){
+                }else if(op.kind==Kind.READ&&op.readSlots.contains(e.slot)){
                     failedItems.add(where(new RemoteOp(Kind.READ,e,null,null,0,null))+" 服务器未同步槽位");
                 }else if(e.slot==op.item.slot&&result.moved>0){
                     observed.remove(e.stockSlotId());
@@ -180,10 +199,12 @@ final class RemoteScheduleStock {
         for(Endpoint at:sources.values()){
             Stack stack=at(at);
             if(stack==null||stack.count==0){continue;}
-            if(!fluid&&id.equals(stack.item)){return new RemoteOp(Kind.TAKE,at,null,id,Math.min(stack.count,amount),null);}
+            if(!fluid&&id.equals(stack.item)){return RemoteOp.take(at,id,Math.min(stack.count,amount),machineSlots.contains(at.stockSlotId()));}
             Contents carrier=contents.get(stack.item);
-            if(fluid&&carrier!=null&&id.equals(carrier.identity)&&carrier.amountMb<=amount){
-                return new RemoteOp(Kind.TAKE,at,null,stack.item,Math.min(stack.count,amount/carrier.amountMb),null);
+            if(fluid&&carrier!=null&&id.equals(carrier.identity)&&(carrier.partial||carrier.amountMb<=amount)){
+                // 可部分排液的容器按件向上取整，实际注液仍只允许本次缺量，余液留在背包。
+                long count=carrier.partial?1+(amount-1)/carrier.amountMb:amount/carrier.amountMb;
+                return RemoteOp.take(at,stack.item,Math.min(stack.count,count),machineSlots.contains(at.stockSlotId()));
             }
         }
         if(fluid){

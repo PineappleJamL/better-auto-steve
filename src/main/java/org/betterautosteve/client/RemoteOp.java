@@ -14,6 +14,7 @@ import java.util.Map;
 final class RemoteOp {
     enum Kind { BAG, READ, TAKE, FEED, COLLECT, FLUID_TAKE, FLUID_FEED, FLUID_COLLECT, CIRCUIT, CRAFT, INSTALL, RETURN }
     final Kind kind;
+    final boolean automaticItemSide;
     final Endpoint item;
     final GenericFluidPort.Address fluid;
     final String identity;
@@ -27,9 +28,14 @@ final class RemoteOp {
                 Collections.singletonList(item.slot):Collections.emptyList(),Collections.emptyList());
     }
     RemoteOp(Map<Integer,Endpoint> group){this(group,Collections.emptySet());}
-    RemoteOp(Map<Integer,Endpoint> group,java.util.Set<String> catalysts){
+    RemoteOp(Map<Integer,Endpoint> group,java.util.Set<String> catalysts){this(group,catalysts,false);}
+    RemoteOp(Map<Integer,Endpoint> group,java.util.Set<String> catalysts,boolean machine){
         this(Kind.READ,group.values().iterator().next(),null,null,0,null,
-                Collections.unmodifiableList(new ArrayList<>(group.keySet())),catalysts(group,catalysts));
+                Collections.unmodifiableList(new ArrayList<>(group.keySet())),catalysts(group,catalysts),Collections.emptyList(),machine);
+    }
+    static RemoteOp take(Endpoint at,String id,long amount,boolean machine){
+        return new RemoteOp(Kind.TAKE,at,null,id,amount,null,Collections.emptyList(),Collections.emptyList(),
+                Collections.emptyList(),machine);
     }
     private static List<Integer> catalysts(Map<Integer,Endpoint> group,java.util.Set<String> catalysts){
         List<Integer> slots=new ArrayList<>();
@@ -46,10 +52,16 @@ final class RemoteOp {
                 Collections.unmodifiableList(new ArrayList<>(accepted)));
     }
     RemoteOp withAmount(long remaining){
-        return new RemoteOp(kind,item,fluid,identity,remaining,recipe,readSlots,catalystSlots,acceptedTargetItems);
+        return new RemoteOp(kind,item,fluid,identity,remaining,recipe,readSlots,catalystSlots,acceptedTargetItems,automaticItemSide);
     }
     private RemoteOp(Kind kind,Endpoint item,GenericFluidPort.Address fluid,String identity,long amount,
             WorkbenchSelection recipe,List<Integer> readSlots,List<Integer> catalystSlots,List<String> acceptedTargetItems){
+        this(kind,item,fluid,identity,amount,recipe,readSlots,catalystSlots,acceptedTargetItems,kind==Kind.FEED||kind==Kind.COLLECT);
+    }
+    private RemoteOp(Kind kind,Endpoint item,GenericFluidPort.Address fluid,String identity,long amount,
+            WorkbenchSelection recipe,List<Integer> readSlots,List<Integer> catalystSlots,List<String> acceptedTargetItems,
+            boolean machine){
+        this.automaticItemSide=machine&&item!=null&&item.side>=0&&item.doubleChestAxis==0;
         this.acceptedTargetItems=acceptedTargetItems;
         this.readSlots=readSlots;this.catalystSlots=catalystSlots;
         if(kind==null||((item==null?0:1)+(fluid==null?0:1)!=(kind==Kind.BAG?0:1))){
