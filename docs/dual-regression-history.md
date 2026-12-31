@@ -32,6 +32,25 @@
 | 大型箱子已打开，任务不推进 | 普通盘点与搬运无需开箱。配置时分清同步副本与真实双箱，核对两半及槽序 | `RemoteChestWindowTest`、`DoubleChestBindingTest`、`TransferObservationTest` |
 | 区块卸载、断线、错槽或回执超限 | 不强加载，不以未知当零。必须先记写前记录，再核对本次回执和实际背包。结果不明时停止 | `RemoteProtocolTest`、`ServerStockReaderTest`、`RemoteDispatchTest`、`ServerMoveTest`、`RemoteReceiptTest`、`TransferObservationTest` |
 
+## 2026-12-31 双端相对单人的复核
+
+旧包 `94FDC61E` 的远程窗口把点击面存为端口面。玩家原树为 7 个配方、18 个节点、5 处模具绑定。维度 180 的 `(19,64,20)` 是 GT 524，主面 3，朝向字段为 2。发行版 GT 5.09.54.275 的 `MTEBasicMachine.isLiquidInput` 禁止从主面注入。旧包盘点固定读面 3，失败后只给通用 UNKNOWN。日志没有保留具体异常栈。已按相同条件离线复现，无法由此推断每次 UNKNOWN 的原因。
+
+| 路径 | 已核对的行为与回归 |
+| --- | --- |
+| 流体 | 优先核原有效面，拒绝时复用单人的实体输入格选面，搬运前复核实际方向、罐序和内容。整罐仓储按同一底层储液对象去重。输出已有目标液但无可抽面时停止。见 `ServerStockReaderTest`、`ServerFluidTransferTest` |
+| 物品和模具 | 机器在同一物理槽内尝试合法面。普通仓储仍按原授权，模具输入不作为来源。取齐原料后再到站核对模具。见 `ServerItemAccessTest`、`ServerItemTransferTest`、`RemoteScheduleTest` |
+| 调度和窗口 | 先核背包目标，收齐在途批次后重算。部分排液容器按件取用。结果点击前核九格、产物落格及已知工具和容器返还空间。见 `RemoteScheduleTest`、`RemoteActionsTest`、`RemoteWindowTest` |
+| 回执和移动 | 物品拆栈前记录实选两端槽及前态。超时保留撤销目标。门按本连接开门归属处理，电梯核服务端坐标，暂停和断线重试释放按键。见 `ServerMoveTest`、`RemoteReceiptTest`、`RemoteWalkingTest`、`LegacyElevatorInputTest` |
+
+保留差异及限制。联机只在服务端核验真实访问面，不改写旧存档。未经授权的异液不自动抽走。模具现场复核与投料分两次请求，仍可能遇到并发变化。工作台通过原生窗口操作，无法完全预演耐久和未声明返还，不能证明可合堆时保守预留。电路仍依赖 MUI2 窗口回执。单人配置路线 `SerialRouteWorldPort.collectAll()` 对配方使用整批收货，不能把超过最低门槛的全部收货一概判为超取。实际服的网络延迟、同步落盘成本和复杂模组界面需实测。
+
+### 本轮离线证据
+
+以 `bc96c23` 为基线。源码至 `3055dd5`，交付 JAR 的 SHA256 为 `1A09C8029B93E51A30D6C200A87BE705B3EF4CFD16E037279191F40CF25CF7AE`。严格编译和全量离线入口从 509 个增至 511 个，语料 289895 行、484 项检查，发行版 API 303 项，Java 8 类从 1189 个增至 1195 个。Windows 不能创建符号链接，基线和本次均有 7 处子检查未执行。原树只读解析和构造盘点请求前后，配置 SHA256 均为 `ED79F6F56843BE9E1948BEFAC696F622DF3557B827DFBDFAC0196CDEF44FE19E`。该检查没有连接世界或执行搬运。
+
+对比编译结果，原有 1094 个类完全相同，无删除。变化仅在联机相关类、专服适配器及共享的 `TaskRuntimeHost` 和内部类。使用 `javap -p -c` 归一化常量池引用编号后，运行器及内部类的 613 个方法中仅 `startRemoteRoute`、`prepareLegacyElevatorInput`、`clientTick`、`stopRemoteContext` 有变化。单人配方计算、原生库存和流体事务、导航器本身及路线执行器未改。比较范围不包含运行时模组交互。报告位于 `build/parity-{baseline,final,native,tree,edge,upgrade}.log`、`build/parity-bytecode.json` 和 `build/parity-host.json`。
+
 ## 验收边界
 
 - 在仓库根目录给 `GTNH_PACK_ROOT` 设置本地整合包根目录，使用 PowerShell 7 运行 `./build.ps1`。定向复跑示例为 `./build.ps1 -TestName RemoteChainTest,RemoteChestWindowTest,RemoteDispatchTest`。离线夹具覆盖的对象、模拟输入和原生版本各有限定。
