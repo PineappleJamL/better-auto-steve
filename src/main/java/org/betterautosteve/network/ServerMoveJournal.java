@@ -18,6 +18,7 @@ final class ServerMoveJournal {
     private static final Gson JSON=new Gson();
     private final Path file;
     private final Move request;
+    private org.betterautosteve.task.TransferIntent intent;
     ServerMoveJournal(Object player,Move request)throws IOException {
         this(Paths.get("config","gtnhwalking","server-moves"),(UUID)player,request);
     }
@@ -27,10 +28,17 @@ final class ServerMoveJournal {
         file=directory.resolve(player+".jsonl");this.request=request;
         append("INTENT",null);
     }
+    void beforeItem(org.betterautosteve.task.TransferIntent transfer){
+        if(intent!=null||transfer==null||request.target.kind!=0){throw new IllegalStateException("物品写前记录重复或类型错误");}
+        intent=transfer;
+        try{append("ITEM_INTENT",null);}
+        catch(IOException failure){throw new java.io.UncheckedIOException(failure);}
+    }
     void confirm(long moved)throws IOException {append("CONFIRMED",moved);}
     private void append(String state,Long moved)throws IOException {
         java.util.Map<String,Object> row=new java.util.LinkedHashMap<>();
         row.put("state",state);row.put("request",request);row.put("moved",moved);
+        if(intent!=null){row.put("transfer",intent.toData());}
         ByteBuffer data=StandardCharsets.UTF_8.encode(JSON.toJson(row)+"\n");
         try(FileChannel out=FileChannel.open(file,StandardOpenOption.CREATE,StandardOpenOption.WRITE,
                 StandardOpenOption.APPEND,LinkOption.NOFOLLOW_LINKS)){

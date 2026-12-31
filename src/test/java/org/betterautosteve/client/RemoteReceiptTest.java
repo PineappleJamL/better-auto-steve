@@ -78,13 +78,22 @@ public final class RemoteReceiptTest {
         receive.setAccessible(true);receive.invoke(null,new Object(),reply);RemoteProtocolClient.connect(mc,"first");
         assert RemoteProtocolClient.waiting();
         receive.invoke(null,mc.handler,reply);RemoteProtocolClient.connect(mc,"first");assert RemoteProtocolClient.ready();
+        Field pending=RemoteProtocolClient.class.getDeclaredField("pending");pending.setAccessible(true);
+        RemoteProtocolClient.Query slow=new RemoteProtocolClient.Query(15,true);
+        pending.set(null,slow);
+        for(int tick=0;tick<200;tick++){assert slow.pollMove()==null;}
+        try{slow.pollMove();throw new AssertionError("超时必须暂停");}
+        catch(IllegalStateException expected){
+            assert pending.get(null)==slow:"必须保留待撤销请求，直至暂停交还执行权";
+        }
+        pending.set(null,null);
         RemoteProtocolClient.connect(mc,"second");sent.setBoolean(null,true);
         receive.invoke(null,mc.handler,reply);RemoteProtocolClient.connect(mc,"second");assert RemoteProtocolClient.waiting();
         for(int i=0;i<101;i++){RemoteProtocolClient.connect(mc,"second");}
         reply.session=session.getLong(null);receive.invoke(null,mc.handler,reply);RemoteProtocolClient.connect(mc,"second");
         assert !RemoteProtocolClient.ready()&&RemoteProtocolClient.status().contains("服务端")
                 &&RemoteProtocolClient.status().contains("无法启动")&&!RemoteProtocolClient.status().contains("原生窗口");
-        assert RemoteProtocol.VERSION>2&&!RemoteProtocol.CHANNEL.equals("bas-stock-v2");
+        assert RemoteProtocol.VERSION>3&&!RemoteProtocol.CHANNEL.equals("bas-stock-v3");
         RemoteProtocolClient.disconnect();assert RemoteProtocolClient.status().isEmpty()&&RemoteProtocolClient.state()==0;
         System.out.println("RemoteReceiptTest OK");
     }

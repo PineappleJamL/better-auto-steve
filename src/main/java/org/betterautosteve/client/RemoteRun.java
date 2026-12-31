@@ -29,6 +29,8 @@ final class RemoteRun {
     private RemoteOp op;
     private RemoteDispatch dispatch;
     private BoundedWalkingNavigator walk;
+    private final RemoteWalking navigation;
+    private boolean awaitingElevator;
     private String phase="NODE",reason="正在核对主任务和补料链接";
     private boolean unknown,onSite;
     private RemoteProtocolClient.Query query;
@@ -41,10 +43,22 @@ final class RemoteRun {
         chain=new RemoteChain(folder,files,episode,root,recipes);
         journal=folder.resolve("remote-"+id+".jsonl");
         window=new RemoteWindow(client);
+        navigation=new RemoteWalking(dimension);
     }
     boolean running(){return "NODE".equals(phase);}
     boolean windowActive(){return running()&&window.active();}
-    void releasePulse(){if(walk!=null){walk.releaseElevatorPulse();}}
+    boolean hasPulse(){return walk!=null&&walk.hasElevatorPulse();}
+    void preparePulse(){
+        if(walk==null||!walk.hasElevatorPulse()){return;}
+        if(!running()||!RemoteProtocolClient.ready()||!TaskRunInputLock.automaticInputAllowed()){
+            stop("电梯输入许可已撤销",false);return;
+        }
+        walk.prepareLegacyElevatorInput();
+    }
+    void releasePulse(){
+        if(!running()){releaseWalk();}
+        else if(walk!=null){walk.releaseElevatorPulse();}
+    }
     void stop(String cause,boolean failed){
         if(!running()){return;}
         RemoteProtocolClient.cancel();query=null;
@@ -56,8 +70,19 @@ final class RemoteRun {
         releaseWalk();
         window.abandon();
     }
+    boolean hasUnreleasedInput(){return walk!=null;}
+    BoundedWalkingNavigator detachRelease(){
+        if(running()){throw new IllegalStateException("运行中的导航不能交接");}
+        BoundedWalkingNavigator remaining=walk;
+        walk=null;
+        return remaining;
+    }
     private void releaseWalk(){
-        if(walk!=null){walk.cancel("联机站点导航结束");walk=null;}
+        navigation.cancel();
+        if(walk!=null){
+            walk.cancel("联机站点导航结束");
+            if(!Boolean.TRUE.equals(walk.status().get("ownsForward"))){walk=null;}
+        }
     }
     void tick()throws Exception {
         if(!running()){return;}
@@ -66,12 +91,12 @@ final class RemoteRun {
             if(!chain.tick()){return;}
             List<ChainPreflight.Job> jobs=chain.jobs();
             schedule=new RemoteSchedule(jobs,chain.links(),chain.choices());
-
         }
         if(op==null){
-            if(schedule.done()){phase="COMPLETED";reason="任务已完成 · 已确认 "+confirmed+" 次操作";return;}
+            if(schedule.done()){phase="COMPLETED";reason=confirmed==0?schedule.status():"任务已完成 · 已确认 "+confirmed+" 次操作";return;}
             op=schedule.next();reason=schedule.status();
             if(op==null){return;}
+            if(schedule.checkingMold()){onSite=true;}
             if(op.kind!=RemoteOp.Kind.BAG&&(!worldKey.equals(op.item==null?op.fluid.worldKey:op.item.worldKey)
                     ||op.dimension()!=dimension)){throw new IllegalStateException("端口不属于本次服务器或维度");}
         }
@@ -82,13 +107,15 @@ final class RemoteRun {
                 if(!arrived()){return;}
             }
             reason=target()+"服务端核验库存";
-            if(query==null){query=RemoteProtocolClient.query(op,worldKey,dimension,onSite);}
+            if(query==null){query=RemoteProtocolClient.query(op,worldKey,dimension,onSite,schedule.survey());}
             RemoteProtocol.Snapshot snapshot=query.poll();
             if(snapshot==null){return;}
             query=null;
             if(snapshot.status==3&&op.kind==RemoteOp.Kind.READ&&!onSite){onSite=true;return;}
+            if(snapshot.status==4){stop(snapshot.reason,true);return;}
             // 现场核验和远距核验均由服务端读取。客户端不能把同步显示槽充作真实库存。
             try{result=serverRead(snapshot,op);}
+            catch(OccupiedTank occupied){stop(occupied.getMessage(),true);return;}
             catch(RuntimeException invalid){unknown=true;stop("UNKNOWN · "+detail(invalid),true);return;}
         }else{
             if(dispatch==null){
@@ -116,6 +143,10 @@ final class RemoteRun {
             public RemoteOp.Result poll()throws Exception {return move==null?actions.poll(request):move.poll();}
             public boolean dispatched(){return move==null?actions.dispatched():move.dispatched();}
         });
+    }
+    private static final class OccupiedTank extends IllegalStateException {
+        private static final long serialVersionUID=1L;
+        OccupiedTank(){super("输入罐中有其它流体，已停止投料");}
     }
     static RemoteOp.Result serverRead(RemoteProtocol.Snapshot snapshot,RemoteOp request){
         if(snapshot.status!=1){throw new IllegalStateException(snapshot.reason);}
@@ -150,7 +181,7 @@ final class RemoteRun {
                     throw new IllegalStateException("流体回执身份或数量不符");
                 }
                 if(request.identity!=null){
-                    if(row.identity!=null&&!request.identity.equals(row.identity)){throw new IllegalStateException("输入罐流体不符");}
+                    if(row.identity!=null&&!request.identity.equals(row.identity)){throw new OccupiedTank();}
                     tank=value;
                 }else if(row.identity!=null){fluids.merge(row.identity,(long)row.amount,Math::addExact);}
             }
@@ -169,12 +200,16 @@ final class RemoteRun {
             Endpoint destination=op.item!=null?op.item:Endpoint.inventory(worldKey,dimension,op.x(),op.y(),op.z(),1,0,op.fluid.side);
             List<Endpoint> targets=Collections.singletonList(destination);
             List<int[]> goals=CommonWorkspace.candidates(targets,dimension,x,feet,z,reach,eyes,false);
-            walk=new BoundedWalkingNavigator();
+            walk=new BoundedWalkingNavigator(navigation);
             walk.requestForBlocks(dimension,goals,episode,targets,reach,eyes,x,z);
         }
+        // 只请求本段按键后的服务端新位置。未收到确认不得前进或再次触发电梯。
+        if(awaitingElevator){navigation.position(walk,episode);}
         walk.tick();
         Map<String,Object> status=walk.status();
         Object current=status.get("phase");
+        awaitingElevator="ELEVATOR_WAIT".equals(current);
+        if(!awaitingElevator){navigation.endPosition();}
         if("BLOCKED".equals(current)||"IDLE".equals(current)){throw new IllegalStateException("无法到站 · "+status.get("reason"));}
         if(!"ARRIVED".equals(current)||!Boolean.FALSE.equals(status.get("ownsForward"))){return false;}
         walk=null;return true;
@@ -208,7 +243,7 @@ final class RemoteRun {
             case RETURN:action="取回催化剂";break;
             default:throw new IllegalStateException("未知动作");
         }
-        return action+" ("+op.x()+","+op.y()+","+op.z()+")"+(op.item==null?" 流体面 "+op.fluid.side:" 槽 "+op.item.slot)+" · ";
+        return action+" ("+op.x()+","+op.y()+","+op.z()+")"+(op.item==null?" 流体接口":" 槽 "+op.item.slot)+" · ";
     }
     Map<String,Object> status(){
         Map<String,Object> value=new LinkedHashMap<>();

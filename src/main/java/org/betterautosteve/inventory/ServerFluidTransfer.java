@@ -48,7 +48,10 @@ public final class ServerFluidTransfer {
             GenericInventoryPort.requireRemoteGtOwner(tile,player,uuid);
         }
         GenericFluidPort port=new GenericFluidPort(player,point.worldKey);
-        Observation seen=port.capture(point,identity,intoMachine);
+        Observation seen=select(port,point,identity,intoMachine);
+        if(seen==null){return 0;}
+        // 后续采样、写前记录、实物转移和回执均使用同一个已核实的面。
+        point=seen.address;
         int maximum=limit(seen,amount,intoMachine);
         if(maximum==0){return 0;}
         GenericFluidTransfer transfer=new GenericFluidTransfer(player,point.worldKey);
@@ -87,6 +90,28 @@ public final class ServerFluidTransfer {
         if(!result.confirmed||result.actualMb!=quantity){throw new IllegalStateException("流体转移未确认，禁止自动重发");}
         if(intoMachine){merge(player,folder,anchor,task);}
         return result.actualMb;
+    }
+
+    static Observation select(GenericFluidPort port,Address anchor,String identity,boolean intoMachine)throws ReflectiveOperationException {
+        Observation selected=intoMachine?ServerStockReader.input(port,anchor,identity)
+                :port.captureStoredFluids(anchor).get(identity);
+        if(selected==null){
+            // 来源发现只发布允许抽取的现货。若目标仍在真实输出格，拒绝抽取不能误报为空罐。
+            for(int side=0;side<6;side++){
+                Address at=new Address(anchor.worldKey,anchor.dimension,anchor.x,anchor.y,anchor.z,side);
+                Observation visible=port.frame(at).observation;
+                if(visible.tanks.stream().noneMatch(t->identity.equals(t.identity))){continue;}
+                Observation output=port.capture(at,identity,false);
+                if(output.matchingAmount(identity)>0){throw new Blocked("输出罐已有目标流体，未核实可抽取的访问面");}
+            }
+            return null;
+        }
+        Observation live=port.capture(selected.address,identity,intoMachine);
+        if(!Boolean.TRUE.equals(live.directionAllowed)){throw new Blocked("流体访问面许可已变化");}
+        if(live.directedTank!=selected.directedTank||!GenericFluidPort.sameOrdered(selected.tanks,live.tanks)){
+            throw new ReflectiveOperationException("自动选面后储液格或内容变化");
+        }
+        return live;
     }
 
     /** 仅在尚未尝试写入时向上层报告可明确判定的缺料。 */

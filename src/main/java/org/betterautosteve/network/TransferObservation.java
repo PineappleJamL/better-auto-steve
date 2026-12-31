@@ -33,16 +33,16 @@ final class TransferObservation {
     }
 
     static void capture(Object player,Move request,Moved reply)throws Exception {
-        capture(request,reply,live(player,request.target.port));
+        capture(request,reply,live(player,request.target.port,request.target.automaticItemSide));
     }
     static void readBag(Object player,Port port,List<Row> result)throws Exception {
-        Source source=live(player,port);
+        Source source=live(player,port,false);
         List<Stack> before=source.bag();
         List<Row> rows=bagRows(source,before,new LinkedHashMap<>());
         verifyBag(source,before);
         result.addAll(rows);
     }
-    private static Source live(Object player,Port p)throws Exception {
+    private static Source live(Object player,Port p,boolean automatic)throws Exception {
         Endpoint bag=Endpoint.player(p.worldKey,p.dimension,field(player,"entityUniqueID","field_96093_i").toString(),
                 NearbyInventoryAdapter.BACKPACK,1,0);
         GenericInventoryPort inventory=new GenericInventoryPort(player,p.worldKey);
@@ -56,6 +56,7 @@ final class TransferObservation {
                 return carriers.contents(raw[index]);
             }
             @Override public Stack item(Endpoint at,Map<String,Contents> contents)throws Exception {
+                if(automatic){return ServerStockReader.machine(player,at,Collections.singletonList(at.slot),contents,true,false).get(at.slot);}
                 return ServerStockReader.items(player,at,Collections.singletonList(at.slot),contents,true).get(at.slot);
             }
             @Override public List<Tank> fluids(Address at)throws Exception {

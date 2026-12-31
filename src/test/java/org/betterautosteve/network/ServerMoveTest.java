@@ -36,12 +36,21 @@ public final class ServerMoveTest {
         assert RemoteStockServer.cancelled(new Cancel(3,11),commit);
         assert !RemoteStockServer.cancelled(new Cancel(4,11),commit)&&!RemoteStockServer.cancelled(new Cancel(3,10),commit);
         Move feed=new Move(3,12,Port.item(Endpoint.inventory("scope",180,4,65,3,4,1,2)),"ore",1,true,0);
+        feed.target.automaticItemSide=true;
+        assert wire(feed).target.automaticItemSide;
+        Move changed=new Move(3,13,feed.target.port,"ore",1,true,12);
+        assert !changed.commits(feed);
+        changed.target.automaticItemSide=true;
+        assert changed.commits(feed);
         feed.acceptedTargetItems.add("unified");
         Move candidate=wire(feed);assert candidate.valid()&&candidate.acceptedTargetItems.equals(feed.acceptedTargetItems);
         candidate.target.catalysts.add(1);assert !candidate.valid();
         candidate.target.catalysts.add(0);assert !candidate.target.valid();
         Move liquid=wire(new Move(3,12,Port.fluid(new Address("scope",180,1,65,4,1)),"5:water:null",500,true,0));
         assert liquid.valid()&&liquid.target.kind==1&&liquid.target.slots.isEmpty();
+        liquid.target.survey=1;assert !liquid.valid();liquid.target.survey=0;
+        Object survey=session.survey(1);
+        assert session.survey(2)==survey&&session.survey(1)!=survey;
         liquid.target.slots.add(4);assert !liquid.valid();
         commit.target.slots.add(2);assert !commit.valid();
         Path dir=Files.createTempDirectory("server-move-test");
@@ -50,9 +59,16 @@ public final class ServerMoveTest {
         try{
             ServerMoveJournal journal=new ServerMoveJournal(dir,player,request);
             assert Files.readAllLines(file).get(0).contains("INTENT");
+            Endpoint hand=Endpoint.player("scope",180,player.toString(),
+                    org.betterautosteve.inventory.NearbyInventoryAdapter.BACKPACK,1,15);
+            journal.beforeItem(new org.betterautosteve.task.TransferIntent("task","snapshot",1,"action",1,"episode",1,
+                    org.betterautosteve.task.TaskSession.Kind.TAKE,"ore",7,p.endpoint(),hand,20,3,64,64,0,0));
+            String pending=Files.readAllLines(file).get(1);
+            assert pending.contains("ITEM_INTENT")&&pending.contains("\"transfer\"")&&pending.contains("\"sourceBefore\":20")
+                    &&pending.contains("\"targetBefore\":3")&&pending.contains("\"slot\":15");
             journal.confirm(7);
             List<String> lines=Files.readAllLines(file);
-            assert lines.size()==2&&lines.get(1).contains("CONFIRMED")&&lines.get(1).contains("ore");
+            assert lines.size()==3&&lines.get(2).contains("CONFIRMED")&&lines.get(2).contains("ore");
         }finally{Files.deleteIfExists(file);Files.deleteIfExists(dir);}
         System.out.println("ServerMoveTest OK");
     }

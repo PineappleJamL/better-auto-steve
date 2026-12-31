@@ -16,9 +16,11 @@ import java.util.concurrent.ArrayBlockingQueue;
 import net.minecraftforge.common.MinecraftForge;
 import net.minecraftforge.event.entity.player.PlayerInteractEvent;
 import org.betterautosteve.inventory.GenericFluidPort.Tank;
+import org.betterautosteve.inventory.GenericFluidPort.StorageSurvey;
 import org.betterautosteve.inventory.GenericFluidTransfer.Contents;
 import org.betterautosteve.inventory.ServerStockReader;
 import org.betterautosteve.inventory.InteractionReach;
+import org.betterautosteve.client.RemoteWalking;
 import org.betterautosteve.inventory.ServerItemTransfer;
 import org.betterautosteve.inventory.ServerFluidTransfer;
 import org.betterautosteve.network.RemoteProtocol.*;
@@ -42,6 +44,15 @@ public final class RemoteStockServer {
         long last;
         final Object player,world;
         Permit permit;
+        StorageSurvey survey;
+        int surveySize;
+        StorageSurvey survey(int flags){
+            if(flags==0){return null;}
+            if((flags&1)!=0){survey=new StorageSurvey();surveySize=0;}
+            if(survey==null||++surveySize>4096){throw new IllegalStateException("整罐盘点已失效或超限");}
+            return survey;
+        }
+        final RemoteWalking.Server walking=new RemoteWalking.Server();
         boolean accept(long session,long request){
             if(session!=id||request<=last){return false;}
             last=request;return true;
@@ -77,10 +88,15 @@ public final class RemoteStockServer {
     private void offer(Object handler,IMessage message){
         // 撤销尚在队列中的旧提交。已进入主线程的写入只能按实际回执结算。
         if(message instanceof Cancel||message instanceof Hello){
-            inbox.removeIf(r->r.handler==handler&&r.message instanceof Move
-                    &&(message instanceof Hello||cancelled((Cancel)message,(Move)r.message)));
+            inbox.removeIf(r->r.handler==handler&&(r.message instanceof Move||r.message instanceof RemoteWalking.Request)
+                    &&(message instanceof Hello||cancelled((Cancel)message,r.message)));
         }
         inbox.offer(new Request(handler,message));
+    }
+    static boolean cancelled(Cancel cancel,IMessage pending){
+        if(pending instanceof Move){return cancelled(cancel,(Move)pending);}
+        RemoteWalking.Request walk=(RemoteWalking.Request)pending;
+        return cancel.session==walk.session&&cancel.through>=walk.id;
     }
     static boolean cancelled(Cancel cancel,Move move){
         return cancel.session==move.target.session&&cancel.through>=move.target.requestId;
@@ -159,20 +175,37 @@ public final class RemoteStockServer {
             if(message instanceof Cancel){
                 Cancel cancel=(Cancel)message;
                 if(session.id==cancel.session&&cancel.through>=session.last){
-                    session.permit=null;session.last=cancel.through;
+                    session.permit=null;session.survey=null;session.walking.cancel();session.last=cancel.through;
                 }
                 return;
             }
-            Move move=message instanceof Move?(Move)message:null;
-            Query query=move==null?(Query)message:move.target;
-            if(!session.accept(query.session,query.requestId)){return;}
-            Permit prior=session.permit;session.permit=null;
-            if(move==null){
-                reply=query.onSite?nearby(query,session):read(query,player,session.tiles);
-                if(!RemoteProtocol.fits(reply)){reply=new Snapshot(query,0,"库存回执超过协议容量");}
+            if(message instanceof RemoteWalking.Request){
+                RemoteWalking.Request walk=(RemoteWalking.Request)message;
+                if(!session.accept(walk.session,walk.id)){return;}
+                session.permit=null;
+                reply=walk.dimension==dimension(player)&&!Boolean.TRUE.equals(field(player,"isDead","field_70128_L"))
+                        &&field(player,"inventoryContainer","field_71069_bz")==field(player,"openContainer","field_71070_bA")
+                        &&field(field(player,"inventory","field_71071_by"),"itemStack","field_70457_g")==null
+                        ?session.walking.handle(player,walk,coordinate(player,"posX","field_70165_t"),
+                            coordinate(player,"posY","field_70163_u"),coordinate(player,"posZ","field_70161_v"))
+                        :new RemoteWalking.Reply(walk);
             }else{
-                reply=transfer(session,move,prior);
-                if(!RemoteProtocol.fits(reply)){reply=new Moved(move,0,"搬运回执超过协议容量，禁止重发");}
+                Move move=message instanceof Move?(Move)message:null;
+                Query query=move==null?(Query)message:move.target;
+                if(!session.accept(query.session,query.requestId)){return;}
+                session.walking.cancel();
+                Permit prior=session.permit;session.permit=null;
+                if(move==null){
+                    StorageSurvey survey=query.valid()?session.survey(query.survey):null;
+                    Snapshot snapshot=query.onSite?nearby(query,session,survey):read(query,player,session.tiles,survey);
+                    if(!RemoteProtocol.fits(snapshot)){snapshot=new Snapshot(query,0,"库存回执超过协议容量");}
+                    if(snapshot.status!=3&&((query.survey&4)!=0||snapshot.status!=1)){session.survey=null;}
+                    reply=snapshot;
+                }else{
+                    session.survey=null;
+                    reply=transfer(session,move,prior);
+                    if(!RemoteProtocol.fits(reply)){reply=new Moved(move,0,"搬运回执超过协议容量，禁止重发");}
+                }
             }
         }
         RemoteProtocol.network().getClass().getMethod("sendTo",IMessage.class,Class.forName("net.minecraft.entity.player.EntityPlayerMP"))
@@ -235,7 +268,7 @@ public final class RemoteStockServer {
             Moved reply=new Moved(move,1,"");
             ServerMoveJournal log=new ServerMoveJournal(field(player,"entityUniqueID","field_96093_i"),move);
             reply.moved=move.target.kind==0
-                    ?ServerItemTransfer.move(player,p.endpoint(),move.identity,move.amount,move.deposit,move.acceptedTargetItems)
+                    ?ServerItemTransfer.move(player,p.endpoint(),move.identity,move.amount,move.deposit,move.acceptedTargetItems,move.target.automaticItemSide,log::beforeItem)
                     :ServerFluidTransfer.move(player,p.address(),move.identity,move.amount,move.deposit);
             if(reply.moved<0||reply.moved>move.amount){throw new IllegalStateException("搬运数量异常");}
             log.confirm(reply.moved);
@@ -249,7 +282,7 @@ public final class RemoteStockServer {
         }
     }
 
-    private Snapshot nearby(Query q,Session session){
+    private Snapshot nearby(Query q,Session session,StorageSurvey survey){
         try{
             Port p=q.port;
             if(!q.valid()||q.kind==2||!q.onSite||dimension(session.player)!=p.dimension){
@@ -266,10 +299,14 @@ public final class RemoteStockServer {
             if(first==null||p.axis!=0&&second==null||!allowed(session,p,first,second)){
                 return new Snapshot(q,0,"现场交互权限或目标已变化");
             }
-            return observe(q,session.player);
-        }catch(Exception|LinkageError error){return new Snapshot(q,0,"现场库存、接口或访问权限未确认");}
+            return observe(q,session.player,survey);
+        }catch(ServerItemTransfer.Blocked blocked){return new Snapshot(q,4,blocked.getMessage());}
+        catch(Exception|LinkageError error){return new Snapshot(q,0,"现场库存、接口或访问权限未确认");}
     }
     static Snapshot read(Query q,Object player,Map<String,WeakReference<Object>> evidence){
+        return read(q,player,evidence,null);
+    }
+    private static Snapshot read(Query q,Object player,Map<String,WeakReference<Object>> evidence,StorageSurvey survey){
         try{
             Port p=q.port;
             if(q.onSite||!q.valid()||dimension(player)!=p.dimension){return new Snapshot(q,0,"端口或玩家维度已变化");}
@@ -286,12 +323,13 @@ public final class RemoteStockServer {
             if(!matches(evidence,world,p,p.x,p.z)&&(p.axis==0||!matches(evidence,world,p,x,z))){
                 return new Snapshot(q,3,"本连接须先到站核实");
             }
-            return observe(q,player);
+            return observe(q,player,survey);
         }catch(org.betterautosteve.inventory.InventoryLogisticsAdapter.RemoteStockUnavailableException local){
             return new Snapshot(q,3,"该接口须到站核实");
-        }catch(Exception|LinkageError failed){return new Snapshot(q,0,"无法确认库存、布局或访问权限");}
+        }catch(ServerItemTransfer.Blocked blocked){return new Snapshot(q,4,blocked.getMessage());}
+        catch(Exception|LinkageError failed){return new Snapshot(q,0,"无法确认库存、布局或访问权限");}
     }
-    private static Snapshot observe(Query q,Object player)throws Exception {
+    private static Snapshot observe(Query q,Object player,StorageSurvey survey)throws Exception {
         Port p=q.port;
         Snapshot result=new Snapshot(q,1,"");
         if(q.kind==0){
@@ -300,9 +338,13 @@ public final class RemoteStockServer {
             java.util.List<Integer> outputs=new java.util.ArrayList<>(q.slots);
             if(!q.catalysts.isEmpty()){
                 outputs.removeAll(new java.util.HashSet<>(q.catalysts));
-                stacks.putAll(ServerStockReader.catalyst(player,p.endpoint(),q.catalysts,q.onSite));
+                stacks.putAll(q.automaticItemSide?ServerStockReader.machine(player,p.endpoint(),q.catalysts,contents,q.onSite,true)
+                        :ServerStockReader.catalyst(player,p.endpoint(),q.catalysts,q.onSite));
             }
-            if(!outputs.isEmpty()){stacks.putAll(ServerStockReader.items(player,p.endpoint(),outputs,contents,q.onSite));}
+            if(!outputs.isEmpty()){
+                stacks.putAll(q.automaticItemSide?ServerStockReader.machine(player,p.endpoint(),outputs,contents,q.onSite,false)
+                        :ServerStockReader.items(player,p.endpoint(),outputs,contents,q.onSite));
+            }
             for(int slot:q.slots){
                 Stack stack=stacks.get(slot);
                 Row row=new Row(slot,stack.item,stack.count,stack.stackLimit,stack.slotLimit);
@@ -310,7 +352,7 @@ public final class RemoteStockServer {
                 result.rows.add(row);
             }
         }else{
-            for(Tank tank:ServerStockReader.fluids(player,p.address(),q.input,q.onSite)){
+            for(Tank tank:ServerStockReader.fluids(player,p.address(),q.input,q.onSite,survey)){
                 result.fluids.add(new FluidRow(tank.identity,tank.amountMb,tank.capacityMb));
             }
         }

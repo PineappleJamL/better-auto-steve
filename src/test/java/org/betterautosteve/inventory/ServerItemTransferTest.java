@@ -27,6 +27,14 @@ public final class ServerItemTransferTest {
         catch(ServerItemTransfer.Blocked expected){checks++;}
         try{ServerItemTransfer.authorized("ore","canonical",Collections.singletonList("canonical"));throw new AssertionError("缺少原料身份");}
         catch(ServerItemTransfer.Blocked expected){checks++;}
+        Access rejected=new Access();rejected.bag[15]=ore(3);
+        rejected.record=intent->{
+            check(intent.source.slot==15&&intent.target.slot==4&&intent.sourceBefore==3&&intent.targetBefore==0&&intent.count==2,
+                    "写前应有本次实际背包格、机器格、数量和双方前态");
+            throw new java.io.UncheckedIOException(new java.io.IOException("fixture"));
+        };
+        try{rejected.move(INPUT,2,true);throw new AssertionError("无持久记录不能拆栈");}
+        catch(java.io.UncheckedIOException expected){check(rejected.writes==0&&rejected.takes==0,"写前失败保留实物");}
         Access preview=new Access();preview.bag[0]=ore(3);
         try{preview.move(INPUT,1,true,Collections.singletonList("canonical"));throw new AssertionError("未确认原物品");}
         catch(ServerItemTransfer.Blocked expected){check(preview.takes==0&&preview.writes==0,"不合规候选不可先拆栈");}
@@ -129,6 +137,7 @@ public final class ServerItemTransferTest {
     }
     private static class Access implements GenericInventoryPort.Access {
         final Value[] machine=new Value[54],bag=new Value[36];
+        java.util.function.Consumer<org.betterautosteve.task.TransferIntent> record=intent->{};
         int takes,writes;
         boolean denied,denyInsert,denyExtract,hide,virtual,mutate;
         long move(Endpoint point,long count,boolean input)throws Exception {
@@ -139,7 +148,7 @@ public final class ServerItemTransferTest {
             InventoryLogisticsAdapter.Access unsupported=(InventoryLogisticsAdapter.Access)Proxy.newProxyInstance(
                     getClass().getClassLoader(),new Class<?>[]{InventoryLogisticsAdapter.Access.class},
                     (proxy,method,args)->{throw new AssertionError("不得退回旧库存分支");});
-            return ServerItemTransfer.move(port,new InventoryLogisticsAdapter(unsupported,"world",port),PLAYER,point,"ore",count,input,candidates);
+            return ServerItemTransfer.move(port,new InventoryLogisticsAdapter(unsupported,"world",port),PLAYER,point,"ore",count,input,candidates,point==INPUT,record);
         }
         public Object resolve(Endpoint e)throws ReflectiveOperationException {
             if(denied||e.dimension!=180||e.playerUuid!=null&&!PLAYER.equals(e.playerUuid)){throw new ReflectiveOperationException("已拒绝");}

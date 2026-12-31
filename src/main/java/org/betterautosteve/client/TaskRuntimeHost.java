@@ -78,6 +78,8 @@ public final class TaskRuntimeHost implements AutoCloseable {
     /** 远程服务器只在客户端线程拥有。单人服务端路径不复用此对象。 */
     private RemoteConfiguration remoteConfiguration;
     private RemoteRun remoteRun;
+    // 断线后只允许重试归还旧按键。不可保留旧任务、执行权限或回执。
+    private BoundedWalkingNavigator remoteRelease;
     private String remoteServerKey;
     private int remoteDimension;
     private Object remoteClient;
@@ -711,6 +713,10 @@ public final class TaskRuntimeHost implements AutoCloseable {
         plan.requireDispatchable();
         requireRemoteProtocol();
         if(remoteRun!=null&&remoteRun.running()){throw new IllegalStateException("已有联机任务正在运行");}
+        if(remoteRun!=null){remoteRun.releasePulse();}
+        if(remoteRelease!=null||remoteRun!=null&&remoteRun.hasUnreleasedInput()){
+            throw new IllegalStateException("旧移动按键尚未释放");
+        }
         if(ready==null||!ready.worldKey.equals(route.worldKey)||!episode.equals(runningEpisode)
                 ||!defaultContainerReady()||!route.playerUuid.equals(String.valueOf(call(player,"getUniqueID","func_110124_au")))
                 ||((Number)field(player,"dimension","field_71093_bK")).intValue()!=route.dimension){
@@ -3163,6 +3169,14 @@ public final class TaskRuntimeHost implements AutoCloseable {
     @SubscribeEvent(priority=cpw.mods.fml.common.eventhandler.EventPriority.HIGHEST)
     public void prepareLegacyElevatorInput(TickEvent.ClientTickEvent event){
         if(event.phase!=TickEvent.Phase.END){return;}
+        if(remoteRun!=null&&remoteRun.running()&&remoteRun.hasPulse()){
+            if(!remoteSession()||closed||blocked||feedbackUnavailable||configurationLease!=null||episode==null
+                    ||episode.equals(serialInputRevoked.get())||stopRequestedFor(episode)
+                    ||!episode.equals(serialInputSignal.get())){
+                remoteRun.stop("联机输入许可已撤销",false);
+            }else{remoteRun.preparePulse();}
+            return;
+        }
         BoundedWalkingNavigator current=navigator;
         if(current==null||!current.hasElevatorPulse()){return;}
         WalkRequest request=walkRequest;
@@ -3182,6 +3196,10 @@ public final class TaskRuntimeHost implements AutoCloseable {
             BoundedWalkingNavigator current=navigator;
             if(current!=null){current.releaseElevatorPulse();}
             if(remoteRun!=null){remoteRun.releasePulse();}
+            if(remoteRelease!=null){
+                remoteRelease.cancel("归还断线前的联机输入");
+                if(Boolean.FALSE.equals(remoteRelease.status().get("ownsForward"))){remoteRelease=null;}
+            }
             return;
         }
         if (event.phase != TickEvent.Phase.START) { return; }
@@ -3301,7 +3319,10 @@ public final class TaskRuntimeHost implements AutoCloseable {
     private void stopRemoteContext(String reason){
         if(!hasRemoteContext()){return;}
         RemoteProtocolClient.disconnect();
-        if(remoteRun!=null&&remoteRun.running()){remoteRun.stop(reason,true);}
+        if(remoteRun!=null){
+            if(remoteRun.running()){remoteRun.stop(reason,true);}
+            if(remoteRun.hasUnreleasedInput()){remoteRelease=remoteRun.detachRelease();}
+        }
         if(remoteConfiguration!=null){remoteConfiguration.abandon();}
         revokeContextAuthority(reason);
         if(serialRecipeSave!=null){

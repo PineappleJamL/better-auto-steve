@@ -27,7 +27,7 @@ public final class ServerItemTransfer {
     }
 
     public static long move(Object player,Endpoint point,String identity,long amount,boolean intoMachine,
-            List<String> acceptedTargetItems)throws Exception {
+            List<String> acceptedTargetItems,boolean automatic,java.util.function.Consumer<TransferIntent> record)throws Exception {
         if(!GenericInventoryPort.endpoint(point)||point.inventorySlots<1||point.hasDrawerSource()){
             throw new IllegalArgumentException("联机搬运缺少明确的物理库存槽");
         }
@@ -54,7 +54,7 @@ public final class ServerItemTransfer {
             GenericInventoryPort.requireRemoteGtOwner(tile,player,uuid);
         }
         return move(new GenericInventoryPort(player,point.worldKey),new InventoryLogisticsAdapter(player,point.worldKey),
-                uuid.toString(),point,identity,amount,intoMachine,acceptedTargetItems);
+                uuid.toString(),point,identity,amount,intoMachine,acceptedTargetItems,automatic,record);
     }
 
     /** 客户端只能缩小可接受范围。额外身份必须由本机 GT 对真实来源的隔离副本给出。 */
@@ -66,15 +66,15 @@ public final class ServerItemTransfer {
     }
 
     static long move(GenericInventoryPort port,InventoryLogisticsAdapter adapter,String player,Endpoint point,
-            String identity,long amount,boolean intoMachine,List<String> acceptedTargetItems)throws ReflectiveOperationException {
+            String identity,long amount,boolean intoMachine,List<String> acceptedTargetItems,boolean automatic,
+            java.util.function.Consumer<TransferIntent> record)throws ReflectiveOperationException {
         if(identity==null||identity.isEmpty()||amount<1){throw new IllegalArgumentException("缺少物品身份或正数需求");}
         List<Binding> bindings=new ArrayList<>(37);
         for(int i=0;i<36;i++){
             Endpoint slot=Endpoint.player(point.worldKey,point.dimension,player,NearbyInventoryAdapter.BACKPACK,1,i);
             bindings.add(new Binding(0,Role.BACKPACK,slot));
         }
-        bindings.add(new Binding(0,intoMachine?Role.INPUT:Role.SOURCE,point));
-        TaskConfiguration scope=new TaskConfiguration(point.worldKey,0,bindings);
+        if(automatic){point=ServerItemAccess.visible(port,point);}
         port.begin();
         Frame machine=port.frame(point);
         Value cell=machine.values.get(point.slot);
@@ -125,11 +125,15 @@ public final class ServerItemTransfer {
                     }
                     feedItem=unified;
                 }
+                if(automatic){point=ServerItemAccess.transfer(port,machine,bag,i,count,intoMachine,feedItem);}
+                bindings.add(new Binding(0,intoMachine?Role.INPUT:Role.SOURCE,point));
+                TaskConfiguration scope=new TaskConfiguration(point.worldKey,0,bindings);
                 String action=UUID.randomUUID().toString();
                 TransferIntent intent=new TransferIntent(action,action,1,action,scope.bindingRevision,action,0,
                         intoMachine?TaskSession.Kind.FEED:TaskSession.Kind.TAKE,identity,count,
                         intoMachine?slot:point,intoMachine?point:slot,source.count,target.count,
                         source.slotLimit,target.slotLimit,intoMachine?reserved.get(i):0,0,targets);
+                record.accept(intent);
                 TransferReceipt receipt=adapter.transfer(intent,scope,before,reserved,action,1,false,feedItem);
                 return receipt.targetAfter-intent.targetBefore;
             }
