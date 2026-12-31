@@ -63,6 +63,29 @@
 
 最终包 SHA256 为 `D638A0A928214BF79143B2E7BD3FB0507096AC87576B61010F30BF747D9EDEFC`。与 `fbc95fc` 相比，1195 个类中 1174 个完全相同，无增删。归一化反汇编对比 `TaskRuntimeHost` 和内部类的 613 个方法，仅 `startRemoteRoute` 变化。另把 `ChainStorageSearch` 原有的流体需求判断提取为两种模式共用的方法，单人仍传入原访问集合。两种模式共 512 个离线入口通过，289895 行语料完成 484 项检查，发行版 API 303 项，Java 8 字节码。Windows 上 7 处符号链接子检查因权限未运行。报告位于 `build/supply-final.log`、`build/supply-native.log`、`build/supply-folder-final.log`、`build/supply-upgrade-final.log`、`build/supply-bytecode.json` 和 `build/supply-host.json`。实机结果待玩家确认。
 
+## 2026-12-31　以单人现行流程为准的整单停机复核
+
+从 `82ec33c` 的 `D638A0A9` 升级。维度 180 的存档快照、授权仓储、输出槽及玩家背包与截图相符。原树需要 8 个 Electrum 锭（`gregtech:gt.metaitem.01:11303`），只见 1 个，没有足量中间产物或已保存的替代绑定。缺 7 个、已确认 0 次操作符合该快照。快照不能代表之后的实时库存。原树配置文件 SHA256 仍为 `ED79F6F56843BE9E1948BEFAC696F622DF3557B827DFBDFAC0196CDEF44FE19E`。
+
+| 环节 | 本轮判断和限制 | 离线证据 |
+| --- | --- | --- |
+| 整树预检和回执 | 主树、补料树共用候选和实物扣量。部分搬运、上游已投、并行分支及工作台实际九格回执均核对后续占用。确认缺料即停整单，包含排队收货。未收到的新库存变化无法预知 | `RemoteScheduleTest`、`RemoteBatchParityTest`、`RemoteSupplyParityTest` |
+| 取料与模具 | 只采纳已配置的机器产物。仓储与机器重叠时按同一物理槽计一次，非匹配物品须另有原仓储授权。先扣除原料和保留成品，再给模具分配候选，优先满足候选少的槽。未知权限不放行 | `ConfiguredOutputStockTest`、`RemoteScheduleTest`、`RemoteCatalystWindowTest` |
+| 流体与容器 | 复用整件与内部液体互斥、工具预留和分支账本。144 mB 门槛下实测 1000 mB 可由固定 1000 mB 容器收取。只对实证零写入且同液增长的收液复查一次，不扩大投液许可 | `ChainStockTest`、`RemoteBatchParityTest`、`ServerFluidTransferTest` |
+| 工作台 | 共用原生返还预览，检查工具损耗、书签保证返还下限及多堆空间。合成结果与返还最终回执须一致 | `RemoteActionsTest`、`WorkbenchAdapterTest`、`WorkbenchTransactionTest` |
+| 概率副产物 | 仅单人规划器已明确允许的主树正常批次可顺带收取。钢已足不再为灰投料，没有灰则在核实后停止 | `SerialRecipeStockIntegrationTest` 两种模式共用同一夹具 |
+| 移动和异常 | 核实际眼高、世界、合法触及范围，异常链有界。联机仍以服务端授权、确认和写前记录为准 | `RemoteWalkingTest`、`TaskRuntimeHostRemoteLifecycleTest`、`RemoteDispatchTest` |
+
+联机协议 v6 在准备和提交中绑定至多 36 项背包整件保留，服务端写前按实有数量排除已预留的容器。仅装客户端或协议不一致不能执行联机任务。配置和书签不迁移。
+
+本轮主要文件按职责列出，完整变更从 `82ec33c` 比对。
+
+- 共用规则见 `SerialRouteWorldPort`、`WorkbenchAdapter`、`WorkbenchStockRules`、`CarrierAllocation`、`ChainStock`、`RecipeOutputSources`、`SupplyMaterial`、`CatalystPreflight`。保留单人调度和事务，抽出原有计算。
+- 双端执行见 `RemoteSchedule`、`RemoteSchedulePlan`、`RemoteScheduleStock`、`RemoteScheduleBatch`、`RemoteActions`、`RemoteRun`、`RemoteOp`。网络和服务端见 `RemoteProtocolClient`、`RemoteProtocol`、`RemoteStockServer`、`ServerFluidTransfer`。
+- 升级与绑定见 `tools/prepare-test-client.ps1`、`tools/prepare-test-server.ps1`、`tools/test-r18-upgrade.ps1`。新增及扩充的测试包括表内场景和 `RemoteProtocolTest` 的消息往返、数量边界、重复身份及准备与提交不一致。
+
+交付 JAR SHA256 为 `1362D91AC280E8EEC8FF07D9B553E3C5D064035576AFD7D4ECAF2B97B3E6013F`。Java 8 严格编译，513 个离线入口通过，语料 289895 行、484 项检查，发行版 API 303 项。旧版 1195 个类，新版 1200 个，其中 1135 个类的字节码完全相同。单人入口及配方计算内核不变，共用规则涉及单人适配代码。Windows 未能创建符号链接，7 处子检查未执行。报告见 `build/flow-final.log`、`build/flow-native.log`、`build/flow-upgrade.log`、`build/flow-bytecode.json`。临时升级夹具验证 13 个必测入口及两端旧包备份。玩家实机待验。
+
 ## 验收边界
 
 - 在仓库根目录给 `GTNH_PACK_ROOT` 设置本地整合包根目录，使用 PowerShell 7 运行 `./build.ps1`。定向复跑示例为 `./build.ps1 -TestName RemoteChainTest,RemoteChestWindowTest,RemoteDispatchTest`。离线夹具覆盖的对象、模拟输入和原生版本各有限定。
