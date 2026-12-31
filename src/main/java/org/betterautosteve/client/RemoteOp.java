@@ -88,6 +88,7 @@ final class RemoteOp {
         final Map<String,Long> fluids;
         final Map<String,GenericFluidTransfer.Contents> contents;
         final GenericFluidPort.Tank tank;
+        final List<String> grid;
         final long moved;
         final String unavailable;
         Result(List<Stack> bag,Map<Integer,Stack> slots,Map<String,Long> fluids,
@@ -96,6 +97,12 @@ final class RemoteOp {
         }
         Result(List<Stack> bag,Map<Integer,Stack> slots,Map<String,Long> fluids,
                 Map<String,GenericFluidTransfer.Contents> contents,long moved,String unavailable,GenericFluidPort.Tank tank){
+            this(bag,slots,fluids,contents,moved,unavailable,tank,Collections.emptyList());
+        }
+        Result(List<Stack> bag,Map<Integer,Stack> slots,Map<String,Long> fluids,
+                Map<String,GenericFluidTransfer.Contents> contents,long moved,String unavailable,GenericFluidPort.Tank tank,
+                List<String> grid){
+            this.grid=Collections.unmodifiableList(new ArrayList<>(grid));
             this.tank=tank;
             this.bag=Collections.unmodifiableList(new ArrayList<>(bag));
             this.slots=Collections.unmodifiableMap(new LinkedHashMap<>(slots));

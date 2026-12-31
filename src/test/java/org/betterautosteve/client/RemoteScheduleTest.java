@@ -129,6 +129,33 @@ public final class RemoteScheduleTest {
         stock.update(store,answer(0,Collections.singletonMap(0,stack("iron",1)),null));
         check(stock.items().get("iron")==1&&!stock.take("iron",false,1).automaticItemSide,"整仓授权保持原始访问路径");
     }
+    private static void sharedSlot(){
+        Job main=job(0,new int[]{2},new String[]{"iron"},new String[]{"plate"});
+        Endpoint store=Endpoint.inventory("world",0,2,4,1,2,0,3);
+        Job dual=new Job(main.scope,main.plan,main.route,null,
+                main.stations.putStorageContainer(store,2,Collections.singletonList(1)),null);
+        for(boolean matches:new boolean[]{true,false}){
+            RemoteScheduleStock stock=new RemoteScheduleStock(Collections.singletonList(dual));
+            RemoteOp output=stock.visits.stream().filter(op->op.item!=null&&op.x()==2).findFirst().get();
+            check(output.automaticItemSide&&output.item.side==1,"仓储面不能遮住同槽的机器输出授权");
+            stock.visits.remove(output);
+            String id=matches?"plate":"iron";
+            RemoteOp.Result proof=answer(0,Collections.singletonMap(1,stack(id,2)),null);
+            stock.update(output,proof);
+            if(!matches){
+                check(!stock.items().containsKey(id),"机器面不能授权其它仓储物品");
+                RemoteOp fixed=stock.visits.removeFirst();
+                check(!fixed.automaticItemSide&&fixed.item.side==3&&fixed.readSlots.equals(Collections.singletonList(1)),
+                        "非匹配物品只按原仓储面核实");
+                stock.update(fixed,proof);
+            }
+            RemoteOp take=stock.take(id,false,2);
+            check(stock.items().get(id)==2&&take.automaticItemSide==matches&&take.item.side==(matches?1:3),
+                    "同一物理槽只计一次并使用实证路径");
+            stock.update(take,answer(2,Collections.singletonMap(1,stack(null,0)),null,stack(id,2)));
+            check(stock.items().get(id)==2,"取出后不能复活另一视图的旧栈");
+        }
+    }
     private static void stalledBatch(){
         RemoteSchedule schedule=start(job(0,new int[]{2,3},new String[]{"iron","iron"},new String[]{"plate","rod"}));
         inspect(schedule,stack("iron",2));
@@ -233,6 +260,19 @@ public final class RemoteScheduleTest {
         Job main=job(0,new int[]{2},new String[]{"iron"},new String[]{"plate"},link);
         RemoteSchedule schedule=new RemoteSchedule(Arrays.asList(main,child),
                 Collections.singletonMap(main.scope,Collections.singletonMap(link,child)),Collections.emptyMap());
+        Job multi=job(0,new int[]{2,4},new String[]{"iron","tin"},new String[]{"plate","gear"},link);
+        RemoteSchedule upstream=new RemoteSchedule(Arrays.asList(multi,child),
+                Collections.singletonMap(multi.scope,Collections.singletonMap(link,child)),Collections.emptyMap());
+        inspect(upstream,stack("ore",1),stack("tin",1));
+        RemoteOp ore=next(upstream);
+        check(ore.kind==Kind.FEED&&ore.x()==3,"唯一可投批次是补料树");
+        try{
+            upstream.accept(ok(1));
+            throw new AssertionError("下游缺锡时仍会派发 "+next(upstream).kind);
+        }catch(IllegalStateException stopped){
+            check(stopped.getMessage().contains("tin × 1"),stopped.toString());
+            check(upstream.next()==null&&!upstream.done(),"仅有一个在途批次也须停止");
+        }
         check(next(schedule).kind==Kind.BAG,"补料树先核主目标背包");schedule.accept(ok(0));
         List<Integer> visits=new ArrayList<>();
         for(;;){
@@ -271,7 +311,9 @@ public final class RemoteScheduleTest {
         inspect(schedule,stack("wrought",1));
         RemoteOp craft=next(schedule);
         check(craft.kind==Kind.CRAFT&&craft.recipe==selection,"工作台按原生九格候选派发");
-        schedule.accept(ok(1,stack("plate",1)));
+        List<String> used=new ArrayList<>(grid);used.set(0,"wrought");
+        schedule.accept(new RemoteOp.Result(Collections.singletonList(stack("plate",1)),Collections.emptyMap(),
+                Collections.emptyMap(),Collections.emptyMap(),1,null,null,used));
         check(schedule.next()==null&&schedule.done(),"工作台已收齐");
     }
     private static Job machine(ExecutionPlan.Node recipe,List<SerialRoute.Node> nodes,Map<String,Capacity> limits){
@@ -478,7 +520,7 @@ public final class RemoteScheduleTest {
         check(schedule.next()==null&&schedule.done(),"候选产物合计满足后停止");
     }
     public static void main(String[] args)throws Exception{
-        wholeTaskShortage(false);wholeTaskShortage(true);outputPermissions();earlyGoal();earlyFluidGoal();partialCarrier();stalledBatch();
+        wholeTaskShortage(false);wholeTaskShortage(true);outputPermissions();sharedSlot();earlyGoal();earlyFluidGoal();partialCarrier();stalledBatch();
         unavailable(true,false);unavailable(false,false);unavailable(false,true);
         parallel(false);parallel(true);supply();workbench();fluid(false);fluid(true);fluidSides();catalyst(true);catalyst(false);candidatePool();
         System.out.println("RemoteScheduleTest passed");

@@ -17,6 +17,11 @@ import java.util.Map;
 public final class WorkbenchAdapter {
     public static final String WORKBENCH = "minecraft-workbench";
 
+    /** 两种模式均只向原生返还钩子传递隔离的单件副本。无返还时返回 null。 */
+    public static Stack previewReturn(Object material)throws ReflectiveOperationException {
+        return ReflectiveAccess.previewReturn(material,Class.forName("net.minecraft.item.ItemStack"));
+    }
+
     public static boolean isCraftingBlock(Object block,Object world,int x,int y,int z)throws ReflectiveOperationException {
         if(block==null){return false;}
         if(block==staticField("net.minecraft.init.Blocks","crafting_table","field_150462_ai")){return true;}
@@ -406,7 +411,7 @@ public final class WorkbenchAdapter {
             }return result;
         }
         Object stack(Object inv,int index)throws ReflectiveOperationException{return call(inv,new Class<?>[]{int.class},new Object[]{index},"getStackInSlot","func_70301_a");}
-        Object copy(Object value,int count)throws ReflectiveOperationException{
+        static Object copy(Object value,int count)throws ReflectiveOperationException{
             if(count==0){return null;}
             Object result=call(value,new Class<?>[0],new Object[0],"copy","func_77946_l");
             setField(result,count,"stackSize","field_77994_a");return result;
@@ -512,29 +517,30 @@ public final class WorkbenchAdapter {
             for (int i=0;i<9;i++) {
                 Object material=stack(matrix,i);
                 if (material==null) { continue; }
-                Object sample=copy(material,1);
-                Object item=call(sample,new Class<?>[0],new Object[0],"getItem","func_77973_b");
-                if (!Boolean.TRUE.equals(call(item,new Class<?>[]{stackType},new Object[]{sample},"hasContainerItem"))) { continue; }
-                // 与 SlotCrafting 同样由物品决定返还、耐久与损坏。只把复制品交给预览钩子。
-                if (isGtElectricTool(item,sample)) {
-                    returns.add(previewElectricTool(item,sample));
-                } else {
-                    Stack returned=describeReturn(call(item,new Class<?>[]{stackType},new Object[]{sample},"getContainerItem"));
-                    if (returned.count>0) { returns.add(returned); }
-                }
+                Stack returned=previewReturn(material,stackType);
+                if(returned!=null){returns.add(returned);}
             }
             return returns;
         }
-        private boolean isGtElectricTool(Object item,Object sample)throws ReflectiveOperationException {
+        static Stack previewReturn(Object material,Class<?> stackType)throws ReflectiveOperationException {
+            Object sample=copy(material,1);
+            if(sample==material){throw failure("合成材料副本未隔离");}
+            Object item=call(sample,new Class<?>[0],new Object[0],"getItem","func_77973_b");
+            if(!Boolean.TRUE.equals(call(item,new Class<?>[]{stackType},new Object[]{sample},"hasContainerItem"))){return null;}
+            if(isGtElectricTool(item,sample,stackType)){return previewElectricTool(item,sample,stackType);}
+            Stack returned=describeReturn(call(item,new Class<?>[]{stackType},new Object[]{sample},"getContainerItem"));
+            return returned.count>0?returned:null;
+        }
+        private static boolean isGtElectricTool(Object item,Object sample,Class<?> stackType)throws ReflectiveOperationException {
             for (Class<?> type=item.getClass();type!=null;type=type.getSuperclass()) {
                 if ("gregtech.api.items.MetaGeneratedTool".equals(type.getName())) {
-                    return WorkbenchTransaction.toolCandidateKey(describe(sample).item)!=null
+                    return WorkbenchTransaction.toolCandidateKey(describeStack(sample).item)!=null
                             && call(item,new Class<?>[]{stackType},new Object[]{sample},"getElectricStats")!=null;
                 }
             }
             return false;
         }
-        private Stack previewElectricTool(Object item,Object sample)throws ReflectiveOperationException {
+        private static Stack previewElectricTool(Object item,Object sample,Class<?> stackType)throws ReflectiveOperationException {
             Class<?>[] stackArg={stackType};
             Object[] one={sample};
             Object stats=call(item,stackArg,one,"getToolStats");
@@ -543,7 +549,7 @@ public final class WorkbenchAdapter {
             // GT 电动工具先走真实供电接口，再在原生取出时掷耐久。本处只算两种可能，实际取出只掷一次。
             boolean powered=Boolean.TRUE.equals(call(item,new Class<?>[]{stackType,double.class,living},
                     new Object[]{sample,(double)wear,null},"use"));
-            Stack unchangedWear=describe(sample);
+            Stack unchangedWear=describeStack(sample);
             if (!powered||wear==0) { return unchangedWear; }
             long newWear=Math.addExact(((Number)call(item,stackArg,one,"getToolDamage")).longValue(),wear);
             call(item,new Class<?>[]{stackType,long.class},new Object[]{sample,newWear},"setToolDamage");
@@ -555,13 +561,13 @@ public final class WorkbenchAdapter {
             }
             return unchangedWear.withAlternativeReturn(describeReturn(sample));
         }
-        private Stack describeReturn(Object returned)throws ReflectiveOperationException {
+        private static Stack describeReturn(Object returned)throws ReflectiveOperationException {
             if (returned!=null&&Boolean.TRUE.equals(call(returned,new Class<?>[0],new Object[0],"isItemStackDamageable","func_77984_f"))) {
                 int damage=((Number)call(returned,new Class<?>[0],new Object[0],"getItemDamage","func_77960_j")).intValue();
                 int maxDamage=((Number)call(returned,new Class<?>[0],new Object[0],"getMaxDamage","func_77958_k")).intValue();
                 if (damage>maxDamage) { returned=null; }
             }
-            return describe(returned);
+            return describeStack(returned);
         }
         Object resultSlot(Object table)throws ReflectiveOperationException{return call(table,new Class<?>[]{int.class},new Object[]{0},"getSlot","func_75139_a");}
         @Override public Stack result(Object table)throws ReflectiveOperationException{
@@ -589,7 +595,8 @@ public final class WorkbenchAdapter {
         @Override public void completePickup(Object table,Object actual)throws ReflectiveOperationException{
             call(resultSlot(table),new Class<?>[]{playerType,stackType},new Object[]{player,actual},"onPickupFromSlot","func_82870_a");
         }
-        @Override public Stack describe(Object value)throws ReflectiveOperationException{
+        @Override public Stack describe(Object value)throws ReflectiveOperationException{return describeStack(value);}
+        private static Stack describeStack(Object value)throws ReflectiveOperationException{
             Map<String,Object> data=new PlayerInventoryReader().captureStack(value);
             return new Stack((String)data.get("identity"),((Number)data.get("count")).intValue(),((Number)data.get("stackLimit")).intValue(),64);
         }

@@ -124,7 +124,7 @@ final class RemoteSchedule {
                 if(current.collecting()){yieldBatch();}
                 // 合成可能改变工具身份和容器。放弃旧分配，收齐已投批次后再按新背包计算。
                 if(pending.kind==RemoteOp.Kind.CRAFT){ready.clear();}
-                else if(!ready.isEmpty()&&pending.write()){plan.confirm(pending,result.moved);}
+                if(pending.write()){plan.confirm(pending,result);}
             }
             pending=null;
             if(finished){planned=false;}

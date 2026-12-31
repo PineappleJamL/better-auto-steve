@@ -12,6 +12,7 @@ import org.betterautosteve.client.RemoteWindow.Cell;
 import org.betterautosteve.client.RemoteWindow.Frame;
 import org.betterautosteve.inventory.GenericFluidTransfer.Contents;
 import org.betterautosteve.inventory.RemoteGtCarrier;
+import org.betterautosteve.inventory.WorkbenchAdapter;
 import org.betterautosteve.task.WorkbenchTransaction;
 import org.betterautosteve.task.WorkbenchTransaction.Stack;
 
@@ -33,6 +34,10 @@ final class RemoteActions {
     private List<Integer> sources;
     private final String[] materials=new String[9];
     private int nextCell;
+    private Object outputSample;
+    private List<Stack> beforePickup;
+    private List<Stack> expectedAdditions;
+    private Stack expectedOutput;
 
     RemoteActions(RemoteWindow window){this.window=window;}
     boolean dispatched(){return dispatched;}
@@ -73,7 +78,7 @@ final class RemoteActions {
             }
         }
         // 结果是上一刻排队的。相同产物也可能由另一份九宫格产生，点击前必须重新核对。
-        if(stage==Stage.CRAFTED){checkPickup(frame,checkedGrid(frame)[9]);}
+        if(stage==Stage.CRAFTED){checkPickup(frame,checkedGrid(frame));}
         pending=queue.removeFirst();
         pending.check(frame,false);
         dispatched=true;
@@ -114,7 +119,8 @@ final class RemoteActions {
                 content(contents,cell.stack,cell.raw);
             }
         }
-        return new Result(bag,slots,fluids,contents,moved,reason);
+        return new Result(bag,slots,fluids,contents,moved,reason,null,
+                op.kind==Kind.CRAFT?java.util.Arrays.asList(materials):Collections.emptyList());
     }
     private static void require(boolean ok,String message){
         if(!ok){throw new IllegalStateException(message);}
@@ -276,7 +282,10 @@ final class RemoteActions {
             expectedGrid[i]=counted(cell.stack,cell.stack.count-n,cell.stack.slotLimit);
             return null;
         }
-        if(stage==Stage.RETURNS){moved=1;return complete(frame,null);}
+        if(stage==Stage.RETURNS){
+            craftAdditions(beforePickup,frame.bag,Collections.emptyList(),expectedAdditions);
+            moved=1;return complete(frame,null);
+        }
         sources=WorkbenchTransaction.selectGrid(op.recipe.grid,op.recipe.candidates,frame.bag,Collections.nCopies(36,0));
         for(int i=0;i<9;i++){
             if(op.recipe.grid.get(i)==null){continue;}
@@ -306,64 +315,116 @@ final class RemoteActions {
         stage=Stage.CRAFTED;
         return null;
     }
-    private void checkPickup(Frame frame,Cell result)throws Exception {
-        Cell target=destination(frame,result.stack,result.stack.count);
-        require(target!=null&&result.canTake()&&target.accepts(result.raw),"合成结果无可接收位置或不可取出");
-        int tools=0;
-        for(int i=0;i<materials.length;i++){
-            if(materials[i]!=null&&op.recipe.reuses(i,materials[i])){tools++;}
-        }
-        require(returnSpace(frame.bag,target.index,tools,op.recipe.returnsPerRun),"背包没有接收合成返还物的空间");
+    private void checkPickup(Frame frame,Cell[] grid)throws Exception {
+        Cell result=grid[9];
+        require(result.canTake(),"合成结果不可取出");
+        outputSample=result.raw;
+        beforePickup=frame.bag;
+        List<Stack> planned=outputSlots(frame,result.stack,false);
+        expectedOutput=result.stack;
+        expectedAdditions=previewReturns(grid);
+        checkFixedReturns(expectedAdditions,op.recipe.returnsPerRun);
+        require(returnSpace(planned,expectedAdditions),"背包没有接收合成返还物的空间");
     }
-    // 工具耐久或容器 NBT 可能改变。结果落格之外，为无法证明可合堆的返还物留独立空位。
-    static boolean returnSpace(List<Stack> bag,int target,int tools,Map<String,Long> returns){
-        int free=0;
-        for(int i=0;i<bag.size();i++){if(i!=target&&bag.get(i).count==0){free++;}}
-        free-=tools;
-        for(Map.Entry<String,Long> entry:returns.entrySet()){
-            long count=entry.getValue();
-            if(count<0){return false;}
-            int limit=1;
-            for(int i=0;i<bag.size()&&count>0;i++){
-                Stack actual=bag.get(i);
-                if(i==target||!entry.getKey().equals(actual.item)){continue;}
-                limit=actual.stackLimit;
-                count-=Math.min(count,Math.max(0,Math.min(limit,actual.slotLimit)-actual.count));
-            }
-            // 未知单格上限按一件预留，已有同一完整身份时使用实测堆叠上限。
-            if(count>0){
-                long needed=1+(count-1)/limit;
-                if(needed>free){return false;}
-                free-=(int)needed;
+    // 复用退格容量计算，先合并再占空位。背包中多个半满堆可以共同接收一份产物。
+    private List<Stack> outputSlots(Frame frame,Stack output,boolean commit)throws Exception {
+        List<Stack> planned=new ArrayList<>(frame.bag);
+        require(reserve(planned,output),"背包没有接收合成产物的空间");
+        int left=output.count;
+        for(int pass=0;pass<2;pass++){
+            for(int i=0;i<planned.size();i++){
+                Stack prior=frame.bag.get(i);
+                if((pass==0)!=(prior.count>0)){continue;}
+                int amount=planned.get(i).count-prior.count;
+                if(amount==0){continue;}
+                Cell cell=frame.bag(i);
+                require(cell!=null&&cell.accepts(outputSample),"背包槽不允许接收合成产物");
+                if(commit){queue.add(new Click(cell,0,output.item,prior.count,prior.count+amount,left,left-amount));}
+                left-=amount;
             }
         }
-        return free>=0;
+        require(left==0,"合成产物数量未完整分配");
+        return planned;
+    }
+    private static List<Stack> previewReturns(Cell[] grid)throws ReflectiveOperationException {
+        List<Stack> returns=new ArrayList<>();
+        for(int i=0;i<9;i++){
+            if(grid[i].stack.count==0){continue;}
+            Stack returned=WorkbenchAdapter.previewReturn(grid[i].raw);
+            if(returned!=null){returns.add(returned);}
+        }
+        return returns;
+    }
+    // 按实际原料预览容器和工具。电动工具的两种损耗结果均必须放得下。
+    static boolean returnSpace(List<Stack> bag,List<Stack> returns){
+        return returnSpace(new ArrayList<>(bag),returns,0);
+    }
+    private static boolean returnSpace(List<Stack> bag,List<Stack> returns,int index){
+        if(index==returns.size()){return true;}
+        Stack next=returns.get(index);
+        if(next.alternativeReturn!=null){
+            List<Stack> other=new ArrayList<>(bag);
+            if(!reserve(other,next.alternativeReturn)||!returnSpace(other,returns,index+1)){return false;}
+        }
+        return reserve(bag,next)&&returnSpace(bag,returns,index+1);
+    }
+    static void checkFixedReturns(List<Stack> returns,Map<String,Long> required){
+        required.forEach((id,count)->{
+            long total=0;
+            for(Stack stack:returns){
+                int n=id.equals(stack.item)?stack.count:0;
+                Stack alternative=stack.alternativeReturn;
+                if(alternative!=null){
+                    require(n==(id.equals(alternative.item)?alternative.count:0),"合成固定返还物数量不确定");
+                }
+                total+=n;
+            }
+            require(total==count,"合成固定返还物数量不符");
+        });
+    }
+    // 原生取出可能直接把返还物放入背包，也可能留在格内。只冻结已核实的实际分支，收齐后再核一次。
+    static List<Stack> craftAdditions(List<Stack> before,List<Stack> after,List<Stack> grid,List<Stack> expected){
+        List<Stack> actual=new ArrayList<>();
+        require(before.size()==after.size(),"合成期间背包布局变化");
+        for(int i=0;i<before.size();i++){
+            Stack old=before.get(i),now=after.get(i);
+            require(old.slotLimit==now.slotLimit&&(old.count==0||old.item.equals(now.item)
+                    &&old.stackLimit==now.stackLimit&&old.count<=now.count),"合成期间背包原物变化");
+            if(now.count>old.count){actual.add(counted(now,now.count-old.count,now.slotLimit));}
+        }
+        for(Stack left:grid){if(left.count>0){actual.add(left);}}
+        Map<String,Long> added=new LinkedHashMap<>();
+        Map<String,Integer> limits=new LinkedHashMap<>();
+        for(Stack stack:expected){
+            checkLimit(limits,stack);
+            if(stack.alternativeReturn!=null){checkLimit(limits,stack.alternativeReturn);}
+        }
+        for(Stack stack:actual){
+            require(limits.getOrDefault(stack.item,0)==stack.stackLimit,"合成产物或返还物身份或堆叠上限不符");
+            added.merge(stack.item,(long)stack.count,Math::addExact);
+        }
+        require(WorkbenchTransaction.matchesReturns(expected,added),"合成产物或返还物数量不符");
+        return actual;
+    }
+    private static void checkLimit(Map<String,Integer> limits,Stack stack){
+        if(stack.count==0){return;}
+        Integer prior=limits.put(stack.item,stack.stackLimit);
+        require(prior==null||prior==stack.stackLimit,"同身份返还物堆叠上限不符");
     }
     private Result crafted(Frame frame)throws Exception {
         Cell[] cells=RemoteGt.grid(frame);
-        require(cells!=null&&matches(frame.cursor,op.recipe.output,(int)op.recipe.outputPerRun),"工作台没有返回预期产物");
-        List<Stack> bag=new ArrayList<>(frame.bag);
-        Cell target=destination(frame,frame.cursor,frame.cursor.count);
-        require(target!=null,"背包没有接收合成产物的空间");
-        bag.set(target.index,counted(frame.cursor,target.stack.count+frame.cursor.count,target.stack.slotLimit));
+        require(cells!=null&&matches(frame.cursor,op.recipe.output,(int)op.recipe.outputPerRun)
+                &&frame.cursor.stackLimit==expectedOutput.stackLimit,"工作台没有返回预期产物");
+        List<Stack> bag=outputSlots(frame,frame.cursor,true);
         for(int i=0;i<9;i++){
             Stack left=cells[i].stack;
-            require(left.count==0||materials[i]!=null&&left.count==1
-                    &&(op.recipe.reuses(i,materials[i])||op.recipe.returnsPerRun.containsKey(left.item)
-                        ||nativeReturn(materials[i],left.item)),"合成第 "+(i+1)+" 格出现无法核实的返还物");
+            require(left.count==0||materials[i]!=null,"合成第 "+(i+1)+" 格出现无法核实的返还物");
             require(reserve(bag,left),"背包没有接收合成返还物的空间");
             expectedGrid[i]=left;
         }
-        queue.add(new Click(target,0,frame.cursor.item,target.stack.count,target.stack.count+frame.cursor.count,
-                frame.cursor.count,0));
+        expectedAdditions=craftAdditions(beforePickup,frame.bag,java.util.Arrays.asList(expectedGrid),expectedAdditions);
+        expectedAdditions.add(frame.cursor);
         stage=Stage.RETURNS;
         return null;
     }
-    private boolean nativeReturn(String original,String actual)throws Exception {
-        // 配方未声明的容器返还只能由本次原料的原生接口证明。
-        return original.equals(actual)&&op.recipe.reusableInputs.contains(original);
-    }
 }
-
-
-

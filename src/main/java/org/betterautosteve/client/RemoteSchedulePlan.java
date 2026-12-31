@@ -81,11 +81,13 @@ final class RemoteSchedulePlan {
     private static void spent(Map<String,Long> held,String id,long count){
         held.computeIfPresent(id,(key,total)->total>count?total-count:null);
     }
-    void confirm(RemoteOp op,long moved){
+    void confirm(RemoteOp op,RemoteOp.Result result){
+        long moved=result.moved;
         if(op.kind==RemoteOp.Kind.FEED||op.kind==RemoteOp.Kind.INSTALL){
             spent(heldItems,op.identity,moved);
-            Contents liquid=stock.contents.get(op.identity);
-            if(liquid!=null){spent(heldFluids,liquid.identity,Math.multiplyExact(moved,liquid.amountMb));}
+        }else if(op.kind==RemoteOp.Kind.CRAFT){
+            if(result.grid.size()!=9){throw new IllegalStateException("未核实本次工作台选材");}
+            for(String material:result.grid){if(material!=null){spent(heldItems,material,1);}}
         }else if(op.kind==RemoteOp.Kind.FLUID_FEED){spent(heldFluids,op.identity,moved);}
         // 取料只是改变位置。先按本次回执复核全链，不能跳过缺料分支继续下一个动作。
         Map<String,Long> actual=stock.items();
