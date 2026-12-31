@@ -29,6 +29,7 @@ $legacyHashes=@(
     'F8E81FA6B53163BFE886BB2B3C2A7A813AFB7A698E67AD8368F600EBF0283AA4'
     '19874F634019CD95ED97296548D491947BDEBECADB128686320F10614C740E28'
     'AD841314CF58C5D3EC4467E5C7DA1FA0490A82409B34025669F863699A405582'
+    '840D02563FDB257EA8FA9DFFBA7CF94695E0B86E91CF656A0E4BB346A90ED369'
 )
 $backupRoot=Join-Path $root 'package-backups'
 
@@ -249,6 +250,8 @@ if($Action -eq 'Bind'){
         'org.betterautosteve.client.ChainReportDialogTest',
         'org.betterautosteve.client.RemoteShortageUiTest',
         'org.betterautosteve.client.RemoteBackpackTest',
+        'org.betterautosteve.client.FluidCarrierPlanTest',
+        'org.betterautosteve.client.SerialFluidCombinationTest',
         'org.betterautosteve.client.RemoteMachineTest',
         'org.betterautosteve.client.RemoteMoldSwapTest',
         'org.betterautosteve.client.RemoteDisplacedInputTest',

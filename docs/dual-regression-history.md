@@ -2,6 +2,22 @@
 
 适用 GTNH 2.9.1。单人沿用内置服务端，联机自动任务要求客户端和独立服务端均安装兼容版本。无服务端助手只用于验证拒绝启动。下表依据原工程 `CONTINUITY.md`、`docs/next-session.md` 的故障记录和 r18 联机反馈整理。表中的测试名供定位和复跑，不能据此认定每个问题已在两种模式下解决。
 
+## 2027-01-01　r18 协议 v11 的满包返还与执行对齐
+
+v10 在盘点后向机器注入 8,000 mB 氯气时受阻。确认前态为 36 格满包、56 和 60 个空单元、8 个氯气单元。旧逻辑没有把兼容空单元堆中的 12 个空位计入拆栈返还。旧任务两端最后一条注液只有写前记录，不能据此判断成功或失败。升级前后均不可自动重发。
+
+在隔离 Java 17 进程中，用同一份 36 格夹具分别加载 v10 和 v11 交付包。v10 的同步准备和单人分片准备都在首次写入前报告「背包缺少容器返还或余液的可用槽位」。这说明旧版单人也有同类缺陷。夹具只能复现这类错误，不能替代旧世界第 759 笔的真实回执。
+
+- `GenericFluidTransferTest` 在同步与分片准备下分别完成 8 次 1,000 mB 联合事务，核对 116 至 124 个空单元、同种标签、原生拒绝、首写后变化及日志回放。新请求仅在排空拆栈返还到已有空载体堆时使用 schema 4，旧记录按原版本读取。
+- `FluidCarrierPlanTest`、`SerialFluidCombinationTest`、`ServerFluidTransferTest` 核对取液、注液、尾量、预留、唯一可用载体和真实缺位。仅写前确认缺位时允许返回 `NO_SPACE`，必须带完整背包。未知结果、权限拒绝、缺料及数量不匹配均不能作为腾位许可。
+- `BackpackLedgerTest`、`RemoteBackpackTest`、`RemoteReceiptTest` 和 `ServerMoveTest` 覆盖部分暂存、混堆归属、一次性载体、模具归还、已投等待、空仓复查和拒绝后换位。单人和双端确认消耗一次性载体后，都会扣除已消耗的私人份额，避免本轮随后取得的同种物品被误判为私人原件。只读复查耗尽安全路径且已松键时可跳过该候选。手动接管和世界变化仍停止。
+- `RemoteBatchParityTest`、`RemoteSupplyParityTest`、`SerialRouteWorldPortTest` 对照共享库存试算、逐槽分配、上游顺序、后续投入暂存和缺料即停。`WorkbenchAdapterTest`、`ServerCraftTest`、`RemoteActionsTest` 覆盖九格退料、工具返还、产物和写前空间判断。
+- 绑定和升级只面向 r18 隔离实例。两端使用 `bas-stock-v11`，旧包按哈希备份。手动操作与现场限制见[验收步骤](local-multiplayer-r18.md)。
+
+v11 交付包的同步、分片两项对照均通过。两条路径各完成 8 次 1,000 mB 注液，空单元合计从 116 变为 124。夹具调用真实搬运代码，使用模拟库存与液罐。最终源码 `a05a289` 在 JDK 21 严格编译下通过 530 个测试入口，含单人执行 4,273 项检查，以及 289,895 行配方语料的 484 项检查。GTNH 2.9.1 本地发行包核对 303 项 API、1,246 个 Java 8 类。Windows 未能创建符号链接，相关分支未执行。
+
+交付包 SHA256 为 `E271E3AECC29F3A829E446E2F4A57F83CF971D9D1D1B2F6E4800B6DCD8E7E4BD`。已备份旧交付包并绑定 v11，升级夹具通过。`Install-Client.cmd`、`Start-Dual.cmd`、`Start-Client.cmd` 的 `-CheckOnly` 退出码均为 0，均识别到需升级，运行环境为 Java 17.0.16。交付时两端实际安装仍是 v10，未启动游戏、改动存档或重发旧动作。
+
 ## 2026-12-31　r18 协议 v10 的配置核验
 
 v9 双端在「共用收货」中点选标准 GT 流体输出仓，报告「无法核实所选方向的原生液格」。当本次配置的 MUI2 键盘隔离层位于主面板上方时，旧联机核验从顶层搜索液格，导致同步容器实际持有的真实液罐被遗漏。原生单人配置按底层液罐身份核验。新实现保留实际点击的遮挡、方向与虚槽检查，关窗后由服务端确认。
@@ -57,7 +73,7 @@ v8 实际双端 `19874F63` 的最新客户端记录有 37 对写前与确认，�
 | 并行机器与电路 | 服务端据实际 GT 结构判断同机及共享总线，跨连接占用时等待。按节点设置和清空虚拟电路，投料前检查编号，逐笔核投入位置、身份、余额及回执。Esc 撤销独立于容量 128 的普通队列，换维度、重生、退出清理本连接授权 | RemoteMachine、RemoteMachineRoute、MachineGuard、MachineIsolation、ServerVirtualCircuit，RemoteMachineTest、MachineIsolationTest、RemoteStockAccessTest |
 | 普通输入与深库存 | 普通槽用真实提取权限，GT 基础机器实体输入按核实的原生窗口。清槽终读检查原槽和背包，不把清槽许可当仓储权限。外部深库存允许大于 64，背包仍限原生单栈。无法证明下层来源的控制器投影须直接绑定实体抽屉 | ServerStockReader、GenericInventoryPort、TransferObservation、WorkbenchTransaction，ServerItemTransferTest、TransferObservationTest、DeepDrawerNativeTest |
 | 流体 | 原位液只抵扣已绑定入口。可取异液按同树、原罐、容量、分罐证据和预留核算。已存 1300 mB、需求 1000 mB 时，另一分支仅可用 300 mB。先取 400 mB 后按剩余 900 mB 核实，再取 600 mB。重查不继承旧证据 | RemoteDisplacedInputs、RemoteScheduleStock、ServerFluidTransfer，RemoteDisplacedInputTest、ChainStockTest、ServerFluidTransferTest |
-| 工作台和背包 | 九格分配保留工具身份、磨损和返还检查。模具退回须单格装下，临时腾位只移动本轮确认、未预留的整栈任务物品。只有服务端明确尚未写入且完整背包已复核，才改用下一授权仓位。未知结果不重发 | RemoteCraft、RemoteBackpack、RemoteMove、ServerMoveJournal，RemoteBenchParityTest、RemoteBackpackTest、ServerMoveTest、RemoteReceiptTest |
+| 工作台和背包 | 九格分配保留工具身份、磨损和返还检查。模具退回须单格装下，临时腾位只移动本轮确认、未预留的任务份额。只有服务端明确尚未写入且完整背包已复核，才改用下一授权仓位。未知结果不重发 | RemoteCraft、RemoteBackpack、RemoteMove、ServerMoveJournal，RemoteBenchParityTest、RemoteBackpackTest、ServerMoveTest、RemoteReceiptTest |
 
 仍有差异。首次远读不保证免走近。未核实的窗口激活方式仍可能要求空手。不同机器共用同一罐且归属不明时会停止。双端导航按当前目标逐站运行，工作台原生结果不符时停止。协议 v7 要求两端同版，旧协议及仅客户端联机不自动执行。以下历次记录保留当时包号与验证范围。
 
