@@ -163,6 +163,12 @@ public final class TaskRuntimeHostRemoteLifecycleTest {
         host.enqueueSerialStartAfterHandoff(plan,route,null,episode,Collections.emptyList());
         tick.invoke(host,client);
         check(Boolean.TRUE.equals(host.snapshot().get("serialRouteRunning")),"双端协议就绪可启用新任务");
+        Object remote=get(host,"remoteRun");
+        Object catalog=get(get(remote,"chain"),"catalog");
+        Path stations=host.stationDirectory(world);
+        check(stations.equals(get(catalog,"folder")),"联机实际启动必须使用当前世界与单人共用的站点目录");
+        check(stations.resolveSibling("remote-"+((RemoteRun)remote).id+".jsonl").equals(get(remote,"journal")),
+                "审计日志仍留在运行目录，不能混入配置或误读旧任务");
         protocol.setInt(null,2);
         tick.invoke(host,client);
         check(!Boolean.TRUE.equals(host.snapshot().get("serialRouteRunning"))&&host.remoteSession(),
@@ -220,7 +226,7 @@ public final class TaskRuntimeHostRemoteLifecycleTest {
         public java.util.UUID func_110124_au(){return id;}
     }
     private static Object get(Object target,String name)throws Exception{
-        Field field=TaskRuntimeHost.class.getDeclaredField(name);field.setAccessible(true);return field.get(target);
+        Field field=target.getClass().getDeclaredField(name);field.setAccessible(true);return field.get(target);
     }
     private static void set(Object target,String name,Object value)throws Exception{
         Field field=TaskRuntimeHost.class.getDeclaredField(name);field.setAccessible(true);field.set(target,value);

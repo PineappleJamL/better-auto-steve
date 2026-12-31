@@ -36,12 +36,13 @@ final class RemoteRun {
     private RemoteProtocolClient.Query query;
     private int sequence,confirmed,actionTicks;
 
-    RemoteRun(Object client,Object player,Object world,Path folder,ExecutorService files,String episode,
+    RemoteRun(Object client,Object player,Object world,Path stations,ExecutorService files,String episode,
             ChainPreflight.Job root,List<WorkbenchSelection> recipes){
         this.client=client;this.player=player;this.world=world;this.files=files;this.episode=episode;
         worldKey=root.route.worldKey;dimension=root.route.dimension;
-        chain=new RemoteChain(folder,files,episode,root,recipes);
-        journal=folder.resolve("remote-"+id+".jsonl");
+        chain=new RemoteChain(stations,files,episode,root,recipes);
+        // 补料使用与单人相同的站点目录，执行日志保留在其上级，不能混入配置。
+        journal=stations.resolveSibling("remote-"+id+".jsonl");
         window=new RemoteWindow(client);
         navigation=new RemoteWalking(dimension);
     }

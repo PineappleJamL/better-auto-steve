@@ -725,7 +725,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
         String problem=route.configurationProblem(plan);if(!problem.isEmpty()){throw new IllegalStateException(problem);}
         requireSerialCraftRecipes(route,plan,recipes);
         ChainPreflight.Job root=new ChainPreflight.Job(scope==null?"remote-main":scope,plan,route,null,saved,null);
-        remoteRun=new RemoteRun(remoteClient,player,world,ready.taskPath.getParent(),files,runningEpisode,root,recipes);
+        remoteRun=new RemoteRun(remoteClient,player,world,stationDirectory(route.worldKey),files,runningEpisode,root,recipes);
         serialInputEpisode=null;
         serialMode=true;serialMainPlan=plan;serialMainRoute=route;serialMainScope=scope;serialStations=saved;
         setSerialRunId(remoteRun.id);
