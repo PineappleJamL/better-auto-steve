@@ -133,12 +133,29 @@ public final class RemoteScheduleTest {
         RemoteSchedule schedule=start(job(0,new int[]{2,3},new String[]{"iron","iron"},new String[]{"plate","rod"}));
         inspect(schedule,stack("iron",2));
         check(next(schedule).kind==Kind.FEED,"首批投料");
-        schedule.accept(ok(1));
-        RemoteOp collect=next(schedule);
-        check(collect.kind==Kind.COLLECT,"余下原料消失时先收已投批次");
-        schedule.accept(ok(1,stack(collect.identity,1)));
-        try{schedule.next();throw new AssertionError("未投批次缺料时不可无限等待零批次");}
-        catch(IllegalStateException expected){check(expected.getMessage().contains("iron"),"应明确余下缺料");}
+        try{
+            schedule.accept(ok(1));
+            RemoteOp extra=schedule.next();
+            throw new AssertionError("余下原料消失后仍派发 "+extra.kind);
+        }catch(IllegalStateException expected){
+            check(expected.getMessage().contains("iron × 1"),"应明确余下缺料");
+            check(!schedule.done()&&schedule.next()==null,"停止后不得再收货或投料");
+        }
+    }
+    private static void wholeTaskShortage(boolean shared){
+        Job main=job(0,new int[]{2,3,4},new String[]{"iron","iron",shared?"iron":"tin"},new String[]{"plate","rod","gear"});
+        RemoteSchedule schedule=start(main);
+        if(shared){inspect(schedule,stack("iron",3));}else{inspect(schedule,stack("iron",2),stack("tin",1));}
+        RemoteOp first=next(schedule);
+        check(first.kind==Kind.FEED&&"iron".equals(first.identity),"首批原料必须匹配");
+        try{
+            schedule.accept(ok(1,stack(shared?"iron":"tin",1)));
+            RemoteOp extra=schedule.next();
+            throw new AssertionError("已知整单缺料时仍发出 "+extra.kind);
+        }catch(IllegalStateException stopped){
+            check(stopped.getMessage().contains("iron × 1"),stopped.toString());
+            check(schedule.next()==null&&!schedule.done(),"缺料必须阻止全部分支及排队收货");
+        }
     }
     private static void unavailable(boolean enough,boolean readable)throws Exception{
         Job main=job(0,new int[]{2},new String[]{"iron"},new String[]{"plate"});
@@ -461,7 +478,7 @@ public final class RemoteScheduleTest {
         check(schedule.next()==null&&schedule.done(),"候选产物合计满足后停止");
     }
     public static void main(String[] args)throws Exception{
-        outputPermissions();earlyGoal();earlyFluidGoal();partialCarrier();stalledBatch();
+        wholeTaskShortage(false);wholeTaskShortage(true);outputPermissions();earlyGoal();earlyFluidGoal();partialCarrier();stalledBatch();
         unavailable(true,false);unavailable(false,false);unavailable(false,true);
         parallel(false);parallel(true);supply();workbench();fluid(false);fluid(true);fluidSides();catalyst(true);catalyst(false);candidatePool();
         System.out.println("RemoteScheduleTest passed");

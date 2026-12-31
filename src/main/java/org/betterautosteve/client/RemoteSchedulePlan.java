@@ -65,8 +65,34 @@ final class RemoteSchedulePlan {
             }
         }
     }
+    // 只保留单人配方预检已经占用的实物。未产出的物品、暂借模具和规划余量不作新库存。
+    private final Map<String,Long> heldItems=new LinkedHashMap<>(),heldFluids=new LinkedHashMap<>();
     List<RemoteScheduleBatch> batches(Job root){
-        return inspect(root,0,new Budget(stock)).ready;
+        Budget initial=new Budget(stock);
+        Budget left=inspect(root,0,new Budget(initial));
+        reserve(heldItems,initial.items,left.items);
+        reserve(heldFluids,initial.fluids,left.fluids);
+        return left.ready;
+    }
+    private static void reserve(Map<String,Long> held,Map<String,Long> initial,Map<String,Long> left){
+        initial.forEach((id,count)->{
+            long amount=count-left.getOrDefault(id,0L);
+            if(amount>0){held.put(id,amount);}
+        });
+    }
+    private static void spent(Map<String,Long> held,String id,long count){
+        held.computeIfPresent(id,(key,total)->total>count?total-count:null);
+    }
+    void confirm(RemoteOp op,long moved){
+        if(op.kind==RemoteOp.Kind.FEED||op.kind==RemoteOp.Kind.INSTALL){
+            spent(heldItems,op.identity,moved);
+            Contents liquid=stock.contents.get(op.identity);
+            if(liquid!=null){spent(heldFluids,liquid.identity,Math.multiplyExact(moved,liquid.amountMb));}
+        }else if(op.kind==RemoteOp.Kind.FLUID_FEED){spent(heldFluids,op.identity,moved);}
+        // 取料只是改变位置。先按本次回执复核全链，不能跳过缺料分支继续下一个动作。
+        Map<String,Long> actual=stock.items();
+        stock.requireEnough(actual,heldItems,false);
+        if(!heldFluids.isEmpty()){stock.requireEnough(stock.fluids(actual,false),heldFluids,true);}
     }
     private Budget inspect(Job job,long demand,Budget budget){
         if(++branches>128||ancestors.size()>16){throw new IllegalStateException("联机补料核算达到本轮上限");}

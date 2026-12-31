@@ -189,6 +189,12 @@ final class RemoteScheduleBatch {
         }
         return true;
     }
+    // 只重算本轮已核验的库存，不追加走访。部分取料或投料后，后续任何一种材料不足都应立即停下。
+    private void requireRemaining(){
+        Map<String,Long> actual=stock.items();
+        stock.requireEnough(actual,items,false);
+        if(!fluids.isEmpty()){stock.requireEnough(stock.fluids(actual,false),fluids,true);}
+    }
     boolean collecting(){return collecting;}
     boolean done(){return collecting&&outputs.isEmpty()&&returns.isEmpty();}
     String label(){return recipe.output;}
@@ -246,12 +252,19 @@ final class RemoteScheduleBatch {
             return;
         }
         if(result.moved==0){throw new IllegalStateException(RemoteScheduleStock.where(op)+" 未取到预期材料 "+op.identity);}
-        if(op.kind==Kind.TAKE||op.kind==Kind.FLUID_TAKE){return;}
+        if(op.kind==Kind.TAKE||op.kind==Kind.FLUID_TAKE){requireRemaining();return;}
         ArrayDeque<RemoteOp> queue=op.kind==Kind.RETURN?returns:feed;
         if(queue.removeFirst()!=op){throw new IllegalStateException("回执与当前批次动作不符");}
         if(op.kind!=Kind.CIRCUIT&&op.kind!=Kind.CRAFT&&result.moved<op.amount){
             queue.addFirst(op.withAmount(op.amount-result.moved));
         }
-        if(feed.isEmpty()){collecting=true;}
+        if(feed.isEmpty()){collecting=true;return;}
+        if(op.kind==Kind.INSTALL||op.kind==Kind.FEED||op.kind==Kind.FLUID_FEED){
+            Map<String,Long> need=op.kind==Kind.FLUID_FEED?fluids:items;
+            long remaining=need.get(op.identity)-result.moved;
+            if(remaining<0){throw new IllegalStateException("本批回执超过剩余用量");}
+            if(remaining==0){need.remove(op.identity);}else{need.put(op.identity,remaining);}
+        }
+        requireRemaining();
     }
 }

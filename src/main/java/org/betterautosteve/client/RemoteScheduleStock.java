@@ -231,6 +231,12 @@ final class RemoteScheduleStock {
         }
         throw shortage(id,fluid,amount);
     }
+    void requireEnough(Map<String,Long> actual,Map<String,Long> need,boolean fluid){
+        for(Map.Entry<String,Long> entry:need.entrySet()){
+            long missing=entry.getValue()-actual.getOrDefault(entry.getKey(),0L);
+            if(missing>0){throw shortage(entry.getKey(),fluid,missing);}
+        }
+    }
     IllegalStateException shortage(String id,boolean fluid,long amount){
         Set<String> unknown=new LinkedHashSet<>(failedItems);
         if(fluid){unknown.addAll(failedFluids);}

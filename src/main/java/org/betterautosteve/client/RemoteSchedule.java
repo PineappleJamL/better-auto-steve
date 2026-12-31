@@ -18,6 +18,7 @@ final class RemoteSchedule {
     private final Map<String,List<WorkbenchSelection>> choices;
     private final ArrayDeque<RemoteScheduleBatch> ready=new ArrayDeque<>(),waiting=new ArrayDeque<>();
     private RemoteScheduleBatch current;
+    private RemoteSchedulePlan plan;
     private RemoteOp pending;
     private long tick;
     private boolean done,blocked,planned;
@@ -74,7 +75,8 @@ final class RemoteSchedule {
             if(current==null&&waiting.isEmpty()&&!planned){
                 // 上一批已收齐，后续批次必须按新回执重算。旧候选失去实物时不能陷入等待零批次。
                 ready.clear();
-                ready.addAll(new RemoteSchedulePlan(stock,links,choices).batches(root));
+                plan=new RemoteSchedulePlan(stock,links,choices);
+                ready.addAll(plan.batches(root));
                 planned=true;
                 if(ready.isEmpty()){done=true;status="目标已满足";return null;}
             }
@@ -120,6 +122,9 @@ final class RemoteSchedule {
                 current.accept(pending,result,tick);
                 finished=current.done();
                 if(current.collecting()){yieldBatch();}
+                // 合成可能改变工具身份和容器。放弃旧分配，收齐已投批次后再按新背包计算。
+                if(pending.kind==RemoteOp.Kind.CRAFT){ready.clear();}
+                else if(!ready.isEmpty()&&pending.write()){plan.confirm(pending,result.moved);}
             }
             pending=null;
             if(finished){planned=false;}
