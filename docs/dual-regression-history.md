@@ -2,6 +2,32 @@
 
 适用 GTNH 2.9.1。单人沿用内置服务端，联机自动任务要求客户端和独立服务端均安装兼容版本。无服务端助手只用于验证拒绝启动。下表依据原工程 `CONTINUITY.md`、`docs/next-session.md` 的故障记录和 r18 联机反馈整理。表中的测试名供定位和复跑，不能据此认定每个问题已在两种模式下解决。
 
+## 2026-12-31　r18 双端协议 v7 与单人流程对照
+
+### 中断现场
+
+联机两端均为 `5989146D`。客户端记录在 `build/test-instance-r18/client/config/gtnhwalking/servers/6decd7b6-0ba4-313f-9bd8-9e4d707a65c2/remote-8f938e26-44a1-4281-a8c6-b5c829c0015f.jsonl`。13:30:06 的任务在维度 180 先把 GT 元物品 32351 装到 `(21,64,20)` 槽 6，之后两次取料、两次投料、一次设电路，在 `(21,64,20)` 和 `(15,64,20)` 槽 7 分别收 2 件。第 9 笔 RETURN 仅有 INTENT。截图为空手开窗提示，与旧版 RemoteWindow 的快捷栏前置条件一致。该条件来自联机开窗路径。单人 GT 原生开窗没有这条额外前置条件。未由日志推断模具最终位置，旧任务绝不能自动补发。
+
+### 离线验证与交付
+
+源码提交 `3e51478`，本次 JAR 的 SHA256 为 `F8E81FA6B53163BFE886BB2B3C2A7A813AFB7A698E67AD8368F600EBF0283AA4`。GTNH 2.9.1、Forge 1614、NEI 2.8.175-GTNH、JDK 17.0.16。严格 Java 8 编译通过，524 个测试入口与全部测试源逐一匹配。配方语料 289895 行，484 项检查。核验发行版 303 个 API 成员、1224 个 Java 8 类，JAR 内各类与编译结果一致。旧包的 1203 个类中 1063 个字节码相同。Windows 无法创建符号链接，7 处相关子检查未执行。升级夹具核验 23 个绑定测试及旧包备份替换。未操作游戏，未验证真实网络、机器界面、玩家并发和帧时间。不可据此承诺单人零回归。
+
+构建与验收证据见 `build/align-release.log`、`build/align-native-release.log`、`build/align-bytecode.json`、`build/align-upgrade2.log`。变更范围可用 `git diff --name-status b1ce2a2 3e51478` 查看。安装和启动按[本轮手册](local-multiplayer-r18.md)操作。
+
+### 本次更改和回归入口
+
+| 环节 | 双端行为及仍保留的边界 | 代表性源码与回归 |
+| --- | --- | --- |
+| 盘点与绑定 | 先复核世界、端口和权限。仅在本连接已现场核准的实物仍有效、已加载且可读时远程读取新库存。双箱检查两半。换块、卸载、重连或证据不足需重新走近。既不缓存可写许可，也不强加载 | RemoteStockServer、RemoteBinding、BindingScan、TaskRuntimeHost，RemoteStockAccessTest、RemoteBindingTest |
+| 空手提示与模具 | 快捷栏已满时，对已核验的 GT、工作台、箱子、漏斗等走服务端原生开窗，保留距离、交互事件、所有权及窗口核验。预装抵扣，退还按本批件数。其它已保存配方的旧模具须复核原槽、原面、身份和实量。无授权不取 | RemoteOpening、NativeConfigurationWindow、RemoteWindow、RemoteActions，RemoteOpeningTest、RemoteMoldSwapTest |
+| 缺料和换轮 | 继续复用单人缺料报告、链接编辑和监控。原树 5fb9a3b6 覆盖 4 树、16 配方、3 链接，机器编解码另核 14 个配方、7 个模具绑定。已确定缺料立即停止，未知不算空。开工前撤销前轮机器权限、再查背包，若持续变化最多重算 3 次。旧日志留存 | RemoteRun、RemoteSchedule、RemoteReportStock、RemoteTaskMonitor，RemoteSupplyParityTest、RemoteShortageUiTest、RemoteMachineTest |
+| 并行机器与电路 | 服务端据实际 GT 结构判断同机及共享总线，跨连接占用时等待。按节点设置和清空虚拟电路，投料前检查编号，逐笔核投入位置、身份、余额及回执。Esc 撤销独立于容量 128 的普通队列，换维度、重生、退出清理本连接授权 | RemoteMachine、RemoteMachineRoute、MachineGuard、MachineIsolation、ServerVirtualCircuit，RemoteMachineTest、MachineIsolationTest、RemoteStockAccessTest |
+| 普通输入与深库存 | 普通槽用真实提取权限，GT 基础机器实体输入按核实的原生窗口。清槽终读检查原槽和背包，不把清槽许可当仓储权限。外部深库存允许大于 64，背包仍限原生单栈。无法证明下层来源的控制器投影须直接绑定实体抽屉 | ServerStockReader、GenericInventoryPort、TransferObservation、WorkbenchTransaction，ServerItemTransferTest、TransferObservationTest、DeepDrawerNativeTest |
+| 流体 | 原位液只抵扣已绑定入口。可取异液按同树、原罐、容量、分罐证据和预留核算。已存 1300 mB、需求 1000 mB 时，另一分支仅可用 300 mB。先取 400 mB 后按剩余 900 mB 核实，再取 600 mB。重查不继承旧证据 | RemoteDisplacedInputs、RemoteScheduleStock、ServerFluidTransfer，RemoteDisplacedInputTest、ChainStockTest、ServerFluidTransferTest |
+| 工作台和背包 | 九格分配保留工具身份、磨损和返还检查。模具退回须单格装下，临时腾位只移动本轮确认、未预留的整栈任务物品。只有服务端明确尚未写入且完整背包已复核，才改用下一授权仓位。未知结果不重发 | RemoteCraft、RemoteBackpack、RemoteMove、ServerMoveJournal，RemoteBenchParityTest、RemoteBackpackTest、ServerMoveTest、RemoteReceiptTest |
+
+仍有差异。首次远读不保证免走近。未核实的窗口激活方式仍可能要求空手。不同机器共用同一罐且归属不明时会停止。双端导航按当前目标逐站运行，工作台原生结果不符时停止。协议 v7 要求两端同版，旧协议及仅客户端联机不自动执行。以下历次记录保留当时包号与验证范围。
+
 ## 两种模式都要保留的行为
 
 | 历史场景 | 核验要点 | 相关离线入口 |
