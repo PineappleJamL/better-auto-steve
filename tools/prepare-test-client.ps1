@@ -28,6 +28,7 @@ $legacyHashes=@(
     '5989146D79FF20725A178E01FE4DAFBD9309AF8A797006F8A18EC7467552F2F9'
     'F8E81FA6B53163BFE886BB2B3C2A7A813AFB7A698E67AD8368F600EBF0283AA4'
     '19874F634019CD95ED97296548D491947BDEBECADB128686320F10614C740E28'
+    'AD841314CF58C5D3EC4467E5C7DA1FA0490A82409B34025669F863699A405582'
 )
 $backupRoot=Join-Path $root 'package-backups'
 
@@ -257,6 +258,11 @@ if($Action -eq 'Bind'){
         'org.betterautosteve.network.RemoteStockAccessTest',
         'org.betterautosteve.network.ServerCraftTest',
         'org.betterautosteve.client.RemoteReceiptTest',
+        'org.betterautosteve.client.RemoteFluidReadTest',
+        'org.betterautosteve.client.RemoteConfigProbeTest',
+        'org.betterautosteve.client.RemoteLayoutReadTest',
+        'org.betterautosteve.client.RemoteCapabilityReadTest',
+        'org.betterautosteve.client.NativeFluidSlotTest',
         'org.betterautosteve.client.SerialFreshStartHostTest',
         'org.betterautosteve.client.LegacyElevatorInputTest',
         'org.betterautosteve.client.RemoteWalkingTest',
