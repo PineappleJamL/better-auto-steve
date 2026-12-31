@@ -15,10 +15,16 @@ public final class RemoteActionsTest {
         check(RemoteActions.room(ore,stack("ore",60))==4);
         check(RemoteActions.room(ore,tin)==0);
         check(RemoteActions.room(ore,new Stack(null,0,64,1))==1);
+        check(RemoteActions.room(ore,new Stack("ore",1,1,64))==0);
         List<Stack> bag=new ArrayList<>(Arrays.asList(stack("ore",60),empty,tin));
         check(RemoteActions.reserve(bag,ore));
         check(bag.get(0).count==64&&bag.get(1).count==16&&bag.get(2)==tin);
         check(!RemoteActions.reserve(bag,stack("gold",1)));
+        check(!RemoteActions.returnSpace(Arrays.asList(empty,tin),0,1,java.util.Collections.emptyMap()));
+        check(RemoteActions.returnSpace(Arrays.asList(empty,empty),0,1,java.util.Collections.emptyMap()));
+        check(!RemoteActions.returnSpace(Arrays.asList(empty,empty),0,1,java.util.Collections.singletonMap("bucket",1L)));
+        check(RemoteActions.returnSpace(Arrays.asList(empty,stack("bucket",62)),0,0,java.util.Collections.singletonMap("bucket",2L)));
+        check(!RemoteActions.returnSpace(Arrays.asList(empty,stack("bucket",62)),0,0,java.util.Collections.singletonMap("bucket",3L)));
         check(RemoteActions.matches(empty,"ore",0));
         check(!RemoteActions.matches(tin,"ore",1));
         check(!RemoteActions.matches(ore,"ore",19));

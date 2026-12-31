@@ -72,6 +72,8 @@ final class RemoteActions {
                 default:throw new IllegalStateException("未知的原生窗口动作");
             }
         }
+        // 结果是上一刻排队的。相同产物也可能由另一份九宫格产生，点击前必须重新核对。
+        if(stage==Stage.CRAFTED){checkPickup(frame,checkedGrid(frame)[9]);}
         pending=queue.removeFirst();
         pending.check(frame,false);
         dispatched=true;
@@ -121,7 +123,8 @@ final class RemoteActions {
         return stack!=null&&stack.count==count&&(count==0||stack.item.equals(item));
     }
     static int room(Stack source,Stack destination){
-        if(source.count==0||destination.count>0&&!source.item.equals(destination.item)){return 0;}
+        if(source.count==0||destination.count>0&&(!source.item.equals(destination.item)
+                ||source.stackLimit!=destination.stackLimit)){return 0;}
         return Math.max(0,Math.min(source.stackLimit,destination.slotLimit)-destination.count);
     }
     private static Stack counted(Stack stack,int count,int limit){
@@ -299,11 +302,42 @@ final class RemoteActions {
         if(!matches(result.stack,op.recipe.output,(int)op.recipe.outputPerRun)){
             require(++wait<=100,"工作台结果与已选 NEI 配方不符");return null;
         }
-        Cell target=destination(frame,result.stack,result.stack.count);
-        require(target!=null&&result.canTake()&&target.accepts(result.raw),"合成结果无可接收位置或不可取出");
         queue.add(new Click(result,0,result.stack.item,result.stack.count,-1,0,result.stack.count));
         stage=Stage.CRAFTED;
         return null;
+    }
+    private void checkPickup(Frame frame,Cell result)throws Exception {
+        Cell target=destination(frame,result.stack,result.stack.count);
+        require(target!=null&&result.canTake()&&target.accepts(result.raw),"合成结果无可接收位置或不可取出");
+        int tools=0;
+        for(int i=0;i<materials.length;i++){
+            if(materials[i]!=null&&op.recipe.reuses(i,materials[i])){tools++;}
+        }
+        require(returnSpace(frame.bag,target.index,tools,op.recipe.returnsPerRun),"背包没有接收合成返还物的空间");
+    }
+    // 工具耐久或容器 NBT 可能改变。结果落格之外，为无法证明可合堆的返还物留独立空位。
+    static boolean returnSpace(List<Stack> bag,int target,int tools,Map<String,Long> returns){
+        int free=0;
+        for(int i=0;i<bag.size();i++){if(i!=target&&bag.get(i).count==0){free++;}}
+        free-=tools;
+        for(Map.Entry<String,Long> entry:returns.entrySet()){
+            long count=entry.getValue();
+            if(count<0){return false;}
+            int limit=1;
+            for(int i=0;i<bag.size()&&count>0;i++){
+                Stack actual=bag.get(i);
+                if(i==target||!entry.getKey().equals(actual.item)){continue;}
+                limit=actual.stackLimit;
+                count-=Math.min(count,Math.max(0,Math.min(limit,actual.slotLimit)-actual.count));
+            }
+            // 未知单格上限按一件预留，已有同一完整身份时使用实测堆叠上限。
+            if(count>0){
+                long needed=1+(count-1)/limit;
+                if(needed>free){return false;}
+                free-=(int)needed;
+            }
+        }
+        return free>=0;
     }
     private Result crafted(Frame frame)throws Exception {
         Cell[] cells=RemoteGt.grid(frame);

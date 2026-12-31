@@ -141,7 +141,9 @@ final class RemoteWindow {
         }
         expectedItem=request.item;
         catalystOperation=request.kind==RemoteOp.Kind.INSTALL||request.kind==RemoteOp.Kind.RETURN;
-        return open(request.x(),request.y(),request.z(),request.item!=null?request.item.side:request.fluid.side);
+        // 催化剂绑定的是机器的实体输入槽。开窗按当前可见面和封面许可，槽位仍逐次核对原绑定。
+        int face=catalystOperation?-1:request.item!=null?request.item.side:request.fluid.side;
+        return open(request.x(),request.y(),request.z(),face);
     }
 
     // 配置阶段的开窗方向由当前可触及面决定。执行阶段仍严格使用任务已授权的端口。

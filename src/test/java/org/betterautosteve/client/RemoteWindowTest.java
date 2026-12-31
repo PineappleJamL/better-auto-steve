@@ -37,8 +37,23 @@ public final class RemoteWindowTest {
         require(!RemoteWindow.restoreAfterClose(overlay,null,true,false));
         require(!RemoteWindow.restoreAfterClose(overlay,null,false,true));
         require(!RemoteWindow.restoreAfterClose(null,null,true,true));
+        catalystOpeningFace();
         nettyIfPresent();
         System.out.println("RemoteWindowTest OK");
+    }
+    /** 真实槽的访问面不能限制从哪个可见面打开同一台机器。 */
+    private static void catalystOpeningFace()throws Exception {
+        org.betterautosteve.task.TaskConfiguration.Endpoint point=
+                org.betterautosteve.task.TaskConfiguration.Endpoint.inventory("world",180,19,64,20,8,5,1);
+        for(RemoteOp.Kind kind:new RemoteOp.Kind[]{RemoteOp.Kind.INSTALL,RemoteOp.Kind.RETURN}){
+            RemoteOp op=new RemoteOp(kind,point,null,"mold",1,null);
+            RemoteWindow window=new RemoteWindow(new Object());
+            // 无客户端实例，故意在原生调用前终止，仅核对交给射线检查的开窗方向。
+            try{window.open(op);throw new AssertionError("无客户端时不得开窗");}
+            catch(NoSuchFieldException expected){require(!window.active());}
+            java.lang.reflect.Field side=RemoteWindow.class.getDeclaredField("requestedSide");side.setAccessible(true);
+            require(side.getInt(window)==-1&&op.item==point&&op.item.slot==5&&op.item.side==1);
+        }
     }
     /** 无需把游戏运行库加入产品依赖。独立验证时传入整合包原版 Netty。 */
     private static void nettyIfPresent()throws Exception {
