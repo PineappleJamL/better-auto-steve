@@ -22,6 +22,7 @@ $legacyHashes=@(
     'D59CDEB8730F8E70F2FD56D78DBA6EC44597E632C31AC0E0D24F90BEE4427401'
     '97EDDBC6F204A10D44160CAB525715AA84A96C0B0642A67679D948DE6ED2091E'
     '94FDC61E7769C451B0E76AD11416FF5442D555CBF7D311EC29A14C5742D2E1AE'
+    '1A09C8029B93E51A30D6C200A87BE705B3EF4CFD16E037279191F40CF25CF7AE'
 )
 $backupRoot=Join-Path $root 'package-backups'
 
@@ -221,6 +222,26 @@ Assert-LocalPath (Join-Path $root 'package') $true
 Assert-LocalPath $package $false
 $hash=(Get-FileHash -LiteralPath $package).Hash
 if($Action -eq 'Bind'){
+    # 只在开发者绑定交付包时核验构建。玩家安装和启动继续使用已绑定的哈希。
+    $record=Join-Path $project 'build\latest-build.json'
+    Assert-LocalPath $record $false
+    $build=Get-Content -LiteralPath $record -Raw | ConvertFrom-Json -AsHashtable
+    if($build.testsSkipped -isnot [bool] -or $build.testsSkipped -or $build.outputSha256 -isnot [string] -or
+       $build.outputSha256 -cne $hash -or $build.passedTests -isnot [array]){
+        throw 'Missing regression results for this package SHA256.'
+    }
+    foreach($required in @(
+        'org.betterautosteve.client.TaskRuntimeHostRemoteLifecycleTest',
+        'org.betterautosteve.client.RemoteSupplyParityTest',
+        'org.betterautosteve.client.RemoteChainTest',
+        'org.betterautosteve.client.RemoteScheduleTest',
+        'org.betterautosteve.client.ChainPreflightTest',
+        'org.betterautosteve.client.SerialFreshStartHostTest',
+        'org.betterautosteve.client.LegacyElevatorInputTest',
+        'org.betterautosteve.client.RemoteWalkingTest',
+        'org.betterautosteve.inventory.ServerItemTransferTest')){
+        if($build.passedTests -cnotcontains $required){throw "Missing regression test: $required"}
+    }
     if(Test-Path -LiteralPath $binding){Assert-LocalPath $binding $false}
     if(!$CheckOnly){[IO.File]::WriteAllText($binding,$hash)}
     Write-Output "Client package SHA256 $hash"

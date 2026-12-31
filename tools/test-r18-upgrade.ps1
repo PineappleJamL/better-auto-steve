@@ -16,7 +16,7 @@ $runner=Join-Path $base 'runner.ps1'
 $marker=Join-Path $base 'launched'
 function Assert-Case([bool]$ok,[string]$case){if(!$ok){throw "Failed: $case"}}
 function Test-Action([string]$mode,[string]$expect,[bool]$check=$false,[bool]$fail=$false){
-    $role=if($mode -in 'Install','Start'){'client'}else{'server'}
+    $role=if($mode -in 'Install','Start','Bind'){'client'}else{'server'}
     $opts=@('-NoProfile','-File',(Join-Path $tools "prepare-test-$role.ps1"),'-Action',$mode)
     if($check){$opts+='-CheckOnly'}
     $out=(& (Join-Path $PSHOME 'pwsh.exe') @opts 2>&1 | Out-String)
@@ -36,6 +36,8 @@ try{
     $mui=(Get-FileHash $target).Hash
     [IO.File]::WriteAllText($target,'v3')
     $v3=(Get-FileHash $target).Hash
+    [IO.File]::WriteAllText($target,'v4')
+    $v4=(Get-FileHash $target).Hash
     [IO.File]::WriteAllText($target,'mui-fix')
     $new=(Get-FileHash $package).Hash
     [IO.File]::WriteAllText("$client\package.sha256",$new)
@@ -46,6 +48,7 @@ try{
         $script=$script.Replace('D59CDEB8730F8E70F2FD56D78DBA6EC44597E632C31AC0E0D24F90BEE4427401',$reach)
         $script=$script.Replace('97EDDBC6F204A10D44160CAB525715AA84A96C0B0642A67679D948DE6ED2091E',$mui)
         $script=$script.Replace('94FDC61E7769C451B0E76AD11416FF5442D555CBF7D311EC29A14C5742D2E1AE',$v3)
+        $script=$script.Replace('1A09C8029B93E51A30D6C200A87BE705B3EF4CFD16E037279191F40CF25CF7AE',$v4)
         $script=$script.Replace('ReviewClient-r18',"ReviewClient-$id").Replace('ReviewServer-r18',"ReviewServer-$id")
         $script=$script.Replace('-contains 25585','-contains -1').Replace('Count -ne 1008','Count -ne 1').Replace('Count -ne 246','Count -ne 1')
         [IO.File]::WriteAllText((Join-Path $tools $file),$script)
@@ -64,6 +67,34 @@ try{
     [IO.File]::WriteAllText("$server\eula.txt",'eula=true')
     @{instance=$server;java=$runner;releaseHash='DF20C7BB5423F1B5170047498D4278AD8342AEF7632B0BACF7352E100296CAE0'
         files=@{'server.properties'=(Get-FileHash "$server\server.properties").Hash}}|ConvertTo-Json -Depth 4|Set-Content "$server\runtime.json"
+    $record=Join-Path $base 'build\latest-build.json'
+    $binding=Join-Path $client 'package.sha256'
+    [IO.File]::WriteAllText($binding,$v4)
+    Test-Action Bind 'latest-build' $false $true
+    $tests=@('org.betterautosteve.client.TaskRuntimeHostRemoteLifecycleTest',
+        'org.betterautosteve.client.RemoteSupplyParityTest',
+        'org.betterautosteve.client.RemoteChainTest',
+        'org.betterautosteve.client.RemoteScheduleTest',
+        'org.betterautosteve.client.ChainPreflightTest',
+        'org.betterautosteve.client.SerialFreshStartHostTest',
+        'org.betterautosteve.client.LegacyElevatorInputTest',
+        'org.betterautosteve.client.RemoteWalkingTest',
+        'org.betterautosteve.inventory.ServerItemTransferTest')
+    foreach($bad in 'skipped','hash','single','remote'){
+        $passed=@($tests)
+        if($bad -eq 'single'){$passed=@($tests -notmatch 'SerialFreshStartHostTest')}
+        if($bad -eq 'remote'){$passed=@($tests -notmatch 'RemoteSupplyParityTest')}
+        @{outputSha256=if($bad -eq 'hash'){$old}else{$new};testsSkipped=($bad -eq 'skipped');passedTests=$passed} |
+            ConvertTo-Json | Set-Content $record
+        Test-Action Bind 'regression' $false $true
+        Assert-Case ([IO.File]::ReadAllText($binding) -ceq $v4) 'invalid regression evidence preserves binding'
+    }
+    @{outputSha256=$new;testsSkipped=$false;passedTests=$tests} | ConvertTo-Json | Set-Content $record
+    Test-Action Bind 'Client package SHA256' $true
+    Assert-Case ([IO.File]::ReadAllText($binding) -ceq $v4) 'binding precheck'
+    Test-Action Bind 'Client package SHA256'
+    Assert-Case ([IO.File]::ReadAllText($binding) -ceq $new -and !(Test-Path $marker)) 'tested package bound'
+    [IO.File]::Delete($record)
     Test-Action Install 'upgradeRequired=True' $true
     Assert-Case (!(Test-Path "$root\package-backups") -and (Get-FileHash $target).Hash -eq $mui) 'MUI client precheck'
     [IO.File]::WriteAllText($target,'reach-fix')
@@ -91,6 +122,11 @@ try{
     Test-Action Install 'upgradeRequired=True' $true
     Test-Action Install 'Installed in r18 client'
     Assert-Case ((Get-FileHash $target).Hash -eq $new) 'v3 client upgrade'
+    [IO.File]::WriteAllText($target,'v4')
+    Test-Action Install 'upgradeRequired=True' $true
+    Assert-Case ((Get-FileHash $target).Hash -eq $v4 -and !(Test-Path $marker)) 'v4 client precheck'
+    Test-Action Install 'Installed in r18 client'
+    Assert-Case ((Get-FileHash $target).Hash -eq $new) 'v4 client upgrade'
     [IO.File]::WriteAllText($target,'unknown')
     Test-Action Install 'Existing mod' $false $true
     Assert-Case ([IO.File]::ReadAllText($target) -eq 'unknown') 'client bad hash preserved'
@@ -137,6 +173,14 @@ try{
     [IO.File]::Delete($active)
     [IO.File]::Delete($marker)
     Assert-Case (@(Get-ChildItem "$root\package-backups" -File | Where-Object {(Get-FileHash $_.FullName).Hash -eq $v3}).Count -eq 2) 'v3 backups'
+    [IO.File]::WriteAllText($active,'v4')
+    Test-Action Dual 'upgradeRequired=True' $true
+    Assert-Case ((Get-FileHash $active).Hash -eq $v4 -and !(Test-Path $marker)) 'v4 server precheck'
+    Test-Action Dual 'Starting Dual'
+    Assert-Case ((Get-FileHash $active).Hash -eq $new -and (Test-Path $marker)) 'v4 server upgrade'
+    [IO.File]::Delete($active)
+    [IO.File]::Delete($marker)
+    Assert-Case (@(Get-ChildItem "$root\package-backups" -File | Where-Object {(Get-FileHash $_.FullName).Hash -eq $v4}).Count -eq 2) 'v4 backups'
     [IO.File]::WriteAllText($parked,'unknown')
     Test-Action Dual 'Unrecognized server copy' $false $true
     Assert-Case ([IO.File]::ReadAllText($parked) -eq 'unknown') 'unknown server copy preserved'

@@ -103,6 +103,7 @@ function Invoke-SourceCompilation([string[]]$sources, [string]$destination, [str
 # Forge 发布包 manifest 中的相对 Class-Path 不适用于启动器目录；实际依赖已在上方逐项验证。
 $sourceFiles = @(Get-ChildItem -LiteralPath $mainSourceDirectory -Recurse -Filter '*.java' -File | ForEach-Object FullName)
 Invoke-SourceCompilation $sourceFiles $classesDirectory $dependencyClasspath 'Main'
+$passedTests = [Collections.Generic.List[string]]::new()
 if (-not $SkipTests) {
     $testFiles = @(Get-ChildItem -LiteralPath $testSourceDirectory -Recurse -Filter '*.java' -File | ForEach-Object FullName)
     $testClasspath = $classesDirectory + [IO.Path]::PathSeparator + $dependencyClasspath
@@ -114,6 +115,7 @@ if (-not $SkipTests) {
         $testName = $packageName + '.' + [IO.Path]::GetFileNameWithoutExtension($testFile)
         & $javaRunner -ea "-Dgtnh.neiJar=$neiJar" "-Dgtnhwalking.test.fastutilJar=$fastutilJar" -cp $runClasspath $testName
         if ($LASTEXITCODE -ne 0) { throw "Test failed: $testName" }
+        $passedTests.Add($testName)
     }
 }
 $resources = Join-Path $projectDirectory 'src\main\resources'
@@ -126,6 +128,8 @@ $stagedJar = Join-Path $stageDirectory 'package.jar'
 & $jarTool --create --file $stagedJar -C $classesDirectory .
 if ($LASTEXITCODE -ne 0) { throw 'Jar packaging failed.' }
 & (Join-Path $projectDirectory 'verify-jar-classes.ps1') -ClassesDirectory $classesDirectory -Jar $stagedJar
+# 通过验证的暂存包属于本轮构建，共享输出路径可能被另一轮构建替换。
+$verifiedHash = (Get-FileHash -LiteralPath $stagedJar -Algorithm SHA256).Hash
 if ([IO.File]::Exists($outputJar)) {
     [IO.File]::Replace($stagedJar, $outputJar, [Management.Automation.Language.NullString]::Value)
 } else {
@@ -136,8 +140,10 @@ $buildRecord = @{
     testClassesDirectory = $testClassesDirectory
     dependencyClasspath = $dependencyClasspath
     jar = $outputJar
+    outputSha256 = $verifiedHash
+    passedTests = $passedTests.ToArray()
     testsSkipped = [bool]$SkipTests
 }
 $buildRecord | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $projectDirectory 'build\latest-build.json') -Encoding utf8
 Write-Output "Built: $outputJar"
-Write-Output "SHA256: $((Get-FileHash -LiteralPath $outputJar -Algorithm SHA256).Hash)"
+Write-Output "SHA256: $($buildRecord.outputSha256)"
