@@ -30,20 +30,25 @@ public final class RemoteOpening {
     public static final class Request implements IMessage {
         public long session,id;
         public int dimension,x,y,z,kind;
+        boolean task;
         Reply reply;
         public Request(){}
         Request(int dimension,int x,int y,int z,int kind){
-            this.dimension=dimension;this.x=x;this.y=y;this.z=z;this.kind=kind;
+            this(dimension,x,y,z,kind,false);
+        }
+        Request(int dimension,int x,int y,int z,int kind,boolean task){
+            this.dimension=dimension;this.x=x;this.y=y;this.z=z;this.kind=kind;this.task=task;
         }
         boolean valid(){
-            return id>0&&kind>=BENCH&&kind<=INVENTORY&&y>=0&&y<=255
+            return id>0&&(!task||kind==BENCH||kind==GT)&&kind>=BENCH&&kind<=INVENTORY&&y>=0&&y<=255
                     &&Math.abs((long)x)<=29999984&&Math.abs((long)z)<=29999984;
         }
         @Override public void toBytes(ByteBuf b){
-            b.writeLong(session).writeLong(id).writeInt(dimension).writeInt(x).writeInt(y).writeInt(z).writeByte(kind);
+            b.writeLong(session).writeLong(id).writeInt(dimension).writeInt(x).writeInt(y).writeInt(z).writeByte(kind).writeBoolean(task);
         }
         @Override public void fromBytes(ByteBuf b){
             session=b.readLong();id=b.readLong();dimension=b.readInt();x=b.readInt();y=b.readInt();z=b.readInt();kind=b.readByte();
+            byte mode=b.readByte();task=mode==1;if(mode!=0&&!task){kind=0;}
         }
     }
 

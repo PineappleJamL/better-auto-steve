@@ -6,7 +6,7 @@ import java.util.function.IntPredicate;
 import static org.betterautosteve.inventory.GenericFluidPort.call;
 import static org.betterautosteve.inventory.GenericFluidPort.field;
 
-/** 使用当前玩家原生触及距离和世界射线，不改变视角，也不替代站点权限与原生可用性检查。 */
+/** 自动任务核实原生触及距离，手动点选另核世界射线，不改变视角，也不替代站点权限与原生可用性检查。 */
 public final class InteractionReach {
     private static final Class<?>[] NONE=new Class<?>[0];
     private static final Object[] NO_ARGS=new Object[0];
@@ -68,7 +68,7 @@ public final class InteractionReach {
         if(!client&&!(Boolean)call(controller,NONE,NO_ARGS,"isCreative","func_73083_d")){value-=0.5;}
         return Double.isFinite(value)&&value>0?value:0;
     }
-    /** 只判定可触及面。双箱的连接、两半所有权和领地权限仍由调用方逐项核验。 */
+    /** 自动物流只判定已加载方块的近点距离。双箱的连接、两半所有权和领地权限仍由调用方逐项核验。 */
     public static boolean canReach(Object player,Endpoint target){
         if(target==null||target.playerUuid!=null){return false;}
         return canReach(player,target.x,target.y,target.z)
@@ -76,10 +76,26 @@ public final class InteractionReach {
                         target.y,target.z+(target.doubleChestAxis==2?1:0));
     }
     public static boolean canReach(Object player,int x,int y,int z){
-        return check(null,player,x,y,z,null);
+        return check(null,player,x,y,z,null,false);
     }
     public static boolean canReachClient(Object minecraft,Object player,int x,int y,int z){
-        return minecraft!=null&&check(minecraft,player,x,y,z,null);
+        return minecraft!=null&&check(minecraft,player,x,y,z,null,false);
+    }
+    public static boolean canSee(Object player,Endpoint target){
+        return target!=null&&target.playerUuid==null&&(canSee(player,target.x,target.y,target.z)
+                ||target.doubleChestAxis!=0&&canSee(player,target.x+(target.doubleChestAxis==1?1:0),
+                        target.y,target.z+(target.doubleChestAxis==2?1:0)));
+    }
+    public static boolean canSee(Object player,int x,int y,int z){
+        return check(null,player,x,y,z,null,true);
+    }
+    public static boolean canSeeClient(Object game,Object player,int x,int y,int z){
+        return game!=null&&check(game,player,x,y,z,null,true);
+    }
+    /** 自动任务的权限事件使用真实目标上最近的许可面，不能用来代替手动点击或选择端口。 */
+    public static Hit taskHit(Object player,int x,int y,int z,IntPredicate allowed){
+        Selection selection=new Selection(-1,allowed);
+        return check(null,player,x,y,z,selection,false)?selection.hit:null;
     }
     /** 只用于本次原生交互。命中面与物品或流体端口的授权面分开。 */
     public static final class Hit {
@@ -110,21 +126,29 @@ public final class InteractionReach {
     public static Hit clientHit(Object game,Object player,int x,int y,int z,int requiredSide,IntPredicate allowed){
         if(game==null||requiredSide< -1||requiredSide>5){return null;}
         Selection selection=new Selection(requiredSide,allowed);
-        return check(game,player,x,y,z,selection)?selection.hit:null;
+        return check(game,player,x,y,z,selection,true)?selection.hit:null;
     }
     public static Hit serverHit(Object player,int x,int y,int z){
         return serverHit(player,x,y,z,null);
     }
     public static Hit serverHit(Object player,int x,int y,int z,IntPredicate allowed){
         Selection selection=new Selection(-1,allowed);
-        return check(null,player,x,y,z,selection)?selection.hit:null;
+        return check(null,player,x,y,z,selection,true)?selection.hit:null;
     }
     /** 仅供导航预估候选站位，实际操作必须从当前玩家重新认证。 */
     public static boolean canReachFrom(Object world,double px,double eye,double pz,double limit,int x,int y,int z){
+        return canReachFrom(world,px,eye,pz,limit,x,y,z,63);
+    }
+    /** 开窗导航只传递本次已核准的面集合，真正的开窗再次读取封面。 */
+    public static boolean canReachFrom(Object world,double px,double eye,double pz,double limit,int x,int y,int z,int faces){
+        try{return inRange(world,px,eye,pz,limit,x,y,z,faces==63?null:new Selection(-1,side->(faces&(1<<side))!=0));}
+        catch(ReflectiveOperationException|RuntimeException|LinkageError invalid){return false;}
+    }
+    public static boolean visibleFrom(Object world,double px,double eye,double pz,double limit,int x,int y,int z){
         try{return Double.isFinite(limit)&&limit>0&&visible(world,null,px,eye,pz,limit,x,y,z,null);}
         catch(ReflectiveOperationException|RuntimeException|LinkageError invalid){return false;}
     }
-    private static boolean check(Object game,Object player,int x,int y,int z,Selection selection){
+    private static boolean check(Object game,Object player,int x,int y,int z,Selection selection,boolean requireSight){
         try{
             Object world=field(player,"worldObj","field_70170_p");
             boolean client=game!=null;
@@ -137,7 +161,8 @@ public final class InteractionReach {
                     pz=(Double)field(player,"posZ","field_70161_v");
             // 1.7.10 客户端 EntityLivingBase 射线始于 getPosition(1)，服务端玩家坐标为脚底。
             double eye=py+(client?0:((Number)call(player,NONE,NO_ARGS,"getEyeHeight","func_70047_e")).doubleValue());
-            if(!visible(world,player,px,eye,pz,limit,x,y,z,selection)){return false;}
+            if(requireSight?!visible(world,player,px,eye,pz,limit,x,y,z,selection)
+                    :!inRange(world,px,eye,pz,limit,x,y,z,selection)){return false;}
             // 原生射线及区块检查可能回调模组。角色移位或切换世界后不能发布旧结论。
             if(limit!=reach(controller,client)||!client&&eye!=py+((Number)call(player,NONE,NO_ARGS,"getEyeHeight","func_70047_e")).doubleValue()){return false;}
             return (client?field(game,"playerController","field_71442_b")==controller&&field(game,"theWorld","field_71441_e")==world
@@ -149,6 +174,29 @@ public final class InteractionReach {
 
     private static double nearest(double eye,int block){return Math.max(block,Math.min(eye,block+1.0));}
     private static double distanceSq(double x,double y,double z){return x*x+y*y+z*z;}
+
+    // 不查沿途方块，不加载目标区块。逻辑方块距离与手动射线、角色碰撞以及箱盖检查相互独立。
+    private static boolean inRange(Object world,double px,double py,double pz,double limit,int x,int y,int z,Selection selection)
+            throws ReflectiveOperationException {
+        if(!(limit>0)||!Double.isFinite(limit)||!Double.isFinite(px+py+pz)||Math.abs(px)>30000000
+                ||Math.abs(pz)>30000000||y<0||y>255||Math.abs((long)x)>30000000||Math.abs((long)z)>30000000){return false;}
+        double ax=nearest(px,x),ay=nearest(py,y),az=nearest(pz,z);
+        if(distanceSq(px-ax,py-ay,pz-az)>limit*limit){return false;}
+        if(!Boolean.TRUE.equals(call(world,XYZ,new Object[]{x,y,z},"blockExists","func_72899_e"))){return false;}
+        if(selection==null){return true;}
+        double best=Double.POSITIVE_INFINITY;
+        for(int side=0;side<6;side++){
+            double hx=side==4?x:side==5?x+1:ax;
+            double hy=side==0?y:side==1?y+1:ay;
+            double hz=side==2?z:side==3?z+1:az;
+            double distance=distanceSq(px-hx,py-hy,pz-hz);
+            if(distance>limit*limit||distance>=best||selection.allowed!=null&&!selection.allowed.test(side)){continue;}
+            selection.hit=new Hit(side,hx,hy,hz,px,py,pz);
+            best=distance;
+        }
+        return selection.hit!=null;
+    }
+    private static final Class<?>[] XYZ={int.class,int.class,int.class};
 
     private static boolean visible(Object world,Object player,double px,double py,double pz,double limit,int x,int y,int z,Selection selection)
             throws ReflectiveOperationException {

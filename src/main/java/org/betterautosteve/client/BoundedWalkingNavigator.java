@@ -32,7 +32,7 @@ public final class BoundedWalkingNavigator {
     private int minGoalX,maxGoalX,minGoalY,maxGoalY,minGoalZ,maxGoalZ;
     // 任务按实际落脚点滚动搜索，配置接近仍局限在最初的窗口。
     private boolean segmented,intermediate;
-    private Cell boundary,edgeGoal;
+    private Cell boundary;
     private final List<int[]> unloaded=new ArrayList<>(4);
     private boolean searchLimit;
     private int loadTicks;
@@ -122,9 +122,16 @@ public final class BoundedWalkingNavigator {
 
     void requestForBlocks(int dimension,List<int[]> candidates,String episode,List<TaskConfiguration.Endpoint> targets,
             double range,double eyes,double rangeOriginX,double rangeOriginZ,boolean requireGoalArrival) {
+        requestForBlocks(dimension,candidates,episode,targets,range,eyes,rangeOriginX,rangeOriginZ,requireGoalArrival,63);
+    }
+
+    private int openingFaces;
+    void requestForBlocks(int dimension,List<int[]> candidates,String episode,List<TaskConfiguration.Endpoint> targets,
+            double range,double eyes,double rangeOriginX,double rangeOriginZ,boolean requireGoalArrival,int openingFaces) {
         checkThread(); cancel("替换导航请求");
         if (ownsForward) { reason = "前次自动输入尚未释放，不接受新导航"; return; }
         movementRetry=false;pendingRouteFailure=null;movedSinceProgress=false;
+        this.openingFaces=openingFaces;
         this.requireGoalArrival=requireGoalArrival;
         this.dimension = dimension; this.episode = episode;
         goals.clear();
@@ -173,6 +180,7 @@ public final class BoundedWalkingNavigator {
             if(!initial.grounded){displaced(initial,"起点未落地");return;}
             if(segmented){observationSequence=access.observationSequence();}
             beginSearch(initial);
+            if(arrivedInRange(initial)){return;}
             markClosest(start);
         } catch (RouteObstacle obstacle) {
             if(!segmented){stop("BLOCKED",obstacle.getMessage());return;}
@@ -213,10 +221,8 @@ public final class BoundedWalkingNavigator {
             if("ELEVATOR_WAIT".equals(phase)){waitElevator(current);return;}
             if(ticks<Integer.MAX_VALUE){ticks++;}
             if ("STEPPING".equals(phase)) { moveAcrossStep(current,false); return; }
-            // 正常步行仍优先留出相邻站位余量。被推离、缓慢滑动或搜索中漂移时每四刻复核真实视线。
-            if(segmented&&movedSinceProgress&&(ticks&3)==0
-                    &&("SEARCHING".equals(phase)||stalled>0||distance(current.x,current.z,previousX,previousZ)<.05*.05)
-                    &&arrivedInMotion(current)){return;}
+            // 每次新观察都检查入距。门、电梯和台阶先完成各自的到达确认。
+            if(arrivedInRange(current)){return;}
             if ("SEARCHING".equals(phase)) {
                 if(!current.grounded){displaced(current,"角色尚未落地，停止自动移动");return;}
                 if(pendingRouteFailure!=null){
@@ -236,26 +242,31 @@ public final class BoundedWalkingNavigator {
                 if(holdForDoor(current,velocityX,velocityZ,false)||!access.doorClosed(crossedDoor)){return;}
                 crossedDoor=null;doorExit=null;doorTicks=0;
                 reason="通过门后继续行走";
+                if(arrivedInRange(current)){return;}
             }
+            boolean approachEdge=false;
             if (current.grounded&&Math.abs(current.y-targetFeet)<=0.05&&distance(current.x,current.z,x+0.5,z+0.5)<=0.15*0.15
                     && (segmented&&!intermediate&&!blockTargets.isEmpty()&&crossedDoor==null
                         ||distance(current.x+velocityX*1.21,current.z+velocityZ*1.21,x+0.5,z+0.5)<=0.15*0.15)) {
                 if(access.standingHeight(x,y,z)!=targetFeet){throw new IllegalStateException("到达时站位已改变或未加载");}
-                if(!intermediate){
-                    if(!visible(current.world,current.x,current.y,current.z)){
-                        // 角色减速后可能停在临界点之外，最多换一次站位，不再选中同一格。
-                        goals.remove(new Cell(x,y,z,null).key());
-                        throw new RouteObstacle("到站后无法触及目标或视线受阻");
+                if(intermediate){
+                    stop("SEARCHING","已走完一段，继续寻找安全通路");
+                    if("SEARCHING".equals(phase)){
+                        beginSearch(current);
+                        rerouteAttempts=0;
+                        progressSequence++;
                     }
+                    return;
+                }
+                if(reachable(current.world,current.x,current.y,current.z)){
                     stop("ARRIVED","真实角色已到站立目标");return;
                 }
-                stop("SEARCHING","已走完一段，继续寻找安全通路");
-                if("SEARCHING".equals(phase)){
-                    beginSearch(current);
-                    rerouteAttempts=0;
-                    progressSequence++;
+                // 站位容差不等于触及容差。格心仍有效时继续靠近，不能排除唯一的临界站位。
+                if(!segmented||!reachable(current.world,x+.5,targetFeet,z+.5)){
+                    goals.remove(new Cell(x,y,z,null).key());
+                    throw new RouteObstacle(segmented?"到站后无法触及目标":"到站后无法触及目标或视线受阻");
                 }
-                return;
+                approachEdge=true;
             }
             previousX = current.x; previousZ = current.z;
             while (current.grounded&&pathIndex < path.size()-1 && Math.abs(current.y-path.get(pathIndex).feet)<=0.05
@@ -320,7 +331,7 @@ public final class BoundedWalkingNavigator {
                 throw new RouteObstacle("通路已改变或未加载");
             }
             observeProgress(current,next,40);
-            int input = chooseInput(current,next,velocityX,velocityZ),forward=input/3-1,strafe=input%3-1;
+            int input = chooseInput(current,next,velocityX,velocityZ,approachEdge),forward=input/3-1,strafe=input%3-1;
             releasingInput=forward==0 && strafe==0;
             if(releasingInput && releaseAttempts<Integer.MAX_VALUE){releaseAttempts++;}
             // 先领取输入所有权，部分绑定写入失败时stop仍会逐项释放，而不是遗漏半个按键组合。
@@ -346,13 +357,15 @@ public final class BoundedWalkingNavigator {
         RouteObstacle(String message){super(message);}
     }
     private void displaced(Context current,String message){
-        if(segmented&&arrivedInMotion(current)){return;}
         stop("BLOCKED",message);
         movementRetry=segmented&&!ownsForward;
     }
-    private boolean arrivedInMotion(Context current){
+    private boolean arrivedInRange(Context current)throws Exception {
         // 服务端拒绝原站位后的请求必须实际走到替代目标，不能在途中再次报告原格已可交互。
-        if(requireGoalArrival||crossedDoor!=null||blockTargets.isEmpty()||!visible(current.world,current.x,current.y,current.z)){return false;}
+        if(!segmented||requireGoalArrival||crossedDoor!=null||!current.grounded||blockTargets.isEmpty()
+                ||!reachable(current.world,current.x,current.y,current.z)){return false;}
+        // 初始站位已由 beginSearch 核实，途中受外力位移时也不能在不安全的地面结束。
+        if(current!=initial){startingCell(current);}
         stop("ARRIVED","当前位置已可触及全部站点，等待服务端确认");return true;
     }
     private boolean tryReroute(Context current,Throwable error){
@@ -479,7 +492,7 @@ public final class BoundedWalkingNavigator {
             throw new IllegalStateException("界面、暂停、失焦、手动接管或真实玩家状态不允许自动输入");
         }
     }
-    private int chooseInput(Context current,Cell next,double velocityX,double velocityZ)throws Exception {
+    private int chooseInput(Context current,Cell next,double velocityX,double velocityZ,boolean approachEdge)throws Exception {
         double radians=Math.toRadians(current.yaw),sin=Math.sin(radians),cos=Math.cos(radians);
         int bestForward=0,bestStrafe=0;double best=Double.POSITIVE_INFINITY;
         double switchingCost=distance(current.x,current.z,next.x+0.5,next.z+0.5)<0.25*0.25?0.003:0.02;
@@ -487,6 +500,8 @@ public final class BoundedWalkingNavigator {
         // 普通草地等已认证支撑采用原版地面惯性估计，只用于选键；真实碰撞、加速和位置由游戏处理。
         for(int forward=-1;forward<=1;forward++){for(int strafe=-1;strafe<=1;strafe++){
             double length=Math.sqrt(forward*forward+strafe*strafe);
+            // 仅在临界格近乎静止时排除原地等待，所有方向仍要通过脚印与碰撞检查。
+            if(approachEdge&&length==0&&Math.abs(velocityX)+Math.abs(velocityZ)<.025){continue;}
             double ux=length==0?0:(strafe*cos-forward*sin)/length;
             double uz=length==0?0:(forward*cos+strafe*sin)/length;
             // 原版moveFlying会把双轴0.98输入归一化；单轴加速度0.098，双轴归一后为0.1。
@@ -602,7 +617,7 @@ public final class BoundedWalkingNavigator {
         movedSinceProgress=false;
         path=Collections.emptyList();pathIndex=0;intermediate=false;
         frontier.clear();visited.clear();searchOrder=0;blockedDoor=false;elevatorScan=null;
-        boundary=null;edgeGoal=null;unloaded.clear();loadTicks=0;searchLimit=false;goalCheck=0;
+        boundary=null;unloaded.clear();loadTicks=0;searchLimit=false;goalCheck=0;
         stalled=0;progressTarget="";bestDistance=Double.POSITIVE_INFINITY;
         enqueueCell(start);
     }
@@ -672,18 +687,22 @@ public final class BoundedWalkingNavigator {
         }
         return true;
     }
-    private boolean visible(Object world,double px,double feet,double pz){
+    private boolean reachable(Object world,double px,double feet,double pz){
         for(TaskConfiguration.Endpoint target:blockTargets){
-            if(InteractionReach.canReachFrom(world,px,feet+eyeHeight,pz,reach,target.x,target.y,target.z)){continue;}
-            if(target.doubleChestAxis==0||!InteractionReach.canReachFrom(world,px,feet+eyeHeight,pz,reach,
+            if(canReachBlock(world,px,feet+eyeHeight,pz,target.x,target.y,target.z)){continue;}
+            if(target.doubleChestAxis==0||!canReachBlock(world,px,feet+eyeHeight,pz,
                     target.x+(target.doubleChestAxis==1?1:0),target.y,target.z+(target.doubleChestAxis==2?1:0))){return false;}
         }
         return true;
     }
+    private boolean canReachBlock(Object world,double px,double eye,double pz,int bx,int by,int bz){
+        return segmented?InteractionReach.canReachFrom(world,px,eye,pz,reach,bx,by,bz,openingFaces)
+                :InteractionReach.visibleFrom(world,px,eye,pz,reach,bx,by,bz);
+    }
     private boolean usableGoal(Object world,int[] point)throws Exception {
         if(!goals.contains(new Cell(point[0],point[1],point[2],null).key())){return false;}
         double feet=access.standingHeight(point[0],point[1],point[2]);
-        return Double.isFinite(feet)&&visible(world,point[0]+.5,feet,point[2]+.5);
+        return Double.isFinite(feet)&&reachable(world,point[0]+.5,feet,point[2]+.5);
     }
     private void search(Context current) throws Exception {
         if(loadTicks>0){
@@ -698,14 +717,6 @@ public final class BoundedWalkingNavigator {
         Map<String,Double> terrain=new HashMap<>();
         long began = System.nanoTime();
         for (int count = 0; count < 40 && System.nanoTime() - began < 2000000L; count++) {
-            // 已经需要行走时，至多多看一步平路，争取同时覆盖相邻站点；不为余量穿门或踩板。
-            if(edgeGoal!=null){
-                Cell next=frontier.peek();
-                if(next==null||next.pressures>edgeGoal.pressures||next.doors>edgeGoal.doors
-                        ||next.cost()+next.remaining>edgeGoal.cost()+1){
-                    follow(edgeGoal,false);return;
-                }
-            }
             if(frontier.isEmpty()){
                 // 只在本段已穷尽时逐格核实。若所有授权站位都在眼前且不可站，不再向外漫游。
                 if(boundary!=null&&goalCheck<goalPoints.size()){
@@ -732,11 +743,8 @@ public final class BoundedWalkingNavigator {
             if(visited.get(cell.visitKey())!=cell){continue;}
             if(segmented&&!access.loaded(cell.x,cell.y,cell.z)){continue;}
             if(goals.contains(cell.key())&&access.standingHeight(cell.x,cell.y,cell.z)==cell.feet
-                    &&visible(current.world,cell.x+.5,cell.feet,cell.z+.5)){
-                if(!segmented||cell==start||CommonWorkspace.spareReach(blockTargets,cell.x+.5,cell.feet+eyeHeight,cell.z+.5,reach)){
-                    follow(cell,false);return;
-                }
-                if(edgeGoal==null){edgeGoal=cell;}
+                    &&reachable(current.world,cell.x+.5,cell.feet,cell.z+.5)){
+                follow(cell,false);return;
             }
             // 远处目标只用于指引方向。转层时先保留本窗口内电梯和台阶的搜索机会。
             if(segmented&&gap(start)>24*24&&floorGap(cell)==0&&!cell.pressure

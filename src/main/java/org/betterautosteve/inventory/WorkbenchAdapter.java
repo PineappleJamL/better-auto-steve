@@ -383,7 +383,7 @@ public final class WorkbenchAdapter {
             if(!Boolean.TRUE.equals(call(world,new Class<?>[]{int.class,int.class,int.class},new Object[]{e.x,e.y,e.z},"blockExists","func_72899_e"))){throw failure("工作台未加载");}
             Object block=call(world,new Class<?>[]{int.class,int.class,int.class},new Object[]{e.x,e.y,e.z},"getBlock","func_147439_a");
             if(!isCraftingBlock(block,world,e.x,e.y,e.z)){throw failure("请选择支持普通 3×3 合成的方块");}
-            if(!InteractionReach.canReach(player,e.x,e.y,e.z)){throw failure("工作台被遮挡或超出实际触及范围");}
+            if(!InteractionReach.canReach(player,e.x,e.y,e.z)){throw failure("工作台未加载或超出实际触及范围");}
             if(!Boolean.TRUE.equals(call(player,new Class<?>[]{int.class,int.class,int.class,int.class,stackType},new Object[]{e.x,e.y,e.z,1,null},"canPlayerEdit","func_82247_a"))){throw failure("玩家无工作台操作权限");}
             if(!NativeBlockAccess.allowed(world,player,playerType,e.x,e.y,e.z)){throw failure("工作台所在领地拒绝玩家操作");}
             if(call(bag,new Class<?>[0],new Object[0],"getItemStack","func_70445_o")!=null){throw failure("光标非空，不能加工");}

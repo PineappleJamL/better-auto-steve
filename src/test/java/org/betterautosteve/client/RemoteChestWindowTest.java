@@ -47,17 +47,17 @@ public final class RemoteChestWindowTest {
         org.betterautosteve.inventory.InteractionReachTest.Game game=new org.betterautosteve.inventory.InteractionReachTest.Game();
         game.theWorld.isRemote=true;game.thePlayer.posY=65.625;
         Endpoint pair=Endpoint.doubleChest("world",0,4,65,0,1,53);
-        Endpoint second=RemoteWindow.visibleChestHalf(game,game.thePlayer,pair);
-        if(second==null||second.x!=5||second.z!=0){throw new AssertionError("第二半可见，不应继续寻路");}
-        Endpoint alongZ=Endpoint.doubleChest("world",0,5,65,-1,2,53);
+        Endpoint first=RemoteWindow.visibleChestHalf(game,game.thePlayer,pair);
+        if(first==null||first.x!=4||first.z!=0){throw new AssertionError("近处第一半被遮挡也不应绕行");}
+        Endpoint alongZ=Endpoint.doubleChest("world",0,0,65,-6,2,53);
         Endpoint south=RemoteWindow.visibleChestHalf(game,game.thePlayer,alongZ);
-        if(south==null||south.x!=5||south.z!=0){throw new AssertionError("纵向双箱应允许第二半");}
-        Endpoint hidden=Endpoint.doubleChest("world",0,2,65,0,1,0);
-        if(RemoteWindow.visibleChestHalf(game,game.thePlayer,hidden)!=null){throw new AssertionError("两半不可见时不得开窗");}
+        if(south==null||south.x!=0||south.z!=-5){throw new AssertionError("纵向双箱第一半超距时允许第二半");}
+        Endpoint far=Endpoint.doubleChest("world",0,6,65,0,1,0);
+        if(RemoteWindow.visibleChestHalf(game,game.thePlayer,far)!=null){throw new AssertionError("两半超距时不得开窗");}
         if(RemoteWindow.visibleChestHalf(game,game.thePlayer,Endpoint.inventory("world",0,4,65,0,27,0,-1))!=null){
             throw new AssertionError("单箱不借用相邻箱子的授权");
         }
-        // 双端到站只发服务端核验。客户端应保留整箱授权和原始物理槽，不把可见半箱改成新的绑定。
+        // 双端到站只发服务端核验。客户端应保留整箱授权和原始物理槽，不把可触及半箱改成新的绑定。
         RemoteOp read=new RemoteOp(RemoteOp.Kind.READ,pair,null,null,0,null);
         if(read.item!=pair||read.readSlots.get(0)!=53||read.x()!=4){throw new AssertionError("到站只能改变站位");}
     }

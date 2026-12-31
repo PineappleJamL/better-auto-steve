@@ -56,10 +56,17 @@ final class RemoteScheduleBatch {
             this(items,fluids,Collections.singletonList(id),amount);
         }
         Output(List<Endpoint> items,List<Address> fluids,List<String> identities,long amount){
-            this.items=items;this.fluids=fluids;this.identities=identities;this.id=identities.get(0);remaining=amount;
+            this.items=items.size()>1?new ArrayList<>(items):items;
+            this.fluids=fluids.size()>1?new ArrayList<>(fluids):fluids;
+            this.identities=identities;this.id=identities.get(0);remaining=amount;
             if(items.isEmpty()&&fluids.isEmpty()){throw new IllegalStateException("共用收货没有可用端口");}
         }
-        RemoteOp next(){
+        RemoteOp next(RemoteScheduleStock stock){
+            // 一轮只在起点重排同一收货池，保持槽内候选顺序和读液、抽液的端口一致。
+            if(cursor==0&&collectible<0&&!retryGrowth){
+                if(items.size()>1){items.sort(java.util.Comparator.comparingDouble(stock::distance));}
+                if(fluids.size()>1){fluids.sort(java.util.Comparator.comparingDouble(stock::distance));}
+            }
             int index=cursor/identities.size();
             String identity=identities.get(cursor%identities.size());
             if(!items.isEmpty()){return new RemoteOp(Kind.COLLECT,items.get(index),null,identity,Math.max(64,remaining),null);}
@@ -294,7 +301,7 @@ final class RemoteScheduleBatch {
         }
         if(outputs.isEmpty()){return returns.peek();}
         if(tick<retryAt){return null;}
-        return outputs.peek().next();
+        return outputs.peek().next(stock);
     }
     void accept(RemoteOp op,RemoteOp.Result result,long tick){
         if(op.kind==Kind.CIRCUIT&&op.amount<0){

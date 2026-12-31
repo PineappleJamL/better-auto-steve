@@ -38,7 +38,7 @@ public final class RemoteOpeningTest {
             request.toBytes(buffer);
             Request read=new Request();read.fromBytes(buffer);
             check(read.valid()&&read.session==21&&read.id==60&&read.dimension==180&&read.x==3&&read.y==65
-                    &&read.z==-4&&read.kind==RemoteOpening.BENCH&&buffer.readableBytes()==0);
+                    &&read.z==-4&&read.kind==RemoteOpening.BENCH&&!read.task&&buffer.readableBytes()==0);
             new Reply(read,32).toBytes(buffer);
             Reply reply=new Reply();reply.fromBytes(buffer);
             check(reply.matches(request)&&reply.window==32&&buffer.readableBytes()==0);
@@ -48,6 +48,13 @@ public final class RemoteOpeningTest {
             inventory.session=21;inventory.id=61;
             inventory.toBytes(buffer);read.fromBytes(buffer);
             check(read.valid()&&read.kind==RemoteOpening.INVENTORY&&buffer.readableBytes()==0);
+            Request task=new Request(180,3,65,-4,RemoteOpening.GT,true);
+            task.session=21;task.id=62;
+            task.toBytes(buffer);read.fromBytes(buffer);
+            check(read.valid()&&read.task&&read.kind==RemoteOpening.GT&&buffer.readableBytes()==0);
+            read.kind=RemoteOpening.CHEST;check(!read.valid());
+            read.kind=RemoteOpening.INVENTORY;check(!read.valid());
+            read.kind=RemoteOpening.BENCH;check(read.valid());
             read.kind=99;check(!read.valid());
             read.kind=RemoteOpening.GT;read.y=256;check(!read.valid());
             read.y=5;read.x=Integer.MIN_VALUE;check(!read.valid());

@@ -637,11 +637,11 @@ public final class GtVirtualCircuit {
                     case 0:
                         pose=InteractionReach.pose(player);playerScope(endpoint);
                         if(!InteractionReach.canReach(player,endpoint.x,endpoint.y,endpoint.z)){
-                            throw new IllegalStateException("编程电路目标未加载、被遮挡或超出实际触及范围");
+                            throw new IllegalStateException("编程电路目标未加载或超出实际触及范围");
                         }
                         return false;
                     case 1:
-                        if(!loaded(endpoint)){throw new IllegalStateException("编程电路目标未加载、被遮挡或超出实际触及范围");}
+                        if(!loaded(endpoint)){throw new IllegalStateException("编程电路目标未加载或超出实际触及范围");}
                         if(!NativeBlockAccess.allowed(world,player,playerType,endpoint.x,endpoint.y,endpoint.z)){denied();}
                         tile=tile(endpoint);
                         if(tile==null||field(tile,"worldObj","field_145850_b")!=world||Boolean.TRUE.equals(field(tile,"tileEntityInvalid","field_145846_f"))

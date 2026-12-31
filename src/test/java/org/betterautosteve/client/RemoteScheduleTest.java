@@ -659,8 +659,37 @@ public final class RemoteScheduleTest {
         schedule.accept(ok(1,stack("made",1),stack("alternate",1)));
         check(schedule.next()==null&&schedule.done(),"本轮只归还一次");
     }
-    private static void candidatePool(){
-        Endpoint first=at(2,0),second=at(2,1);
+    private static void nearbySources(){
+        Job main=job(0,new int[]{2},new String[]{"iron"},new String[]{"plate"});
+        Address far=new Address("world",0,10,4,1,0),near=new Address("world",0,3,4,1,0);
+        StationBindings saved=main.stations.putStorageContainer(at(3,0),2,Collections.singletonList(0))
+                .putFluidStore(far).putFluidStore(near);
+        Job bound=new Job(main.scope,main.plan,main.route,null,saved,null);
+        RemoteScheduleStock stock=new RemoteScheduleStock(Collections.singletonList(bound));
+        String water="5:water:null";
+        for(RemoteOp visit:stock.visits){
+            if(visit.item!=null&&visit.x()!=2){
+                stock.update(visit,answer(0,Collections.singletonMap(0,stack("iron",2)),null));
+            }else if(visit.fluid!=null){
+                stock.update(visit,new RemoteOp.Result(Collections.emptyList(),Collections.emptyMap(),
+                        Collections.singletonMap(water,500L),Collections.emptyMap(),0,null));
+            }
+        }
+        stock.position(7,4,1);
+        check(stock.take("iron",false,1).x()==10&&stock.take(water,true,200).x()==10,"等距保留配置顺序");
+        stock.position(3.5,4,1);
+        RemoteOp take=stock.take("iron",false,1),drain=stock.take(water,true,200);
+        check(take.x()==3&&take.amount==1&&!take.automaticItemSide,"近仓有同料时不绕远或改变访问授权");
+        check(drain.x()==3&&drain.fluid.side==0&&drain.amount==200,"优先近罐并保留原面和缺量");
+        stock.position(10.5,4,1);
+        check(stock.take("iron",false,1).x()==10,"按实际位置重选取料点");
+        stock.position(3.5,4,1);
+        stock.update(take,answer(1,Collections.singletonMap(0,stack(null,0)),null));
+        stock.update(drain,ok(200));
+        check(stock.take("iron",false,1).x()==10&&stock.take(water,true,200).x()==10,"近仓已空时不折返");
+    }
+    private static void candidatePool(boolean nearest){
+        Endpoint first=at(nearest?20:2,0),second=at(2,1);
         ExecutionPlan.Node recipe=new ExecutionPlan.Node(0,"pool","dust",1,1,Collections.emptyMap(),Collections.emptyMap(),
                 Collections.emptyMap(),Collections.emptyList(),true,ExecutionPlan.OutputKind.ITEM_COUNT,false,
                 Collections.emptyMap(),1,false,Collections.emptyMap(),Collections.emptyMap(),Arrays.asList("dust","other"));
@@ -685,7 +714,10 @@ public final class RemoteScheduleTest {
         stock.update(read,answer(0,Collections.singletonMap(0,stack("unrelated",1)),null));
         check(stock.items().isEmpty(),"共享输出槽不得开放非候选身份");
         inspect(schedule);
+        schedule.stock.position(2,4,1);
         RemoteOp firstCollect=next(schedule);check(firstCollect.kind==Kind.COLLECT,"候选池收货");
+        check(firstCollect.item.slot==(nearest?second:first).slot,"同一收货池先检查近处，等距保留原序");
+        schedule.stock.position(20,4,1);
         String firstId=firstCollect.identity;schedule.accept(empty(firstCollect));
         RemoteOp candidate=next(schedule);
         for(int i=0;i<3&&firstId.equals(candidate.identity);i++){
@@ -694,14 +726,14 @@ public final class RemoteScheduleTest {
         }
         check(candidate.kind==Kind.COLLECT&&!firstId.equals(candidate.identity),"候选池缺第一身份后检查其它身份");
         schedule.accept(empty(candidate));candidate=next(schedule);
-        check(candidate.item.slot==second.slot&&firstId.equals(candidate.identity),"第一槽全部候选缺失后必须检查第二个物理槽");
+        check(candidate.item.slot==(nearest?first:second).slot&&firstId.equals(candidate.identity),"第一槽全部候选缺失后必须检查第二个物理槽");
         schedule.accept(ok(1,stack(candidate.identity,1)));
         check(schedule.next()==null&&schedule.done(),"候选产物合计满足后停止");
     }
     public static void main(String[] args)throws Exception{
         displacedFluid();fullBag();finalBag();wholeTaskShortage(false);wholeTaskShortage(true);outputPermissions();sharedSlot();earlyGoal();earlyFluidGoal();partialCarrier();stalledBatch();
         unavailable(true,false);unavailable(false,false);unavailable(false,true);
-        parallel(false);parallel(true);supply();workbench();protectCarrier(false);protectCarrier(true);wholeCarrier(false);wholeCarrier(true);fluid(false);fluid(true);fluidSides();competingMolds(true);competingMolds(false);catalyst(true);catalyst(false);candidatePool();
+        parallel(false);parallel(true);supply();workbench();protectCarrier(false);protectCarrier(true);wholeCarrier(false);wholeCarrier(true);fluid(false);fluid(true);fluidSides();competingMolds(true);competingMolds(false);catalyst(true);catalyst(false);nearbySources();candidatePool(false);candidatePool(true);
         System.out.println("RemoteScheduleTest passed");
     }
 }

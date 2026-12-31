@@ -899,6 +899,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
                         throw new IllegalStateException("催化剂搬运槽不属于当前任务");
                     }
                     TaskConfiguration.Endpoint endpoint=permit.slot;
+                    if(!approachOpening(endpoint,runningEpisode)){return SerialRouteRun.Progress.busy("正在靠近允许开窗的面");}
                     ConfigurationRead.Request request=ConfigurationRead.Request.nativeSlotWindow(UUID.randomUUID().toString(),
                             route.worldKey,runningEpisode,route.playerUuid,plan.snapshotId,route.dimension,endpoint.x,endpoint.y,
                             endpoint.z,0,ConfigurationRead.Kind.INVENTORY,endpoint.side,true);
@@ -999,6 +1000,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
                     if(!gt.isInstance(tile)||!basic.isInstance(gt.getMethod("getMetaTileEntity").invoke(tile))){return null;}
                     try{NativeCatalystSlot.inputLayout(tile,endpoint);}
                     catch(IllegalStateException unsupported){return null;}
+                    if(!approachOpening(endpoint,runningEpisode)){return SerialRouteRun.Progress.busy("正在靠近允许开窗的面");}
                     ConfigurationRead.Request request=ConfigurationRead.Request.nativeSlotWindow(UUID.randomUUID().toString(),route.worldKey,
                             runningEpisode,route.playerUuid,plan.snapshotId,route.dimension,endpoint.x,endpoint.y,endpoint.z,0,
                             ConfigurationRead.Kind.INVENTORY,endpoint.side,true);
@@ -3061,7 +3063,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
                         throw new IllegalStateException("槽位布局目标已变化");
                     }
                     return ConfigurationRead.Result.structure(structural,layout.endpoints,layout.accessible,layout.sides,shape,
-                            InteractionReach.canReach(originalPlayer,layout.endpoints.isEmpty()?endpoint:layout.endpoints.get(0)));
+                            InteractionReach.canSee(originalPlayer,layout.endpoints.isEmpty()?endpoint:layout.endpoints.get(0)));
                 }
                 @Override public List<NearbyInventoryAdapter.Observation> chest(TaskConfiguration.Endpoint endpoint)throws Exception{return adapter.readChest(endpoint);}
                 @Override public ConfigurationRead.InventoryLayout inventory(TaskConfiguration.Endpoint endpoint)throws Exception{
@@ -3441,7 +3443,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
             if (navigator == null) { navigator = new BoundedWalkingNavigator(doorControl(()->clientWalkId,false)); }
             if (!request.id.equals(clientWalkId)) {
                 navigator.requestForBlocks(request.dimension,request.goals,request.episode,request.targets,
-                        request.reach,request.eyeHeight,request.rangeOriginX,request.rangeOriginZ,!request.rejectedStances.isEmpty());
+                        request.reach,request.eyeHeight,request.rangeOriginX,request.rangeOriginZ,!request.rejectedStances.isEmpty(),request.openingFaces);
                 clientWalkId = request.id;
             }
             Map<String,Object> observed=published;
@@ -3499,10 +3501,19 @@ public final class TaskRuntimeHost implements AutoCloseable {
                 ||request.episode.equals(serialInputRevoked.get())||stopRequestedFor(request.episode)){return null;}
         return request.id;
     }
-    private boolean approachWorkspace(final List<TaskConfiguration.Endpoint> endpoints,String runningEpisode) throws Exception {
-        walkLock.lock();try{ return approachWorkspaceLocked(endpoints,runningEpisode); }finally{walkLock.unlock();}
+    // 普通到站确认后才读封面。只在合法面还够不到时继续走，不能重发开窗或搬运。
+    private boolean approachOpening(TaskConfiguration.Endpoint at,String episode)throws Exception {
+        if(!InteractionReach.canReach(player,at)){return false;}
+        int faces=RemoteGt.openingFaces(coords(world,at.x,at.y,at.z,"getTileEntity","func_147438_o"));
+        if(faces==63||InteractionReach.taskHit(player,at.x,at.y,at.z,side->(faces&(1<<side))!=0)!=null){return true;}
+        walkLock.lock();
+        try{return approachWorkspaceLocked(Collections.singletonList(at),episode,faces);}
+        finally{walkLock.unlock();}
     }
-    private boolean approachWorkspaceLocked(final List<TaskConfiguration.Endpoint> endpoints,String runningEpisode) throws Exception {
+    private boolean approachWorkspace(final List<TaskConfiguration.Endpoint> endpoints,String runningEpisode) throws Exception {
+        walkLock.lock();try{ return approachWorkspaceLocked(endpoints,runningEpisode,63); }finally{walkLock.unlock();}
+    }
+    private boolean approachWorkspaceLocked(final List<TaskConfiguration.Endpoint> endpoints,String runningEpisode,int faces) throws Exception {
         if (feedbackUnavailable || configurationLease != null) { walkRequest = null; throw new IllegalStateException("反馈失效或配置接管，导航已停止"); }
         // 取消和重新扫描与客户端按下/释放串行；不能在旧输入尚未释放时走近距快路径。
         if (walkRequest==null && clientMovementOwned) { return false; }
@@ -3514,12 +3525,14 @@ public final class TaskRuntimeHost implements AutoCloseable {
         if(workspaceOrigin==null){workspaceOrigin=new double[]{px,py,pz};}
         WalkRequest request = walkRequest;
         if (request == null) {
-            if (CommonWorkspace.canReach(player,endpoints,dimension)) { return true; }
+            if (faces==63&&CommonWorkspace.canReach(player,endpoints,dimension)) { return true; }
             double reach=InteractionReach.range(player);
             double eyeHeight=((Number)call(player,"getEyeHeight","func_70047_e")).doubleValue();
             List<int[]> goals=CommonWorkspace.candidates(endpoints,dimension,px,py,pz,reach,eyeHeight,false);
-            walkRequest = new WalkRequest(runningEpisode,dimension,goals,scope,workspaceOrigin[0],workspaceOrigin[2],
+            WalkRequest next=new WalkRequest(runningEpisode,dimension,goals,scope,workspaceOrigin[0],workspaceOrigin[2],
                     endpoints,reach,eyeHeight);
+            next.openingFaces=faces;
+            walkRequest=next;
             clientInputRevoked.set(false);
             return false;
         }
@@ -3542,7 +3555,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
         if (!Boolean.FALSE.equals(feedback.state.get("ownsForward")) || clientMovementOwned) {
             throw new IllegalStateException("到达报告缺少自动输入已释放确认");
         }
-        if (!CommonWorkspace.canReach(player,endpoints,dimension)) {
+        if (!confirmedReach(request,endpoints)) {
             // 客户端先到、服务端位置稍后同步时只等同一许可，不发新导航，更不提前读写。
             if(request.firstArrival<0){request.firstArrival=serverObservationSequence;}
             if(serverObservationSequence-request.firstArrival<3){return false;}
@@ -3555,12 +3568,18 @@ public final class TaskRuntimeHost implements AutoCloseable {
         // ARRIVED由客户端释放自动输入后发布，再核对服务端位置，才允许扫描。
         walkRequest = null; return true;
     }
+    private boolean confirmedReach(WalkRequest request,List<TaskConfiguration.Endpoint> endpoints)throws Exception {
+        if(!CommonWorkspace.canReach(player,endpoints,request.dimension)){return false;}
+        if(request.openingFaces==63){return true;}
+        TaskConfiguration.Endpoint at=endpoints.get(0);
+        return InteractionReach.taskHit(player,at.x,at.y,at.z,side->(request.openingFaces&(1<<side))!=0)!=null;
+    }
     // 只有客户端已释放输入、世界和站点许可仍一致时才能进入。等待期复用旧终态，避免每刻重建候选和寻路。
     private boolean retryMovement(WalkRequest request,List<TaskConfiguration.Endpoint> endpoints,
             double px,double py,double pz)throws Exception {
         if(clientMovementOwned||clientInputRevoked.get()||request.episode.equals(serialInputRevoked.get())
                 ||stopRequestedFor(request.episode)){throw new IllegalStateException("导航许可已撤销");}
-        if(CommonWorkspace.canReach(player,endpoints,request.dimension)){
+        if(confirmedReach(request,endpoints)){
             walkingDoors.cancel(request.id);walkRequest=null;return true;
         }
         if(request.retryAt<0){
@@ -3578,22 +3597,24 @@ public final class TaskRuntimeHost implements AutoCloseable {
             }
             WalkRequest next=new WalkRequest(request.episode,request.dimension,goals,request.scope,
                     request.rangeOriginX,request.rangeOriginZ,endpoints,reach,eyes);
+            next.openingFaces=request.openingFaces;
             next.rejectedStances.addAll(request.rejectedStances);
             next.reapproaching=true;walkRequest=next;
         }
         return false;
     }
     private static IllegalStateException rejectedArrival(WalkRequest request,String detail){
-        return new IllegalStateException("客户端到达报告不符合服务端真实距离或视线受阻，"+detail+"；站点="+request.scope);
+        return new IllegalStateException("服务端未确认到站距离或目标加载状态，"+detail+"；站点="+request.scope);
     }
     private static double coordinate(Object object,String... names) throws ReflectiveOperationException { return ((Number)field(object,names)).doubleValue(); }
-    private static Object coords(Object object,int x,int y,int z,String... names) throws ReflectiveOperationException {
+    static Object coords(Object object,int x,int y,int z,String... names) throws ReflectiveOperationException {
         for(String name:names){try{return object.getClass().getMethod(name,int.class,int.class,int.class).invoke(object,x,y,z);}
             catch(NoSuchMethodException absent){ /* 本地发行版别名。 */ }}
         throw new NoSuchMethodException(names[0]);
     }
     private static final class WalkRequest {
         String doorFailure;
+        int openingFaces=63;
         long firstArrival=-1,retryAt=-1;
         boolean reapproaching;
         int[] pendingRejectedStance;

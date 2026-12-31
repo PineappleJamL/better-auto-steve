@@ -6014,7 +6014,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                     Collections.singletonMap(identity,missing));}
             return sourceBlockedReason!=null?Progress.blocked(sourceBlockedReason):Progress.shortage(missing);
         }
-        int index=sourceAt(catalyst?-1:itemLocations.getOrDefault(identity,-1));
+        int index=sourceAt(itemLocations.getOrDefault(identity,-1));
         List<Endpoint> group=sources.get(index);
         if(skipped(index)){resetSourceObservation();sourceIndex++;return Progress.busy();}
         if(!reachSource(index,group.get(0),catalyst?"前往仓储取模具":"前往仓储取料")){resetSourceObservation();return Progress.busy();}

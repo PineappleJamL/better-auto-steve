@@ -121,7 +121,7 @@ final class NativeConfigurationWindow {
         void read(ConfigurationRead.Request request)throws Exception;
         default GenericInventoryPort.Layout inventoryLayout(){return null;}
         default Map<Integer,List<Integer>> configurationSides(ConfigurationRead.Request request,int count)throws Exception{return Collections.emptyMap();}
-        default void checkActivation(ConfigurationRead.Request request,boolean automation)throws Exception { }
+        default void checkActivation(ConfigurationRead.Request request)throws Exception { }
         default void verifyActivation(ConfigurationRead.Request request)throws Exception { }
         default Object catalystMachine(Object tile,Endpoint station)throws Exception {return null;}
         default NativeCatalystSlot.InputLayout catalystLayout(Object tile)throws Exception {return null;}
@@ -167,7 +167,7 @@ final class NativeConfigurationWindow {
     private NativeCatalystSlot catalystSlot;
     private boolean attempted,nativeOpenAttempted;
     NativeConfigurationWindow(Object player,Object world,ConfigurationRead.Request request,long generation)throws ReflectiveOperationException {
-        this(new ReflectiveAccess(player,world),world,request,generation);
+        this(new ReflectiveAccess(player,world,false),world,request,generation);
     }
     NativeConfigurationWindow(Access access,Object world,ConfigurationRead.Request request,long generation) {
         this(access,world,request,generation,null,null,0,null);
@@ -191,12 +191,12 @@ final class NativeConfigurationWindow {
             CatalystRouteBindings.Stage stage,CatalystLedger.Debt permit,BooleanSupplier authorized)
             throws ReflectiveOperationException {
         if(stage==null||!stage.permits(permit)){throw failure("所选物品没有已验证的催化剂槽");}
-        return new NativeConfigurationWindow(new ReflectiveAccess(player,world),world,request,generation,
+        return new NativeConfigurationWindow(new ReflectiveAccess(player,world,true),world,request,generation,
                 permit.slot,permit.identity,permit.amount,authorized);
     }
     static NativeConfigurationWindow forInputCleanup(Object player,Object world,ConfigurationRead.Request request,long generation,
             Endpoint endpoint,String identity,int quantity,BooleanSupplier authorized)throws ReflectiveOperationException {
-        return new NativeConfigurationWindow(new ReflectiveAccess(player,world),world,request,generation,
+        return new NativeConfigurationWindow(new ReflectiveAccess(player,world,true),world,request,generation,
                 endpoint,identity,quantity,authorized);
     }
     NativeCatalystSlot bindCatalystSlot(Object player,java.util.function.Predicate<Ticket> clientConfirmed)throws Exception {
@@ -247,10 +247,10 @@ final class NativeConfigurationWindow {
             if(access.validate(request)!=tile){throw failure("开窗新读期间物理对象已改变");}preflight();
             if(!automation&&!request.catalystConfiguration&&access.manualOpen(request,tile)){publish(State.WAITING,"");return;}
             if(request.nativeSlotWindow){
-                access.checkActivation(request,automation);
+                access.checkActivation(request);
                 if(access.validate(request)!=tile){throw failure("交互回调期间机器已改变");}
                 validateCatalystMachine();
-                if(!automation){access.verifyActivation(request);}
+                access.verifyActivation(request);
                 preflight();
             }
             nativeOpenAttempted=true;
@@ -514,14 +514,14 @@ final class NativeConfigurationWindow {
         entry.invoke(meta,player);
     }
 
-    /** 双端快捷栏已满时复用单人的权限与开窗检查。绝不调用玩家持有物品的使用逻辑。 */
+    /** 双端自动任务和手动配置快捷栏已满时复用单人的权限与开窗检查。绝不调用玩家持有物品的使用逻辑。 */
     static int openRemote(Object player,Object world,RemoteOpening.Request target)throws Exception {
         int x=target.x,y=target.y,z=target.z,d=target.dimension;
-        ReflectiveAccess access=new ReflectiveAccess(player,world);
+        ReflectiveAccess access=new ReflectiveAccess(player,world,target.task);
         Object defaults=access.defaultContainer();
         if(access.world()!=world||integer(value(player,"dimension","field_71093_bK"))!=d
                 ||Boolean.TRUE.equals(value(player,"isDead","field_70128_L"))
-                ||!InteractionReach.canReach(player,x,y,z)||!access.canUsePosition(x,y,z)
+                ||!access.reachable(x,y,z)||!access.canUsePosition(x,y,z)
                 ||access.currentContainer()!=defaults||!access.cursorEmpty()||!access.clean(defaults)){return 0;}
         Object block=coords(world,x,y,z,"getBlock","func_147439_a");
         Object tile=coords(world,x,y,z,"getTileEntity","func_147438_o");
@@ -548,7 +548,7 @@ final class NativeConfigurationWindow {
                 if(observed==null||pass>0&&owner!=observed||pair==null&&observed!=tile){return 0;}
                 owner=observed;
             }
-            if(pass==0){access.checkActivation(request,false);}
+            if(pass==0){access.checkActivation(request);}
         }
         access.verifyActivation(request);
         if(access.activationTile!=tile||access.activationBlock!=block||access.currentContainer()!=defaults
@@ -589,7 +589,9 @@ final class NativeConfigurationWindow {
         private GenericInventoryPort.Layout readLayout;
         private Boolean fluidInput;
         private VanillaDoubleChest openedPair;
-        ReflectiveAccess(Object player,Object world)throws ReflectiveOperationException {
+        private final boolean task;
+        ReflectiveAccess(Object player,Object world,boolean task)throws ReflectiveOperationException {
+            this.task=task;
             playerType=Class.forName("net.minecraft.entity.player.EntityPlayer");
             serverPlayerType=Class.forName("net.minecraft.entity.player.EntityPlayerMP");
             if(player==null||player.getClass()!=serverPlayerType||world==null){throw failure("原生配置仅认证真实标准服务端玩家");}
@@ -648,9 +650,12 @@ final class NativeConfigurationWindow {
             Object selected=dragSlots.get(container);
             return selected!=null&&selected.getClass()==HashSet.class&&((HashSet<?>)selected).isEmpty();
         }
+        private boolean reachable(int x,int y,int z){
+            return task?InteractionReach.canReach(player,x,y,z):InteractionReach.canSee(player,x,y,z);
+        }
         private boolean reachable(ConfigurationRead.Request request){
-            if(request.expectedDoubleChest==null){return InteractionReach.canReach(player,request.x,request.y,request.z);}
-            return InteractionReach.canReach(player,request.expectedDoubleChest);
+            if(request.expectedDoubleChest==null){return reachable(request.x,request.y,request.z);}
+            return task?InteractionReach.canReach(player,request.expectedDoubleChest):InteractionReach.canSee(player,request.expectedDoubleChest);
         }
         private boolean canUsePosition(int x,int y,int z)throws Exception {
             return Boolean.TRUE.equals(coords(expectedWorld,x,y,z,"blockExists","func_72899_e"))
@@ -678,6 +683,7 @@ final class NativeConfigurationWindow {
                     ||uuid==null||uuid.getClass()!=UUID.class||!request.playerUuid.equals(uuid.toString())){
                 throw failure("原生配置窗口玩家或世界身份已变化");
             }
+            if(!task&&!reachable(request)){throw failure("当前位置看不到目标或超出原生交互距离");}
             if(request.nativeSlotWindow&&!canUsePosition(request.x,request.y,request.z)){
                 throw failure("所选方块已卸载或领地不允许玩家使用");
             }
@@ -701,7 +707,7 @@ final class NativeConfigurationWindow {
             }
             Object tile=coords(expectedWorld,request.x,request.y,request.z,"getTileEntity","func_147438_o");
             Class<?> expected=furnace?furnaceType:chestType;
-            if(tile==null||tile.getClass()!=expected||!reachable(request)
+            if(tile==null||tile.getClass()!=expected
                     ||value(tile,"worldObj","field_145850_b")!=expectedWorld
                     ||integer(value(tile,"xCoord","field_145851_c"))!=request.x||integer(value(tile,"yCoord","field_145848_d"))!=request.y
                     ||integer(value(tile,"zCoord","field_145849_e"))!=request.z
@@ -782,26 +788,28 @@ final class NativeConfigurationWindow {
         private InteractionReach.Hit activation;
         private Object activationTile,activationBlock;
         private int activationX,activationZ;
-        @Override public void checkActivation(ConfigurationRead.Request request,boolean automation)throws Exception {
+        private InteractionReach.Hit activationHit(ConfigurationRead.Request request)throws ReflectiveOperationException {
+            java.util.function.IntPredicate allowed=RemoteGt.clickableFaces(activationTile);
+            return task?InteractionReach.taskHit(player,activationX,request.y,activationZ,allowed)
+                    :InteractionReach.serverHit(player,activationX,request.y,activationZ,allowed);
+        }
+        @Override public void checkActivation(ConfigurationRead.Request request)throws Exception {
             activationX=request.x;activationZ=request.z;
-            int side=Math.max(0,request.side);
-            if(!automation){
-                // 授权端口仍由请求和原生槽位决定。双箱只允许改用同一已核验箱体的另一半。
-                if(!Boolean.TRUE.equals(coords(expectedWorld,request.x,request.y,request.z,"blockExists","func_72899_e"))){
-                    throw failure("所选方块已卸载");
-                }
-                activationTile=coords(expectedWorld,request.x,request.y,request.z,"getTileEntity","func_147438_o");
-                activationBlock=coords(expectedWorld,request.x,request.y,request.z,"getBlock","func_147439_a");
-                activation=InteractionReach.serverHit(player,activationX,request.y,activationZ,RemoteGt.clickableFaces(activationTile));
-                if(activation==null&&request.expectedDoubleChest!=null&&openedPair!=null){
-                    Endpoint first=openedPair.half(false);
-                    Endpoint other=first.x==request.x&&first.z==request.z?openedPair.half(true):first;
-                    activationX=other.x;activationZ=other.z;
-                    activation=InteractionReach.serverHit(player,activationX,request.y,activationZ);
-                }
-                if(activation==null){throw failure("当前位置看不到目标或超出原生交互距离");}
-                side=activation.side;
+            // 授权端口仍由请求和原生槽位决定。双箱只允许改用同一已核验箱体的另一半。
+            if(!Boolean.TRUE.equals(coords(expectedWorld,request.x,request.y,request.z,"blockExists","func_72899_e"))){
+                throw failure("所选方块已卸载");
             }
+            activationTile=coords(expectedWorld,request.x,request.y,request.z,"getTileEntity","func_147438_o");
+            activationBlock=coords(expectedWorld,request.x,request.y,request.z,"getBlock","func_147439_a");
+            activation=activationHit(request);
+            if(activation==null&&request.expectedDoubleChest!=null&&openedPair!=null){
+                Endpoint first=openedPair.half(false);
+                Endpoint other=first.x==request.x&&first.z==request.z?openedPair.half(true):first;
+                activationX=other.x;activationZ=other.z;
+                activation=activationHit(request);
+            }
+            if(activation==null){throw failure(task?"原生距离内没有允许开窗的面":"当前位置看不到目标或超出原生交互距离");}
+            int side=activation.side;
             // 与原生右键相同，只在实际打开前发一次 Forge 交互事件；领地等监听器可以拒绝。
             Class<?> action=Class.forName("net.minecraftforge.event.entity.player.PlayerInteractEvent$Action");
             Object event=Class.forName("net.minecraftforge.event.ForgeEventFactory").getMethod("onPlayerInteract",playerType,action,
@@ -814,8 +822,7 @@ final class NativeConfigurationWindow {
             }
         }
         @Override public void verifyActivation(ConfigurationRead.Request request)throws Exception {
-            if(activation==null||!activation.sameHit(InteractionReach.serverHit(player,activationX,request.y,activationZ,
-                    RemoteGt.clickableFaces(activationTile)))||world()!=expectedWorld
+            if(activation==null||!activation.sameHit(activationHit(request))||world()!=expectedWorld
                     ||!Boolean.TRUE.equals(coords(expectedWorld,request.x,request.y,request.z,"blockExists","func_72899_e"))
                     ||activationBlock!=coords(expectedWorld,request.x,request.y,request.z,"getBlock","func_147439_a")
                     ||activationTile!=coords(expectedWorld,request.x,request.y,request.z,"getTileEntity","func_147438_o")

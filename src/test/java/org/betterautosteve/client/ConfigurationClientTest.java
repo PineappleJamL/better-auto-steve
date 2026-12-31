@@ -41,11 +41,11 @@ public final class ConfigurationClientTest {
         check(!ConfigurationClient.samePlayerTarget(new int[]{7,4,64,-5,2},selected),"重新选槽不能选另一台机器");
         world.loaded=true;
         Game game=new Game(player);
-        check(org.betterautosteve.inventory.InteractionReach.canReachClient(game,player,3,64,-5),"原生可触及近面，中心距超过3.5格也可绑定");
+        check(org.betterautosteve.inventory.InteractionReach.canSeeClient(game,player,3,64,-5),"原生可触及近面，中心距超过3.5格也可绑定");
         game.range=3.9;
-        check(!org.betterautosteve.inventory.InteractionReach.canReachClient(game,player,3,64,-5),"缩短原生距离后立即拒绝");
+        check(!org.betterautosteve.inventory.InteractionReach.canSeeClient(game,player,3,64,-5),"缩短原生距离后立即拒绝");
         game.range=5;world.occluded=true;
-        check(!org.betterautosteve.inventory.InteractionReach.canReachClient(game,player,3,64,-5),"射线被挡时不可绑定");
+        check(!org.betterautosteve.inventory.InteractionReach.canSeeClient(game,player,3,64,-5),"射线被挡时不可绑定");
         check(ConfigurationClient.playerConfigurationWorld(ConfigurationSession.Phase.PLAYER,TreeConfigurationFlow.Phase.WORLD,null),"本体选点期间拦住原生点击");
         check(ConfigurationClient.playerConfigurationWorld(ConfigurationSession.Phase.PLAYER,TreeConfigurationFlow.Phase.GRAPH,null),"原生窗口关闭到关系图恢复之间继续拦点击");
         check(!ConfigurationClient.playerConfigurationWorld(ConfigurationSession.Phase.PLAYER,TreeConfigurationFlow.Phase.GRAPH,new Object()),"已有配置界面时由界面处理点击");

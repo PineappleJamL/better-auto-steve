@@ -12,6 +12,7 @@ public final class BoundedWalkingNavigatorTest {
     private BoundedWalkingNavigatorTest() {}
     public static void main(String[] args) throws Exception {
         taskDisplacement();
+        justOutsideReach();
         serverRejectedStanceRequiresAlternateGoal();
         flatSearchCost();
         check(BoundedWalkingNavigator.isKnownWalkingSurface("minecraft:iron_block")
@@ -214,14 +215,51 @@ public final class BoundedWalkingNavigatorTest {
         for(boolean occluded:new boolean[]{false,true}){
             ground=new Fake();ground.floor="minecraft:iron_block";ground.x=4.5;
             WalkingReachFixture world=new WalkingReachFixture(8,4,0);ground.world=world;
+            world.blocked=occluded;
             nav=new BoundedWalkingNavigator(ground);
             nav.requestForBlocks(0,Collections.singletonList(new int[]{5,4,0}),"pushed",targets,4.5,1.62,4.5,.5);
-            for(int tick=0;tick<50&&!ground.forward;tick++){nav.tick();}
-            world.blocked=occluded;
-            for(int tick=0;tick<6;tick++){ground.x-=.002;nav.tick();}
-            check(occluded?"WALKING".equals(nav.status().get("phase")):
-                    "ARRIVED".equals(nav.status().get("phase"))&&!ground.forward,"持续推离时及时核实实际触及且保留视线 "+nav.status());
+            check("ARRIVED".equals(nav.status().get("phase"))&&ground.presses==0,
+                    "自动任务起点已入距时无需寻找视线或走到预选格 "+nav.status());
         }
+        ground=new Fake();ground.floor="minecraft:iron_block";ground.x=3.5;
+        WalkingReachFixture wall=new WalkingReachFixture(8,4,0);wall.blocked=true;ground.world=wall;
+        nav=new BoundedWalkingNavigator(ground);
+        nav.requestForBlocks(0,Collections.singletonList(new int[]{4,4,0}),"wall",targets,4.5,1.62,ground.x,ground.z);
+        for(int tick=0;tick<50&&!ground.forward;tick++){nav.tick();}
+        check(ground.forward,"隔墙且眼高造成距离稍超限，仍要正常接近 "+nav.status());
+        ground.x=3.55;nav.tick();
+        check("ARRIVED".equals(nav.status().get("phase"))&&!ground.forward&&ground.releaseCalls==1,
+                "隔墙真实入距的首刻释放移动，不要求走到格心 "+nav.status());
+        ground=new Fake();ground.floor="minecraft:iron_block";ground.x=4.4;ground.world=wall;
+        ground.allowed.add("4:0");ground.allowed.add("5:0");
+        nav=new BoundedWalkingNavigator(ground);
+        nav.requestForBlocks(0,java.util.Arrays.asList(new int[]{4,4,0},new int[]{5,4,0}),"cover",targets,
+                4.5,1.62,ground.x,ground.z,false,1<<5);
+        for(int tick=0;tick<50&&!ground.forward;tick++){nav.tick();}
+        check(ground.forward,"近面被封，允许开窗的远面尚未入距，继续靠近 "+nav.status());
+        ground.x=4.6;nav.tick();
+        check("ARRIVED".equals(nav.status().get("phase"))&&!ground.forward,"允许开窗的远面入距后停止 "+nav.status());
+        for(boolean grounded:new boolean[]{false,true}){
+            ground=new Fake();ground.floor="minecraft:iron_block";ground.x=4.5;ground.world=wall;
+            ground.grounded=grounded;
+            if(grounded){ground.blocked.add("4:0");}
+            nav=new BoundedWalkingNavigator(ground);
+            nav.requestForBlocks(0,Collections.singletonList(new int[]{5,4,0}),"unsafe",targets,4.5,1.62,ground.x,ground.z);
+            nav.tick();
+            check("BLOCKED".equals(nav.status().get("phase"))&&!ground.forward,
+                    "入距也不能在空中或不安全的落脚点报告到站 "+nav.status());
+        }
+    }
+    private static void justOutsideReach(){
+        Fake ground=new Fake();ground.floor="minecraft:iron_block";ground.x=3.49;ground.allowed.add("3:0");
+        WalkingReachFixture wall=new WalkingReachFixture(8,5,0);wall.blocked=true;ground.world=wall;
+        List<TaskConfiguration.Endpoint> targets=Collections.singletonList(
+                TaskConfiguration.Endpoint.inventory("workspace",0,8,5,0,27,0,-1));
+        BoundedWalkingNavigator nav=new BoundedWalkingNavigator(ground);
+        nav.requestForBlocks(0,Collections.singletonList(new int[]{3,4,0}),"edge",targets,4.5,1.62,ground.x,ground.z);
+        run(nav,ground,100);
+        check("ARRIVED".equals(nav.status().get("phase"))&&ground.x>=3.5&&ground.presses==1&&!ground.forward
+                &&!ground.unsafeMove,"距离仅差 0.01 格时仍向安全格心迈步，不放弃唯一站位 "+nav.status());
     }
     private static void serverRejectedStanceRequiresAlternateGoal(){
         Fake ground=new Fake();
@@ -261,8 +299,8 @@ public final class BoundedWalkingNavigatorTest {
             BoundedWalkingNavigator navigator=new BoundedWalkingNavigator(ground);
             navigator.requestForBlocks(0,goals,"aisle",targets,4.5,1.62,ground.x,ground.z);
             run(navigator,ground,200);
-            check("ARRIVED".equals(navigator.status().get("phase"))&&Math.abs(ground.x-(edgeOnly?4.5:5.5))<=.15
-                    &&!ground.forward,"连续站位优先保留相邻操作空间，只有临界站位时仍能到达 "+navigator.status());
+            check("ARRIVED".equals(navigator.status().get("phase"))&&ground.x>=3.54&&ground.x<4
+                    &&!ground.forward,"真实入距即停，不为相邻操作余量额外行走 "+navigator.status());
         }
     }
     private static void obstructedBlockApproach(){

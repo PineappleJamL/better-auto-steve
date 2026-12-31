@@ -58,6 +58,21 @@ public final class InteractionReachTest {
         public Manager playerController=new Manager();
     }
     public static void main(String[] args)throws ReflectiveOperationException {
+        Player behind=new Player();
+        behind.worldObj.blocked=true;
+        check(InteractionReach.canReach(behind,5,65,0)&&behind.worldObj.rays==0,"隔墙近面在距离内，物流不请求射线");
+        check(InteractionReach.canReachFrom(behind.worldObj,8.5,65.625,23.5,4.5,8,66,19),"高处仓储被挡也可到站");
+        check(!InteractionReach.canReachFrom(behind.worldObj,8.5,65.625,24.5,4.5,8,66,19),"隔墙不放宽斜距");
+        check(!InteractionReach.visibleFrom(behind.worldObj,.5,65.625,.5,4.5,5,65,0),"手动配置仍须可见");
+        InteractionReach.Hit face=InteractionReach.taskHit(behind,5,65,0,null);
+        check(face!=null&&face.side==4&&face.x==5&&face.y==65.625,"权限事件落在原目标近面");
+        check(InteractionReach.taskHit(behind,5,65,0,side->side==5)==null,"远侧面不能超出半径");
+        check(InteractionReach.taskHit(behind,5,65,0,side->false)==null,"不放宽原生开窗封面");
+        behind.theItemInWorldManager.range=6;
+        check(InteractionReach.taskHit(behind,5,65,0,side->side==5).side==5,"范围内只选允许面");
+        check(InteractionReach.taskHit(behind,5,65,0,side->{behind.posX+=.1;return true;})==null,"筛选面后复核玩家位置");
+        behind.worldObj.loaded=false;
+        check(InteractionReach.taskHit(behind,5,65,0,null)==null,"目标区块未加载时拒绝");
         Player player=new Player();
         check(InteractionReach.range(player)==4.5,"Forge 生存控制器扣除半格");
         player.posX=.25;
@@ -68,10 +83,11 @@ public final class InteractionReachTest {
         check(InteractionReach.canReach(player,5,65,0),"眼睛到近面正好 4.5 格，超过旧中心门槛也允许");
         org.betterautosteve.task.TaskConfiguration.Endpoint pair=
                 org.betterautosteve.task.TaskConfiguration.Endpoint.doubleChest("world",0,4,65,0,1,0);
-        check(InteractionReach.canReach(player,pair),"双箱仅第二半可见时允许核验两半权限");
-        check(!InteractionReach.canReach(player,4,65,0),"单箱不能借用相邻方块的触及");
+        check(InteractionReach.canSee(player,pair),"双箱仅第二半可见时允许核验两半权限");
+        check(!InteractionReach.canSee(player,4,65,0),"单箱不能借用相邻方块的触及");
         player.worldObj.blocked=true;
-        check(!InteractionReach.canReach(player,pair),"双箱两半均被遮挡时不可访问");
+        check(!InteractionReach.canSee(player,pair),"双箱两半均被遮挡时不可访问");
+        check(InteractionReach.canReach(player,pair),"双箱遮挡不影响自动任务距离");
         player.worldObj.blocked=false;
         check(InteractionReach.canReachFrom(player.worldObj,.5,65.625,.5,4.5,5,65,0),"导航可从候选眼位测试");
         check(!InteractionReach.canReachFrom(player.worldObj,.5,65.625,.5,-5,5,65,0),"导航拒绝负范围");
@@ -83,20 +99,20 @@ public final class InteractionReachTest {
         player.posX=.5;player.theItemInWorldManager=new Manager();
         check(!pose.unchanged(player),"核验后控制器替换则终止");
         player.theItemInWorldManager.range=5.5;player.worldObj.slit=true;
-        check(InteractionReach.canReach(player,5,65,0),"准星通过狭缝直接命中时，不因中心和角被挡而拒绝");
+        check(InteractionReach.canSee(player,5,65,0),"准星通过狭缝直接命中时，不因中心和角被挡而拒绝");
         player.worldObj.slit=false;
         player.worldObj.onTrace=()->player.theItemInWorldManager=new Manager();
         player.theItemInWorldManager.range=5;
-        check(!InteractionReach.canReach(player,5,65,0),"射线回调更换等距控制器也须拒绝");
+        check(!InteractionReach.canSee(player,5,65,0),"射线回调更换等距控制器也须拒绝");
         player.worldObj.onTrace=null;
         player.theItemInWorldManager.range=4.99;
         check(!InteractionReach.canReach(player,5,65,0),"实际触及不足时不借用旧许可");
         player.theItemInWorldManager.range=7;player.posX=-1.5;
         check(InteractionReach.canReach(player,5,65,0),"扩展触及距离立即生效");
         player.worldObj.blocked=true;
-        check(!InteractionReach.canReach(player,5,65,0),"遮挡时不能越过首个命中方块");
+        check(!InteractionReach.canSee(player,5,65,0),"遮挡时不能越过首个命中方块");
         player.worldObj.blocked=false;player.worldObj.miss=true;
-        check(!InteractionReach.canReach(player,5,65,0),"MISS 不能伪装成方块命中");
+        check(!InteractionReach.canSee(player,5,65,0),"MISS 不能伪装成方块命中");
         player.worldObj.miss=false;player.worldObj.loaded=false;
         int before=player.worldObj.rays;
         check(!InteractionReach.canReach(player,5,65,0)&&player.worldObj.rays==before,"未加载不调用原生射线");
@@ -108,13 +124,14 @@ public final class InteractionReachTest {
         Game game=new Game();game.playerController.range=4.5;game.theWorld.isRemote=true;game.thePlayer.posY=65.625;
         check(InteractionReach.canReachClient(game,game.thePlayer,5,65,0),"客户端使用实际射线原点，不重复加眼高");
         game.playerController.range=5;game.theWorld.mutate=true;game.theWorld.slit=true;
-        check(InteractionReach.canReachClient(game,game.thePlayer,5,65,0),"真实准星仍可通过狭缝");
+        check(InteractionReach.canSeeClient(game,game.thePlayer,5,65,0),"真实准星仍可通过狭缝");
         InteractionReach.Hit hit=InteractionReach.clientHit(game,game.thePlayer,5,65,0,-1);
         check(hit!=null&&hit.side==4&&hit.x==5&&Math.abs(hit.y-65.2875)<.0001,"起点被原生射线修改后仍从眼位选取真实命中点");
         check(InteractionReach.clientHit(game,game.thePlayer,5,65,0,1)==null,"已授权运行端口仍受显式侧面限制");
         check(InteractionReach.clientHit(game,game.thePlayer,5,65,0,4)!=null,"原授权面从同一准星命中");
         game.theWorld.blocked=true;
         check(InteractionReach.clientHit(game,game.thePlayer,5,65,0,-1)==null,"遮挡不可开窗");
+        check(InteractionReach.canReachClient(game,game.thePlayer,5,65,0)&&!InteractionReach.canSeeClient(game,game.thePlayer,5,65,0),"自动与手动分开");
         game.theWorld.blocked=false;game.theWorld.loaded=false;
         int count=game.theWorld.rays;
         check(InteractionReach.clientHit(game,game.thePlayer,5,65,0,-1)==null&&game.theWorld.rays==count,"未加载不发射线");

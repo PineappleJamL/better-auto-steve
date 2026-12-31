@@ -639,24 +639,25 @@ public final class SerialFreshStartHostTest {
         for(int scenario=0;scenario<3;scenario++){
             boolean recovers=scenario==0, moving=scenario==2;
             try(Fixture f=new Fixture()){
-                f.player.posX=6.5;f.player.posY=4;f.player.posZ=.5;
+                f.player.posX=.5;f.player.posY=4;f.player.posZ=.5;
                 f.player.worldObj.blocked=true;
                 List<Endpoint> target=Collections.singletonList(Endpoint.inventory("world",0,9,4,0,8,0,1));
                 Class<?>[] signature={List.class,String.class};
                 Constructor<?> feedback=Class.forName(TaskRuntimeHost.class.getName()+"$WalkFeedback")
                         .getDeclaredConstructor(String.class,Map.class);
                 feedback.setAccessible(true);
-                check(!Boolean.TRUE.equals(invoke(f.host,"approachWorkspace",signature,target,"episode")),"静态遮挡不放行");
+                check(!Boolean.TRUE.equals(invoke(f.host,"approachWorkspace",signature,target,"episode")),"服务端仍在范围外时不放行");
                 for(int retry=0;retry<4;retry++){
                     Object request=get(f.host,"walkRequest");
                     double rejectedX=6.5+retry;
-                    f.player.posX=rejectedX;
+                    // 客户端已报到，服务端仍在远处。
+                    f.player.posX=.5;
                     set(f.host,"walkFeedback",feedback.newInstance(get(request,"id"),data("phase","ARRIVED","ownsForward",false,
                             "clientPosition",Arrays.asList(rejectedX,4D,.5))));
                     long now=20L*retry+1;
                     for(long tick=now;tick<now+3;tick++){
                         set(f.host,"serverObservationSequence",tick);
-                        if(moving){f.player.posX=rejectedX+.01*(tick-now);}
+                        if(moving){f.player.posX=.5+.01*(tick-now);}
                         check(Boolean.FALSE.equals(invoke(f.host,"approachWorkspace",signature,target,"episode"))
                                 &&get(f.host,"walkRequest")==request,"前三刻只确认同一请求的服务端位置");
                     }
@@ -665,7 +666,7 @@ public final class SerialFreshStartHostTest {
                         try{invoke(f.host,"approachWorkspace",signature,target,"episode");
                             throw new AssertionError("不得无限更换站位");}
                         catch(IllegalStateException stopped){
-                            check(stopped.getMessage().contains("服务端真实距离")&&stopped.getMessage().contains("9:4:0"),
+                            check(stopped.getMessage().contains("服务端未确认到站距离")&&stopped.getMessage().contains("9:4:0"),
                                     "耗尽后报告实际站点和原服务端核验原因");
                         }
                         break;
@@ -685,17 +686,17 @@ public final class SerialFreshStartHostTest {
                     if(recovers){
                         check(Boolean.FALSE.equals(invoke(f.host,"approachWorkspace",signature,target,"episode")),
                                 "上一请求ARRIVED回执不能放行");
-                        f.player.posX=7.5;f.player.worldObj.blocked=false;
+                        f.player.posX=7.5;
                         set(f.host,"walkFeedback",feedback.newInstance(get(next,"id"),data("phase","ARRIVED","ownsForward",false)));
                         check(Boolean.TRUE.equals(invoke(f.host,"approachWorkspace",signature,target,"episode")),
-                                "替代站位经服务端核验后自动恢复");
+                                "隔墙的替代站位经服务端核验后自动恢复");
                         break;
                     }
                 }
             }
         }
         try(Fixture f=new Fixture()){
-            f.player.posX=6.5;f.player.posY=4;f.player.posZ=.5;
+            f.player.posX=.5;f.player.posY=4;f.player.posZ=.5;
             f.player.worldObj.blocked=true;
             List<Endpoint> target=Collections.singletonList(Endpoint.inventory("world",0,9,4,0,8,0,1));
             Class<?>[] signature={List.class,String.class};

@@ -19,8 +19,8 @@ import java.nio.charset.StandardCharsets;
 
 /** 双端库存与近距物流。准备只核实目标，提交仅消费同一会话的一次许可。 */
 public final class RemoteProtocol {
-    public static final int VERSION=7;
-    public static final String CHANNEL="bas-stock-v7";
+    public static final int VERSION=8;
+    public static final String CHANNEL="bas-stock-v8";
     private static final class Channel { static final SimpleNetworkWrapper VALUE=NetworkRegistry.INSTANCE.newSimpleChannel(CHANNEL); }
     public static SimpleNetworkWrapper network(){return Channel.VALUE;}
     public interface Receiver {void accept(Object handler,IMessage message);}

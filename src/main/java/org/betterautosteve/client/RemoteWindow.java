@@ -22,7 +22,7 @@ final class RemoteWindow {
     private static final int MAX_WAIT=200;
     private final Object mc;
     private Object player,world,bag,originalScreen,block,tile,screen,container;
-    private int x,y,z,requestedSide,side,id,ticks,settle;
+    private int x,y,z,taskKind,side,id,ticks,settle;
     private boolean pending,acknowledged;
     private RemoteWindowSync sync;
     private RemoteOpening.Request opening;
@@ -141,25 +141,37 @@ final class RemoteWindow {
         if(request==null||(request.item==null)==(request.fluid==null)){
             throw new IllegalArgumentException("联机窗口缺少唯一物品或流体端点");
         }
-        expectedItem=request.item;
-        catalystOperation=request.kind==RemoteOp.Kind.INSTALL||request.kind==RemoteOp.Kind.RETURN;
-        // 催化剂绑定的是机器的实体输入槽。开窗按当前可见面和封面许可，槽位仍逐次核对原绑定。
-        int face=catalystOperation?-1:request.item!=null?request.item.side:request.fluid.side;
-        return open(request.x(),request.y(),request.z(),face);
-    }
-
-    // 配置阶段的开窗方向由当前可触及面决定。执行阶段仍严格使用任务已授权的端口。
-    Frame openConfiguration(ConfigurationRead.Request request)throws Exception {
-        return open(request.x,request.y,request.z,-1);
-    }
-
-    private Frame open(int x,int y,int z,int requested)throws Exception {
+        int kind=taskKind(request);
         if(!active()){
-            this.x=x;this.y=y;this.z=z;requestedSide=requested;
+            expectedItem=request.item;
+            catalystOperation=request.kind==RemoteOp.Kind.INSTALL||request.kind==RemoteOp.Kind.RETURN;
+        }
+        return open(request.x(),request.y(),request.z(),kind);
+    }
+
+    static int taskKind(RemoteOp request){
+        switch(request.kind){
+            case CRAFT:return RemoteOpening.BENCH;
+            case INSTALL:case RETURN:case CIRCUIT:return RemoteOpening.GT;
+            default:throw new IllegalStateException("该操作无需打开原生窗口");
+        }
+    }
+
+    Frame openConfiguration(ConfigurationRead.Request request)throws Exception {
+        return open(request.x,request.y,request.z,0);
+    }
+
+    static boolean reachable(Object game,Object actor,int x,int y,int z,int taskKind){
+        return taskKind==0?InteractionReach.canSeeClient(game,actor,x,y,z):InteractionReach.canReachClient(game,actor,x,y,z);
+    }
+
+    private Frame open(int x,int y,int z,int kind)throws Exception {
+        if(!active()){
+            this.x=x;this.y=y;this.z=z;taskKind=kind;
             try{request();}catch(Exception|LinkageError e){abandon();throw e;}
             return null;
         }
-        if(this.x!=x||this.y!=y||this.z!=z||requestedSide!=requested){throw new IllegalStateException("上次窗口尚未关闭");}
+        if(this.x!=x||this.y!=y||this.z!=z||taskKind!=kind){throw new IllegalStateException("上次窗口尚未关闭");}
         if(screen!=null){return frame();}
         verifyTarget();
         waitTick("未收到服务器窗口及完整槽位同步，可能无权限或容器不支持");
@@ -200,7 +212,7 @@ final class RemoteWindow {
         }
         bag=field(player,"inventory","field_71071_by");
         requireEmptyCursor();
-        if(!InteractionReach.canReachClient(mc,player,x,y,z)){throw new IllegalStateException("玩家尚未到达目标的可触及位置");}
+        if(!reachable(mc,player,x,y,z,taskKind)){throw new IllegalStateException("玩家尚未到达目标的可触及位置");}
         block=at("getBlock","func_147439_a");tile=at("getTileEntity","func_147438_o");
         verifyChestBinding();
         Object handler=read(mc,"getNetHandler","func_147114_u");
@@ -208,30 +220,33 @@ final class RemoteWindow {
         sync=new RemoteWindowSync();
         sync.attach(field(manager,"channel","field_150746_k"));
         Object controller=controller();
-        Method use=method(controller.getClass(),new Class<?>[]{playerType(),Class.forName("net.minecraft.world.World"),
-                Class.forName("net.minecraft.item.ItemStack"),int.class,int.class,int.class,int.class,Class.forName("net.minecraft.util.Vec3")},
-                "onPlayerRightClick","func_78760_a");
         Field current=ConfigurationClient.NativeUi.field(bag.getClass(),"currentItem","field_70461_c");
         int selected=current.getInt(bag),empty=emptyHandSlot(rawBag(),selected);
-        if(empty<0){
+        if(taskKind!=0||empty<0){
             int kind=RemoteOpening.kind(world,block,tile,x,y,z);
+            if(taskKind!=0&&kind!=taskKind){throw new IllegalStateException("任务目标与原生窗口类型不符");}
             if(kind==0){throw new IllegalStateException("打开原生界面需要空手，请腾出一个快捷栏位置");}
-            InteractionReach.Hit hit=InteractionReach.clientHit(mc,player,x,y,z,requestedSide,RemoteGt.clickableFaces(tile));
+            // 自动任务由服务端按实际距离和封面权限开窗，不切换手持物，也不发送穿墙右键。
+            InteractionReach.Hit hit=taskKind==0?InteractionReach.clientHit(mc,player,x,y,z,-1,RemoteGt.clickableFaces(tile)):null;
             verifyIdentity();requireEmptyCursor();
-            if(hit==null||!hit.sameClientPosition(player)||controller()!=controller||currentScreen()!=originalScreen
+            boolean inRange=taskKind==0?hit!=null&&hit.sameClientPosition(player):InteractionReach.canReachClient(mc,player,x,y,z);
+            if(!inRange||controller()!=controller||currentScreen()!=originalScreen
                     ||currentContainer()!=field(player,"inventoryContainer","field_71069_bz")
                     ||field(player,"inventory","field_71071_by")!=bag||current.getInt(bag)!=selected){
                 throw new IllegalStateException("开窗前玩家、窗口或实际触及范围已变化");
             }
-            side=hit.side;
-            opening=new RemoteOpening.Request((Integer)field(player,"dimension","field_71093_bK"),x,y,z,kind);
+            side=hit==null?-1:hit.side;
+            opening=new RemoteOpening.Request((Integer)field(player,"dimension","field_71093_bK"),x,y,z,kind,taskKind!=0);
             RemoteProtocolClient.open(opening);
             return;
         }
+        Method use=method(controller.getClass(),new Class<?>[]{playerType(),Class.forName("net.minecraft.world.World"),
+                Class.forName("net.minecraft.item.ItemStack"),int.class,int.class,int.class,int.class,Class.forName("net.minecraft.util.Vec3")},
+                "onPlayerRightClick","func_78760_a");
         try{
             if(empty!=selected){current.setInt(bag,empty);}
             if(read(player,"getHeldItem","func_70694_bm")!=null){throw new IllegalStateException("打开前手持物品发生变化");}
-            InteractionReach.Hit hit=InteractionReach.clientHit(mc,player,x,y,z,requestedSide,RemoteGt.clickableFaces(tile));
+            InteractionReach.Hit hit=InteractionReach.clientHit(mc,player,x,y,z,-1,RemoteGt.clickableFaces(tile));
             if(hit==null){throw new IllegalStateException("当前位置看不到目标的授权面或超出原生交互距离");}
             verifyIdentity();
             requireEmptyCursor();
@@ -416,7 +431,7 @@ final class RemoteWindow {
         if(sync!=null){sync.detach();}
         sync=null;player=world=bag=originalScreen=block=tile=screen=container=null;
         previous=null;pending=acknowledged=false;id=ticks=settle=0;expectedItem=null;expectedChest=null;
-        catalystOperation=false;catalystLayout=null;
+        catalystOperation=false;catalystLayout=null;taskKind=0;
     }
     private void verifyWindow()throws ReflectiveOperationException {
         verifyTarget();
@@ -426,7 +441,7 @@ final class RemoteWindow {
         }
     }
     private void verifyTarget()throws ReflectiveOperationException {
-        if(!InteractionReach.canReachClient(mc,player,x,y,z)){throw new IllegalStateException("玩家、世界、目标方块或可触及范围发生变化");}
+        if(!reachable(mc,player,x,y,z,taskKind)){throw new IllegalStateException("玩家、世界、目标方块或可触及范围发生变化");}
         verifyIdentity();
     }
     private void verifyIdentity()throws ReflectiveOperationException {

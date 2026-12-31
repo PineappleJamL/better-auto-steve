@@ -668,22 +668,22 @@ public final class GenericInventoryLogisticsTest {
             for(int i=0;i<100&&frame.poll()==null;i++){f.player.posX+=.02;}
             check(frame.completedFrame().values.size()==size&&f.sets+f.decrements==0,"移动中完整库存观察按原规模只读完成");
         }
-        for(String change:new String[]{"range","blocked","permission","inventory","controller"}){
+        for(String change:new String[]{"range","unloaded","permission","inventory","controller"}){
             MovingAccess f=new MovingAccess(54);
             InventoryLogisticsAdapter actor=adapter(f);
             List<TaskRuntime.Slot> rows=movingRows(f);
             check(actor.pollCraftStockAllowed(rows)==null,"首片保持未发布");
             f.player.posX+="range".equals(change)?-1:.01;
-            f.player.worldObj.blocked="blocked".equals(change);
+            f.player.worldObj.loaded=!"unloaded".equals(change);
             f.allowed=!"permission".equals(change);
             if("inventory".equals(change)){f.replacement=new Store(54);}
             if("controller".equals(change)){f.player.theItemInWorldManager=new InteractionReachTest.Manager();}
             reject(()->actor.pollCraftStockAllowed(rows));
             check(f.extractChecks==16&&f.sets+f.decrements==0,"续读失败不能沿用原许可或再探下一个槽"+change);
-            f.player.posX=.5;f.player.worldObj.blocked=false;f.allowed=true;f.replacement=null;f.deniedSlot=0;
+            f.player.posX=.5;f.player.worldObj.loaded=true;f.player.worldObj.blocked=true;f.allowed=true;f.replacement=null;f.deniedSlot=0;
             List<TaskRuntime.Slot> result=null;
             for(int i=0;i<10&&result==null;i++){result=actor.pollCraftStockAllowed(rows);}
-            check(result!=null&&result.size()==50&&f.extractChecks==67,"恢复后从头核验，不发布旧草稿");
+            check(result!=null&&result.size()==50&&f.extractChecks==67,"恢复后即使被墙遮挡也从头核验，不发布旧草稿");
         }
         MovingAccess live=new MovingAccess(54);
         Endpoint source=movingRows(live).get(0).endpoint;

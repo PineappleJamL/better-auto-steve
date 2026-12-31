@@ -1409,6 +1409,10 @@ public final class SerialRouteWorldPortTest {
         SerialRouteWorldPort port=new SerialRouteWorldPort(access,()->access.sequence,route,plan,"episode",restored,
                 Collections.<WorkbenchSelection>emptyList(),checkpoint,operations);
         SerialRouteRun run=SerialRouteRun.withCatalysts(route,port);
+        java.lang.reflect.Field locations=SerialRouteWorldPort.class.getDeclaredField("itemLocations");
+        locations.setAccessible(true);
+        // 旧式路线没有整树盘点，分别模拟本轮有仓位提示和无提示的情况。
+        if(!implicit){locations.set(port,Collections.singletonMap(mold,1));}
         for(int tick=0;tick<160&&run.running();tick++){access.sequence++;run.tick();}
         check("BLOCKED".equals(run.status().get("phase"))&&access.actions.equals(implicit?Arrays.asList("TAKE","TAKE"):Collections.singletonList("TAKE"))
                         &&!String.valueOf(run.status().get("reason")).contains("导航许可")
@@ -1419,6 +1423,9 @@ public final class SerialRouteWorldPortTest {
                         &&access.read(moldSlot).count==1&&!SerialRuntimeJournal.needsReview(access.file,"world")
                         &&ledger.read().pending==null&&ledger.read().debts.size()==1,
                 "仓储、背包与机器三端守恒，安装回执清除 pending 并登记一件原槽债务");
+        check(!access.polledSources.isEmpty()&&access.polledSources.get(0).physicalInventoryId()
+                        .equals((implicit?sourceA:sourceB).physicalInventoryId()),
+                "有本轮模具位置时跳过空仓，无记录时按授权次序逐仓复核");
         check(access.values.getOrDefault(sourceA.inventorySlot(27,8,-1).physicalSlotId(),stack(null,0)).count==0,
                 "另一共享容器保持未变");
     }
@@ -3762,6 +3769,7 @@ public final class SerialRouteWorldPortTest {
         boolean delayWalk;
         int remoteUnavailableX=Integer.MIN_VALUE,remoteSourceReads,nearSourceReads,firstReachRemoteReads=-1;
         final List<Endpoint> reached=new ArrayList<>();
+        final List<Endpoint> polledSources=new ArrayList<>();
         int failWalkAt=Integer.MIN_VALUE;
         Endpoint walk,arrived;
         long arrivalTick;
@@ -3939,6 +3947,7 @@ public final class SerialRouteWorldPortTest {
         int groupReads;
         int projectedSourceX=-1;
         @Override public List<TaskRuntime.Slot> pollSourceSlots(List<Endpoint> endpoints,String requiredItem)throws Exception {
+            polledSources.add(endpoints.get(0));
             nearSourceReads++;
             List<TaskRuntime.Slot> rows=readReceiving(endpoints);
             if(endpoints.get(0).x==projectedSourceX&&rows.stream().anyMatch(row->requiredItem.equals(row.item))){

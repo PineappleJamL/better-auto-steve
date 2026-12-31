@@ -55,8 +55,8 @@ public final class TaskRuntimeHostTest {
             check(Boolean.TRUE.equals(approach.invoke(host,Collections.singletonList(far),"episode")),
                     "自动任务可在远离起点的真实近距站位继续操作");
             walker.worldObj.blocked=true;
-            check(Boolean.FALSE.equals(approach.invoke(host,Collections.singletonList(far),"episode")),
-                    "相同距离但被墙遮挡时不能直接操作");
+            check(Boolean.TRUE.equals(approach.invoke(host,Collections.singletonList(far),"episode"))
+                    &&get(host,"walkRequest")==null,"已入距的自动任务不为墙体遮挡重新寻路");
             set(host,"walkRequest",null);
             walker.worldObj.blocked=false;
             walker.theItemInWorldManager.range=3;

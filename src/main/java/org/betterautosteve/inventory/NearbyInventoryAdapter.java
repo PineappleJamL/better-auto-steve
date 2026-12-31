@@ -200,7 +200,7 @@ public final class NearbyInventoryAdapter {
                     Object neighbor = call(world,new Class<?>[]{int.class,int.class,int.class},new Object[]{e.x+offset[0],e.y,e.z+offset[1]},"getTileEntity","func_147438_o");
                     if (neighbor != null && "net.minecraft.tileentity.TileEntityChest".equals(neighbor.getClass().getName())) { throw failure("双箱尚未适配"); }
                 }
-                if (!InteractionReach.canReach(player,e.x,e.y,e.z)) { throw failure("箱被遮挡或超出实际触及范围"); }
+                if (!InteractionReach.canReach(player,e.x,e.y,e.z)) { throw failure("箱未加载或超出实际触及范围"); }
                 if (!NativeBlockAccess.allowed(world,player,playerClass,e.x,e.y,e.z)) { throw failure("领地或世界规则拒绝使用该箱子"); }
             }
             if (Class.forName("net.minecraft.inventory.ISidedInventory").isInstance(inventory)

@@ -4308,7 +4308,7 @@ public final class ConfigurationClient implements AutoCloseable {
         finishSerialEndpoint("");
     }
     private boolean canReachBlock(int x,int y,int z)throws ReflectiveOperationException {
-        return InteractionReach.canReachClient(ui.minecraft,ui.player.get(ui.minecraft),x,y,z);
+        return InteractionReach.canSeeClient(ui.minecraft,ui.player.get(ui.minecraft),x,y,z);
     }
     private void openRemoteSerialSlot(ConfigurationRead.Result result)throws Exception {
         ConfigurationRead.Request request=result.request;

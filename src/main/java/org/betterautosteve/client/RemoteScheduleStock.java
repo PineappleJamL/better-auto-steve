@@ -53,6 +53,19 @@ final class RemoteScheduleStock {
     private final Set<String> failedItems=new LinkedHashSet<>(),failedFluids=new LinkedHashSet<>();
     List<Stack> bag=Collections.emptyList();
 
+    // 位置只给本轮已授权的等价端口排序。实际到站和写前校验仍由各端独立执行。
+    private double eyeX=Double.NaN,eyeY,eyeZ;
+    void position(double x,double y,double z){eyeX=x;eyeY=y;eyeZ=z;}
+    double distance(Endpoint at){return distance(at.x,at.y,at.z,at.doubleChestAxis);}
+    double distance(Address at){return distance(at.x,at.y,at.z,0);}
+    private double distance(int x,int y,int z,int axis){
+        if(!Double.isFinite(eyeX+eyeY+eyeZ)){return 0;}
+        double dx=Math.max(0,Math.max(x-eyeX,eyeX-x-(axis==1?2:1)));
+        double dy=Math.max(0,Math.max(y-eyeY,eyeY-y-1));
+        double dz=Math.max(0,Math.max(z-eyeZ,eyeZ-z-(axis==2?2:1)));
+        return dx*dx+dy*dy+dz*dz;
+    }
+
     RemoteScheduleStock(List<Job> jobs){
         player=jobs.isEmpty()?null:jobs.get(0).route.playerUuid;
         List<StationBindings> stations=new ArrayList<>();
@@ -365,26 +378,45 @@ final class RemoteScheduleStock {
     RemoteOp take(String id,boolean fluid,long amount,Map<String,Long> held,org.betterautosteve.task.RemoteMachineRoute scope){
         Map<String,Long> total=fluid?items():Collections.emptyMap();
         Map<String,Long> bag=fluid?carried():Collections.emptyMap();
+        RemoteOp best=null;
+        double nearest=Double.POSITIVE_INFINITY;
         for(Endpoint at:sources.values()){
             Stack stack=source(at);
             if(stack==null||stack.count==0){continue;}
+            // 只比较同一实物和同类授权，不能因距离改选另一种载体或把仓储改成机器输出。
+            if(best!=null&&!best.identity.equals(stack.item)){continue;}
+            long count=Math.min(stack.count,amount);
+            if(fluid){
+                Contents carrier=contents.get(stack.item);
+                if(carrier==null||!id.equals(carrier.identity)||!carrier.partial&&carrier.amountMb>amount){continue;}
+                // 可部分排液的容器按件向上取整，实际注液仍只允许本次缺量，余液留在背包。
+                long need=carrier.partial?1+(amount-1)/carrier.amountMb:amount/carrier.amountMb;
+                long free=total.get(stack.item)-held.getOrDefault(stack.item,0L)-bag.getOrDefault(stack.item,0L);
+                if(free<=0){continue;}
+                count=Math.min(free,Math.min(stack.count,need));
+            }else if(!id.equals(stack.item)){continue;}
             String key=at.stockSlotId();
             Endpoint from=fixedProof.contains(key)?sharedStores.get(key):at;
             boolean machine=machineSlots.containsKey(key)&&!fixedProof.contains(key);
-            if(!fluid&&id.equals(stack.item)){return RemoteOp.take(from,id,Math.min(stack.count,amount),machine);}
-            Contents carrier=contents.get(stack.item);
-            if(fluid&&carrier!=null&&id.equals(carrier.identity)&&(carrier.partial||carrier.amountMb<=amount)){
-                // 可部分排液的容器按件向上取整，实际注液仍只允许本次缺量，余液留在背包。
-                long count=carrier.partial?1+(amount-1)/carrier.amountMb:amount/carrier.amountMb;
-                long free=total.get(stack.item)-held.getOrDefault(stack.item,0L)-bag.getOrDefault(stack.item,0L);
-                if(free>0){return RemoteOp.take(from,stack.item,Math.min(free,Math.min(stack.count,count)),machine);}
+            if(best!=null&&machine!=best.automaticItemSide){continue;}
+            double distance=distance(from);
+            if(distance<nearest){
+                nearest=distance;best=RemoteOp.take(from,stack.item,count,machine);
+                if(nearest==0){break;}
             }
         }
+        if(best!=null){return best;}
         if(fluid){
             for(Address at:tanks.values()){
                 long available=at(at).getOrDefault(id,0L);
-                if(available>0){return new RemoteOp(Kind.FLUID_TAKE,null,at,id,Math.min(available,amount),null);}
+                if(available<=0||best!=null&&restricted.containsKey(fluidKey(at))!=restricted.containsKey(fluidKey(best.fluid))){continue;}
+                double distance=distance(at);
+                if(distance<nearest){
+                    nearest=distance;best=new RemoteOp(Kind.FLUID_TAKE,null,at,id,Math.min(available,amount),null);
+                    if(nearest==0){break;}
+                }
             }
+            if(best!=null){return best;}
             if(scope!=null){
                 RemoteOp source=displaced.take(scope,id,amount);
                 if(source!=null){return source;}

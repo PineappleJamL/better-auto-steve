@@ -353,8 +353,8 @@ public final class RemoteStockServer {
         Object player=session.player,world=session.world;
         int otherX=p.x+(p.axis==1?1:0),otherZ=p.z+(p.axis==2?1:0);
         int x=p.x,z=p.z;
-        InteractionReach.Hit hit=InteractionReach.serverHit(player,x,p.y,z);
-        if(hit==null&&second!=null){x=otherX;z=otherZ;hit=InteractionReach.serverHit(player,x,p.y,z);}
+        InteractionReach.Hit hit=InteractionReach.taskHit(player,x,p.y,z,null);
+        if(hit==null&&second!=null){x=otherX;z=otherZ;hit=InteractionReach.taskHit(player,x,p.y,z,null);}
         if(hit==null){return false;}
         Class<?> type=Class.forName("net.minecraft.entity.player.EntityPlayer");
         Class<?> action=PlayerInteractEvent.Action.class;
@@ -372,7 +372,7 @@ public final class RemoteStockServer {
                 &&field(field(player,"inventory","field_71071_by"),"itemStack","field_70457_g")==null
                 &&loaded(world,p.x,p.y,p.z)&&tile(world,p.x,p.y,p.z)==first
                 &&(second==null||loaded(world,otherX,p.y,otherZ)&&tile(world,otherX,p.y,otherZ)==second)
-                &&hit.sameHit(InteractionReach.serverHit(player,x,p.y,z));
+                &&hit.sameHit(InteractionReach.taskHit(player,x,p.y,z,null));
     }
     private Moved transfer(Session session,Move move,Permit prior){
         Object player=session.player,world=session.world;

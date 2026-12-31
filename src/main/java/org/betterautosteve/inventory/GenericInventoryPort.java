@@ -1398,16 +1398,16 @@ public final class GenericInventoryPort {
             if(e.doubleChestAxis!=0){
                 VanillaDoubleChest found=VanillaDoubleChest.find(world,tile,e);
                 if(found==null||!found.anchor.physicalInventoryId().equals(e.physicalInventoryId())){throw failure("原版双箱已拆除或连接已改变");}
-                if(!layoutOnly&&!inRange(e,true)){throw failure("双箱两半均被遮挡或超出实际触及范围");}
+                if(!layoutOnly&&!inRange(e,true)){throw failure("双箱两半均未加载或超出实际触及范围");}
                 if(!allowsHalf(found,false)||!allowsHalf(found,true)||!layoutOnly&&!inRange(e,false)){
                     throw failure("双箱任一半布局、玩家位置或权限已改变");
                 }
                 if(!found.samePair(chestPair)){chestPair=found;}
                 return chestPair.inventory;
             }
-            // 双箱已用真实射线命中其中一半，另一半仍逐项核验上下文、领地和容器权限。
+            // 双箱已核实其中一半在实际触及距离内，另一半仍逐项核验上下文、领地和容器权限。
             if((!certifiedHalf||layoutOnly)&&!inRange(e,true)){
-                throw failure(layoutOnly?"实际角色距容器超过50格；未读取布局":"容器被遮挡或超出实际触及范围；请换位后重试");
+                throw failure(layoutOnly?"实际角色距容器超过50格；未读取布局":"容器未加载或超出实际触及范围；请换位后重试");
             }
             if(!inventoryType.isInstance(tile)){throw failure("站点没有正规IInventory能力");}
             if(!NativeBlockAccess.allowed(world,player,playerType,e.x,e.y,e.z)){

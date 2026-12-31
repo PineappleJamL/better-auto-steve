@@ -129,7 +129,7 @@ public final class RemoteProtocolTest {
         check(!commit.commits(prepare),"清理许可不能改作普通取料");
     }
     private static void reservations(RemoteProtocol.Port fluid,RemoteProtocol.Port item){
-        check(RemoteProtocol.VERSION==7&&RemoteProtocol.CHANNEL.equals("bas-stock-v7"),"旧协议不能忽略载体预留");
+        check(RemoteProtocol.VERSION==8&&RemoteProtocol.CHANNEL.equals("bas-stock-v8"),"旧端不能混用任务距离与原生开窗协议");
         {
         RemoteProtocol.Move stow=new RemoteProtocol.Move(93,10,item,"ore",3,true,0);
         stow.bagSlot=3;stow.bagCount=3;stow.bagTotal=9;

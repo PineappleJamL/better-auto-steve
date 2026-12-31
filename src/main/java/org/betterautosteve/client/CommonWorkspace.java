@@ -75,7 +75,7 @@ public final class CommonWorkspace {
         }
         TaskConfiguration.Endpoint first=blocks.get(0);
         List<int[]> points=new ArrayList<>();
-        // 仅用眼睛到方块包围盒初筛。限制离线枚举量，实际站位由当前世界射线核实。
+        // 仅用眼睛到方块包围盒初筛。限制离线枚举量，自动任务到站核实际距离和加载状态，配置接近还需核实射线。
         int radius=(int)Math.min(8,Math.floor(reach+.5));
         int lowest=(int)Math.ceil(first.y-eyeHeight-Math.min(8,reach));
         int highest=(int)Math.floor(first.y+1-eyeHeight+Math.min(8,reach));
@@ -110,7 +110,7 @@ public final class CommonWorkspace {
         return true;
     }
 
-    /** 离线地形模拟使用的普通站姿几何初筛。运行时始终按当前玩家和真实射线检查。 */
+    /** 离线地形模拟使用的普通站姿几何初筛。运行时按当前玩家的实际眼高和触及范围重新检查。 */
     static boolean withinReach(List<TaskConfiguration.Endpoint> endpoints, int dimension,
             double x, double y, double z) {
         if (!validPosition(x,y,z)) { return false; }
@@ -138,7 +138,7 @@ public final class CommonWorkspace {
     }
     private static boolean reaches(List<TaskConfiguration.Endpoint> endpoints,double x,double y,double z,double limit) {
         for (TaskConfiguration.Endpoint endpoint : endpoints) {
-            // 双箱两个方块相邻，按整个箱体到眼睛的最短距离初筛，真正到站仍须射线命中。
+            // 双箱两个方块相邻，按整个箱体到眼睛的最短距离初筛，到站另核触及的箱体是否已加载。
             double dx=gap(x,endpoint.x),dz=gap(z,endpoint.z);
             if(endpoint.doubleChestAxis==1){dx=Math.min(dx,gap(x,endpoint.x+1));}
             if(endpoint.doubleChestAxis==2){dz=Math.min(dz,gap(z,endpoint.z+1));}

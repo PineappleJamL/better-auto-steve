@@ -100,6 +100,10 @@ public final class NativeConfigurationWindowTest {
         return new NativeConfigurationWindow(access,access.world,live,9,station,"catalyst",1,()->access.authorized);
     }
     private static void automationRejectsUnverifiedMachine()throws Exception {
+        Fake moved=new Fake(ConfigurationRead.Kind.INVENTORY);
+        moved.hitChanged=true;
+        reject(automation(moved)::open);
+        check(moved.opens==0&&moved.hitChecks==1,"自动任务也要在 Forge 回调后复核位置和许可面");
         for(int mode=0;mode<6;mode++){
             Fake access=new Fake(ConfigurationRead.Kind.INVENTORY);
             if(mode==0){access.meta=null;}
@@ -399,7 +403,7 @@ public final class NativeConfigurationWindowTest {
             hitChecks++;
             if(hitChanged){throw new IllegalStateException("模拟 Forge 回调后命中改变");}
         }
-        public void checkActivation(ConfigurationRead.Request value,boolean automation){if(swapMetaOnActivation){meta=new Object();}}
+        public void checkActivation(ConfigurationRead.Request value){if(swapMetaOnActivation){meta=new Object();}}
         public void open(ConfigurationRead.Request value,Object selected){ordinaryOpens++;openWindow();}
         public void openCatalystMui1(ConfigurationRead.Request value,Object selected){catalystOpens++;openWindow();}
         private void openWindow(){opens++;if(!openNoWindow){current=opened;}if(swapMetaOnOpen){meta=new Object();}if(throwAfterOpen){throw new IllegalStateException("原生派发后失败");}}

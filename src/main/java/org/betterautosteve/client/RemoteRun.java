@@ -185,6 +185,10 @@ final class RemoteRun {
                 reason="机器区块未加载，正在靠近 ("+approach.x()+","+approach.y()+","+approach.z()+")";
                 if(!arrived(approach)){return;}
             }
+            if(schedule.stock.visits.isEmpty()){
+                schedule.stock.position(number(player,"posX","field_70165_t"),number(player,"posY","field_70163_u"),
+                        number(player,"posZ","field_70161_v"));
+            }
             op=schedule.next();reason=schedule.status();
             if(op==null){return;}
             if(schedule.checkingMold()&&op.item!=null&&(op.inputCleanup||!op.catalystSlots.isEmpty())){onSite=true;}
@@ -310,10 +314,20 @@ final class RemoteRun {
     }
     private boolean arrived(RemoteOp op)throws Exception {
         if(field(player,"worldObj","field_70170_p")!=world){throw new IllegalStateException("联机导航所属世界已变化");}
+        boolean needsWindow=op.kind==RemoteOp.Kind.INSTALL||op.kind==RemoteOp.Kind.RETURN;
         if(walk==null){
+            int faces=63;
             if(op.item!=null&&op.item.doubleChestAxis!=0
                     ?RemoteWindow.visibleChestHalf(client,player,op.item)!=null
-                    :InteractionReach.canReachClient(client,player,op.x(),op.y(),op.z())){return true;}
+                    :InteractionReach.canReachClient(client,player,op.x(),op.y(),op.z())){
+                if(!needsWindow){return true;}
+                // 仅在目标已经加载且进入方块距离后查封面。客户端只引导站位，服务端仍独立授权。
+                Object tile=TaskRuntimeHost.coords(world,op.x(),op.y(),op.z(),"getTileEntity","func_147438_o");
+                faces=RemoteGt.openingFaces(tile);
+                if(faces==63||InteractionReach.canReachFrom(world,number(player,"posX","field_70165_t"),
+                        number(player,"posY","field_70163_u"),number(player,"posZ","field_70161_v"),
+                        InteractionReach.clientRange(client),op.x(),op.y(),op.z(),faces)){return true;}
+            }
             Object box=field(player,"boundingBox","field_70121_D");
             double x=number(player,"posX","field_70165_t"),feet=number(box,"minY","field_72338_b"),z=number(player,"posZ","field_70161_v");
             // 1.7.10 客户端 posY 已是原生射线起点，候选站位只需相对脚底的高度。
@@ -323,7 +337,7 @@ final class RemoteRun {
             List<Endpoint> targets=Collections.singletonList(destination);
             List<int[]> goals=CommonWorkspace.candidates(targets,dimension,x,feet,z,reach,eyes,false);
             walk=new BoundedWalkingNavigator(navigation);
-            walk.requestForBlocks(dimension,goals,episode,targets,reach,eyes,x,z);
+            walk.requestForBlocks(dimension,goals,episode,targets,reach,eyes,x,z,false,faces);
         }
         // 只请求本段按键后的服务端新位置。未收到确认不得前进或再次触发电梯。
         if(awaitingElevator){navigation.position(walk,episode);}
@@ -334,7 +348,7 @@ final class RemoteRun {
         if(!awaitingElevator){navigation.endPosition();}
         if("BLOCKED".equals(current)||"IDLE".equals(current)){throw new IllegalStateException("无法到站 · "+status.get("reason"));}
         if(!"ARRIVED".equals(current)||!Boolean.FALSE.equals(status.get("ownsForward"))){return false;}
-        walk=null;return true;
+        walk=null;return !needsWindow;
     }
     private static Object field(Object target,String... names)throws Exception {
         return ConfigurationClient.NativeUi.field(target.getClass(),names).get(target);
