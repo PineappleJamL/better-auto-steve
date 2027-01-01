@@ -221,6 +221,10 @@ final class RemoteRun {
                     &&!snapshot.nativeCleanup&&snapshot.rows.isEmpty()&&snapshot.fluids.isEmpty()&&!snapshot.reason.isEmpty()){
                 skipAudit(snapshot.reason);return;
             }
+            if(snapshot.status==RemoteProtocol.Snapshot.INVALID_STORE){
+                if(!checked&&schedule.skipInvalidStore(op,snapshot)){op=null;onSite=false;return;}
+                stop(snapshot.reason,true);return;
+            }
             if(snapshot.status==0&&op.kind==RemoteOp.Kind.READ){
                 stop(snapshot.reason,true);return;
             }
@@ -438,6 +442,7 @@ final class RemoteRun {
             value.put("reasonItems",Collections.singletonList(Collections.unmodifiableMap(item)));
             value.put("feedState",fed?"CONFIRMED":"NONE");
             value.put("failureAction","核对材料");
+            if(!missing.skipped.isEmpty()){value.put("unverifiedStorage",missing.skipped);}
         }
         value.put("index",confirmed);value.put("nodeCount",confirmed+(running()?1:0));
         return Collections.unmodifiableMap(value);

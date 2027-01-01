@@ -21,6 +21,7 @@ import org.betterautosteve.inventory.GenericFluidTransfer.Contents;
 import org.betterautosteve.inventory.GenericFluidTransfer.Direction;
 import java.util.List;
 import org.betterautosteve.inventory.ServerStockReader;
+import org.betterautosteve.inventory.InvalidStorageException;
 import org.betterautosteve.inventory.NativeBlockAccess;
 import org.betterautosteve.inventory.VanillaDoubleChest;
 import org.betterautosteve.task.TaskConfiguration.Endpoint;
@@ -154,6 +155,12 @@ public final class RemoteStockServer {
             if((flags&1)!=0){survey=new StorageSurvey();surveySize=0;}
             if(survey==null||++surveySize>4096){throw new IllegalStateException("整罐盘点已失效或超限");}
             return survey;
+        }
+        void finishSurvey(Query query,Snapshot snapshot){
+            // 已确认失效的仓储没有发布库存。保留其它已核实罐的去重证据，直到本次整罐盘点结束。
+            if(snapshot.status!=3&&((query.survey&4)!=0||snapshot.status!=1&&snapshot.status!=Snapshot.INVALID_STORE)){
+                survey=null;
+            }
         }
         final RemoteMachine.Server machines;
         final RemoteWalking.Server walking=new RemoteWalking.Server();
@@ -417,15 +424,12 @@ public final class RemoteStockServer {
                         snapshot=nearby(query,session,survey);
                     }else{
                         Class<?> type=Class.forName("net.minecraft.entity.player.EntityPlayer");
-                        snapshot=read(query,session,type,(q,access)->{
-                            if(!remoteAllowed(session,q.port,access,type)){
-                                return new Snapshot(q,0,"服务器拒绝盘点或目标在核验时变化");
-                            }
-                            return observe(q,player,survey,type,access.onSite?access.first.get():null);
-                        });
+                        snapshot=read(query,session,type,(q,access)->
+                                observe(q,player,survey,type,access.onSite?access.first.get():null),
+                                access->remoteAllowed(session,query.port,access,type));
                     }
                     if(!RemoteProtocol.fits(snapshot)){snapshot=new Snapshot(query,0,"库存回执超过协议容量");}
-                    if(snapshot.status!=3&&((query.survey&4)!=0||snapshot.status!=1)){session.survey=null;}
+                    session.finishSurvey(query,snapshot);
                     reply=snapshot;
                 }else{
                     session.survey=null;
@@ -444,7 +448,7 @@ public final class RemoteStockServer {
         int otherX=p.x+(p.axis==1?1:0),otherZ=p.z+(p.axis==2?1:0);
         int x=p.x,z=p.z;
         InteractionReach.Hit hit=InteractionReach.taskHit(player,x,p.y,z,null);
-        if(hit==null&&second!=null){x=otherX;z=otherZ;hit=InteractionReach.taskHit(player,x,p.y,z,null);}
+        if(hit==null&&p.axis!=0){x=otherX;z=otherZ;hit=InteractionReach.taskHit(player,x,p.y,z,null);}
         if(hit==null){return false;}
         return interactAllowed(player,world,Class.forName("net.minecraft.entity.player.EntityPlayer"),x,p.y,z,hit.side)
                 &&field(player,"worldObj","field_70170_p")==world&&dimension(player)==p.dimension
@@ -452,7 +456,7 @@ public final class RemoteStockServer {
                 &&field(player,"inventoryContainer","field_71069_bz")==field(player,"openContainer","field_71070_bA")
                 &&field(field(player,"inventory","field_71071_by"),"itemStack","field_70457_g")==null
                 &&loaded(world,p.x,p.y,p.z)&&tile(world,p.x,p.y,p.z)==first
-                &&(second==null||loaded(world,otherX,p.y,otherZ)&&tile(world,otherX,p.y,otherZ)==second)
+                &&(p.axis==0||loaded(world,otherX,p.y,otherZ)&&tile(world,otherX,p.y,otherZ)==second)
                 &&hit.sameHit(InteractionReach.taskHit(player,x,p.y,z,null));
     }
     // 只发布权限事件，不激活方块。双箱两半均须通过独立的领地及事件检查。
@@ -469,15 +473,17 @@ public final class RemoteStockServer {
     private boolean remoteAllowed(Session session,Port p,Access access,Class<?> type)throws Exception {
         Object player=session.player,world=session.world;
         int side=p.side<0?1:p.side;
-        for(int half=0;half<=(access.axis==0?0:1);half++){
-            int x=p.x+(access.axis==1?half:0),z=p.z+(access.axis==2?half:0);
-            if(!access.matches(world,p)||!interactAllowed(player,world,type,x,p.y,z,side)
+        // 无实体时不建立访问凭据，事件后仍由 missing 复核原位置和双箱两半。
+        int axis=access==null?p.axis:access.axis;
+        for(int half=0;half<=(axis==0?0:1);half++){
+            int x=p.x+(axis==1?half:0),z=p.z+(axis==2?half:0);
+            if((access==null?!loaded(world,x,p.y,z):!access.matches(world,p))||!interactAllowed(player,world,type,x,p.y,z,side)
                     ||field(player,"worldObj","field_70170_p")!=world||dimension(player)!=p.dimension
                     ||Boolean.TRUE.equals(field(player,"isDead","field_70128_L"))
                     ||field(player,"inventoryContainer","field_71069_bz")!=field(player,"openContainer","field_71070_bA")
                     ||field(field(player,"inventory","field_71071_by"),"itemStack","field_70457_g")!=null){return false;}
         }
-        return access.matches(world,p);
+        return access==null||access.matches(world,p);
     }
     // 合并只涉及本轮已核验的玩家背包。准备与提交绑定同一背包实例，不读取或操作原动作的机器。
     static Moved merge(Session session,Move move,Permit prior){
@@ -673,8 +679,11 @@ public final class RemoteStockServer {
                 return new Snapshot(q,0,"现场端口未加载或角色尚不可触及");
             }
             Object first=tile(world,p.x,p.y,p.z),second=p.axis==0?null:tile(world,x,p.y,z);
-            if(first==null||p.axis!=0&&second==null||!allowed(session,p,first,second)){
+            if(!allowed(session,p,first,second)){
                 return new Snapshot(q,0,"现场交互权限或目标已变化");
+            }
+            if(first==null||p.axis!=0&&second==null){
+                return missing(q,session,Class.forName("net.minecraft.entity.player.EntityPlayer"),p.axis,first,second);
             }
             return observeNearby(q,session,survey,new Access(p.axis,first,second),
                     Class.forName("net.minecraft.entity.player.EntityPlayer"));
@@ -683,7 +692,13 @@ public final class RemoteStockServer {
     }
     // 仅由已通过触及和 Forge 许可的到站路径调用。读取期间若更换方块，不发布结果也不记录。
     static Snapshot observeNearby(Query q,Session session,StorageSurvey survey,Access access,Class<?> playerType)throws Exception {
-        Snapshot result=observe(q,session.player,survey,playerType,null);
+        Snapshot result;
+        try{result=observe(q,session.player,survey,playerType,null);}
+        catch(InvalidStorageException invalid){
+            if(!access.matches(session.world,q.port)||!permitted(session.world,session.player,playerType,q.port,access.axis)
+                    ||!access.matches(session.world,q.port)){return new Snapshot(q,0,"现场核验期间目标或访问权限已变化");}
+            return invalidStore(q,invalid.getMessage());
+        }
         Port p=q.port;
         if(result.status==1){
             if(!access.matches(session.world,p)){return new Snapshot(q,0,"现场核验期间目标已变化");}
@@ -692,12 +707,36 @@ public final class RemoteStockServer {
         }
         return result;
     }
+    private static Snapshot invalidStore(Query q,String reason){
+        boolean source=!q.automaticItemSide&&!q.inputCleanup&&q.catalysts.isEmpty()&&q.input==null;
+        return new Snapshot(q,source?Snapshot.INVALID_STORE:0,reason);
+    }
+    private static Snapshot missing(Query q,Session session,Class<?> playerType,int axis,Object first,Object second)throws Exception {
+        Port p=q.port;
+        Object world=session.world;
+        int x=p.x+(axis==1?1:0),z=p.z+(axis==2?1:0);
+        if(permitted(world,session.player,playerType,p,axis)
+                &&(first==null?InvalidStorageException.noTileExpected(world,p.x,p.y,p.z)
+                    :axis!=0&&second==null&&InvalidStorageException.noTileExpected(world,x,p.y,z))
+                &&field(session.player,"worldObj","field_70170_p")==world&&dimension(session.player)==p.dimension
+                &&permitted(world,session.player,playerType,p,axis)
+                &&loaded(world,p.x,p.y,p.z)&&tile(world,p.x,p.y,p.z)==first
+                &&(axis==0||loaded(world,x,p.y,z)&&tile(world,x,p.y,z)==second)){
+            return invalidStore(q,"已配置目标不存在");
+        }
+        return new Snapshot(q,0,"目标实体、区块或访问权限未确认");
+    }
     interface Inspection {Snapshot read(Query query,Access access)throws Exception;}
+    interface Permission {boolean allowed(Access access)throws Exception;}
     static Snapshot read(Query q,Session session,StorageSurvey survey,Class<?> playerType){
         return read(q,session,playerType,(query,access)->observe(query,session.player,survey,playerType,
                 access.onSite?access.first.get():null));
     }
     static Snapshot read(Query q,Session session,Class<?> playerType,Inspection inspection){
+        return read(q,session,playerType,inspection,access->permitted(session.world,session.player,playerType,q.port,
+                access==null?q.port.axis:access.axis));
+    }
+    static Snapshot read(Query q,Session session,Class<?> playerType,Inspection inspection,Permission permission){
         Object player=session.player,world=session.world;
         Port p=q.port;
         try{
@@ -736,14 +775,21 @@ public final class RemoteStockServer {
                 }
                 Object first=tile(world,p.x,p.y,p.z);
                 Object second=axis==0||!loaded(world,x,p.y,z)?null:tile(world,x,p.y,z);
-                if(first==null||axis!=0&&second==null){return new Snapshot(q,0,"已配置目标不存在");}
+                if(first==null||axis!=0&&second==null){
+                    if(!permission.allowed(null)){return new Snapshot(q,0,"服务器拒绝盘点或目标在核验时变化");}
+                    return missing(q,session,playerType,axis,first,second);
+                }
                 access=new Access(axis,first,second,false);
             }
-            Snapshot result=inspection.read(q,access);
-            if(result.status!=1){return result;}
+            if(!permission.allowed(access)){return new Snapshot(q,0,"服务器拒绝盘点或目标在核验时变化");}
+            Snapshot result;
+            try{result=inspection.read(q,access);}
+            catch(InvalidStorageException invalid){result=invalidStore(q,invalid.getMessage());}
+            if(result.status!=1&&result.status!=Snapshot.INVALID_STORE){return result;}
             if(!access.matches(world,p)||!permitted(world,player,playerType,p,axis)
                     ||field(player,"worldObj","field_70170_p")!=world||dimension(player)!=p.dimension
                     ||!access.matches(world,p)){return new Snapshot(q,0,"盘点期间目标或访问权限已变化");}
+            if(result.status==Snapshot.INVALID_STORE){return result;}
             session.remember(p.dimension,p.x,p.y,p.z,access);
             session.rememberInput(q,result,access);
             return result;

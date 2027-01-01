@@ -9,6 +9,7 @@ import org.betterautosteve.inventory.GenericInventoryPort.InaccessibleStockSideE
 import org.betterautosteve.inventory.EmptyFluidCarrierMerge;
 import org.betterautosteve.inventory.GtVirtualCircuit;
 import org.betterautosteve.inventory.InventoryLogisticsAdapter;
+import org.betterautosteve.inventory.InvalidStorageException;
 import org.betterautosteve.inventory.NearbyInventoryAdapter;
 import org.betterautosteve.inventory.WorkbenchAdapter.ResultMismatchException;
 import org.betterautosteve.plan.ExecutionPlan;
@@ -1169,10 +1170,10 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
     private void skipWalk(Endpoint at,Endpoint item,TaskConfiguration.FluidBinding tank,RuntimeException failure)throws Exception {
         if(item==null&&tank==null||pending!=null||!StorageUnavailable.walking(failure)){throw failure;}
         access.releaseStorageWalk(at);
-        unverified(item,tank,failure.getMessage());
+        unverified(item,tank,failure);
     }
-    private void unverified(Endpoint item,TaskConfiguration.FluidBinding tank,String reason){
-        if(item!=null){storage.unavailable(item,reason);}else{storage.unavailable(tank,reason);}
+    private void unverified(Endpoint item,TaskConfiguration.FluidBinding tank,Exception failure){
+        if(item!=null){storage.unavailable(item,failure);}else{storage.unavailable(tank,failure);}
         access.discardReads();readBag=null;readSlots.clear();readFluids.clear();resetSourceObservation();
         itemPreparation=null;combinationScan=null;outputScanBag=null;outputCarrierSlot=0;
         if(recipeStock!=null&&recipeStock.backpack!=null){
@@ -1698,6 +1699,8 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         if(at==null){return true;}
         try{
             next.surveyed(at,access.remoteStoredFluids(at,next.survey),null);
+        }catch(InvalidStorageException invalid){
+            next.invalidSurvey(at,invalid.getMessage());
         }catch(InventoryLogisticsAdapter.RemoteStockUnavailableException unavailable){
             next.deferSurvey(at);
         }
@@ -1712,12 +1715,14 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
             Map<String,GenericFluidPort.Observation> seen=remote?access.remoteStoredFluids(at,storage.survey)
                     :access.storedFluids(at,storage.survey);
             storage.surveyed(at,seen,preflight);
-            if(at==localSurvey){localSurvey=null;}
+        }catch(InvalidStorageException invalid){
+            storage.invalidSurvey(at,invalid.getMessage());
         }catch(InventoryLogisticsAdapter.RemoteStockUnavailableException unavailable){
             if(!remote){throw unavailable;}
             storage.deferSurvey(at);
             stock.partial=true;stock.surveying=null;return false;
         }
+        if(at==localSurvey){localSurvey=null;}
         stock.surveying=null;
         return true;
     }
@@ -1756,9 +1761,13 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         return Collections.singletonList(row);
     }
 
+    private List<TaskRuntime.Slot> failedStoreCheck(int index,ReflectiveOperationException failure)throws ReflectiveOperationException {
+        if(failure instanceof InvalidStorageException){throw new ReflectiveOperationException("复核取料许可时仓储已变化",failure);}
+        return unreadableStore(index,failure);
+    }
     private List<TaskRuntime.Slot> unreadableStore(int index,ReflectiveOperationException failure)throws ReflectiveOperationException {
         if(storage==null||index>=storageGroups||pending!=null||!StorageUnavailable.reading(failure)){throw failure;}
-        unverified(sources.get(index).get(0),null,failure.getMessage());
+        unverified(sources.get(index).get(0),null,failure);
         return null;
     }
     private GenericFluidPort.Observation inspectOutputTank(RecipeStock stock,TaskConfiguration.FluidBinding binding,
@@ -1808,7 +1817,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
             return seen;
         }catch(ReflectiveOperationException failure){
             if(!store||pending!=null||!StorageUnavailable.reading(failure)){throw failure;}
-            unverified(null,binding,failure.getMessage());
+            unverified(null,binding,failure);
             return null;
         }
     }
@@ -1823,7 +1832,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
             allowed=remote?access.pollRemoteOutputAllowed(rows):craft==null||craft.sampledRecipe==null?access.pollCraftStockAllowed(rows)
                     :access.pollCraftStockAllowed(rows,craft.samples,craft.sampleIngredients);
         }catch(ReflectiveOperationException failure){
-            if(index<storageGroups){return unreadableStore(index,failure);}
+            if(index<storageGroups){return failedStoreCheck(index,failure);}
             if(!(failure instanceof InaccessibleStockSideException)){throw failure;}
             allowed=Collections.emptyList();
         }
@@ -2224,14 +2233,17 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         }else if(stock==null){return false;}
         else if(stock.surveying!=null){
             if(stock.surveying==localSurvey){localSurvey=null;}
-            storage.failedSurvey(stock.surveying,failure.getMessage());
+            if(StorageUnavailable.invalid(failure)){storage.invalidSurvey(stock.surveying,failure.getMessage());}
+            else{storage.failedSurvey(stock.surveying,failure.getMessage());}
             stock.surveying=null;
         }else if(stock.readingItem>=0){
             int group=stock.readingItem;
             Endpoint point=sources.get(group).get(0);
             if(group<storageGroups){
-                if(storage!=null){storage.unavailable(point,failure.getMessage());}
-                stock.unavailable.store("物品仓储 ("+point.x+","+point.y+","+point.z+") · "+failure.getMessage());
+                if(storage!=null){storage.unavailable(point,failure);}
+                if(storage==null||!storage.invalid(point)){
+                    stock.unavailable.store("物品仓储 ("+point.x+","+point.y+","+point.z+") · "+failure.getMessage());
+                }
             }else{
                 stock.unavailable.output("物品输出 ("+point.x+","+point.y+","+point.z+") 槽 "+point.slot
                         +" · "+failure.getMessage(),outputStock.get(sourceKey(point)));
@@ -2241,9 +2253,11 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
             TaskConfiguration.FluidBinding binding=fluidSources.get(stock.readingTank);
             GenericFluidPort.Address at=binding.address;
             boolean store=binding.role==Role.SOURCE;
-            if(store&&storage!=null){storage.unavailable(binding,failure.getMessage());}
-            stock.unavailable.fluid((store?"流体储罐":"流体输出")+" ("+at.x+","+at.y+","+at.z+") · "
-                    +failure.getMessage(),binding.fluidIdentity);
+            if(store&&storage!=null){storage.unavailable(binding,failure);}
+            if(!store||storage==null||!storage.invalid(binding)){
+                stock.unavailable.fluid((store?"流体储罐":"流体输出")+" ("+at.x+","+at.y+","+at.z+") · "
+                        +failure.getMessage(),binding.fluidIdentity);
+            }
             stock.fluid++;stock.readingTank=-1;stock.outputProbe=null;
         }else if(stock.readingBound){
             SerialRoute.Node input=route.nodes.get(stock.inputIndex++);
@@ -2262,6 +2276,9 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         if(walkingTo!=null){timing.arrived();walkingTo=null;walkingStore=null;walkingTank=null;}
         access.discardReads();
         return true;
+    }
+    java.util.Collection<String> preflightSkippedStores(){
+        return storage==null?Collections.emptySet():storage.skippedStores();
     }
     List<String> preflightProblems(){
         return recipeStock==null?Collections.emptyList():new ArrayList<>(recipeStock.unavailable.problems);
@@ -2632,7 +2649,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
             int group=stock.itemOrder[stock.group];
             List<Endpoint> endpoints=sources.get(group);
             if(skipped(group)){
-                if(preflight!=null){stock.unavailable.store(storage.problem(endpoints.get(0)));}
+                if(preflight!=null&&!storage.invalid(endpoints.get(0))){stock.unavailable.store(storage.problem(endpoints.get(0)));}
                 stock.partial=true;
                 stock.checking=null;stock.storageKey=null;stock.overlapping=false;stock.group++;return null;
             }
@@ -2672,6 +2689,11 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                         if(allowed==null){return null;}
                         if(!stock.overlapping){runStock.observe(endpoints,allowed);}
                         if(stock.storageKey!=null&&!stock.overlapping){preflight.remember(stock.storageKey,allowed,readings);}
+                    }catch(InvalidStorageException invalid){
+                        if(stock.checking!=null){throw new ReflectiveOperationException("远端复核期间库存已变化",invalid);}
+                        if(output){throw invalid;}
+                        unreadableStore(group,invalid);
+                        return null;
                     }catch(InventoryLogisticsAdapter.RemoteStockUnavailableException unavailable){
                         if(output&&preflight==null){
                             remoteFallbackItemGroups.add(group);
@@ -2708,7 +2730,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                     }
                     if(inspect&&!stock.checking.isEmpty()){
                         try{allowed=access.pollStorageStock(stock.checking,readings);}
-                        catch(ReflectiveOperationException failure){allowed=unreadableStore(group,failure);}
+                        catch(ReflectiveOperationException failure){allowed=failedStoreCheck(group,failure);}
                     }else{allowed=pollAllowedStock(group,stock.checking,null);}
                     if(allowed==null){return null;}
                     if(!stock.overlapping){runStock.observe(endpoints,allowed);}
@@ -2760,7 +2782,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
             int tank=stock.tankOrder[stock.fluid];
             TaskConfiguration.FluidBinding binding=fluidSources.get(tank);
             if(skipped(binding)){
-                if(preflight!=null){stock.unavailable.fluid(storage.problem(binding),binding.fluidIdentity);}
+                if(preflight!=null&&!storage.invalid(binding)){stock.unavailable.fluid(storage.problem(binding),binding.fluidIdentity);}
                 stock.partial=true;stock.fluid++;return null;
             }
             String side=tankReadKey(binding);
@@ -2784,6 +2806,11 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                 String remoteTank=side;
                 if(observed==null&&binding.role==Role.SOURCE&&!remoteFallbackFluidSources.contains(remoteTank)){
                     try{observed=access.remoteFluid(binding.address,binding.fluidIdentity,false);}
+                    catch(InvalidStorageException invalid){
+                        if(storage==null||pending!=null){throw invalid;}
+                        unverified(null,binding,invalid);
+                        return null;
+                    }
                     catch(InventoryLogisticsAdapter.RemoteStockUnavailableException unavailable){
                         // 已绑定的目标液源能直接减少制作批数，即使原材料足够也须确认实际缺口。
                         if(preflight==null&&fluidGoals.containsKey(binding.fluidIdentity)){
@@ -5701,10 +5728,16 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         if(craftStock.group>=sources.size()){return Progress.busy();}
         String checking="正在核对共享仓储的合成材料";
         if(skipped(craftStock.group)){
-            craftStock.inaccessible=true;craftStock.advance();return Progress.busy(checking);
+            if(!storage.invalid(sources.get(craftStock.group).get(0))){craftStock.inaccessible=true;}
+            craftStock.advance();return Progress.busy(checking);
         }
         // 先利用全部可核实的候选。未确认的仓只在仍有缺口时逐个到站，不作空仓处理。
         try{return readCraftStock(checking);}
+        catch(InvalidStorageException invalid){
+            if(craftStock.checking!=null){throw new ReflectiveOperationException("合成备料复核期间库存已变化",invalid);}
+            unreadableStore(craftStock.group,invalid);
+            return Progress.busy(checking);
+        }
         catch(InventoryLogisticsAdapter.RemoteStockUnavailableException unavailable){
             if(craftStock.local){throw unavailable;}
             craftStock.deferred.addLast(craftStock.group);
@@ -6050,7 +6083,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
             if(!checkingCarriers.isEmpty()){
                 List<TaskRuntime.Slot> allowed;
                 try{allowed=access.pollStorageStock(checkingCarriers,carrierStock.contents);}
-                catch(ReflectiveOperationException failure){allowed=unreadableStore(group,failure);}
+                catch(ReflectiveOperationException failure){allowed=failedStoreCheck(group,failure);}
                 if(allowed==null){return Progress.busy();}
                 for(TaskRuntime.Slot row:allowed){
                     Contents liquid=carrierStock.contents.get(row.item);
@@ -7219,7 +7252,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
                     if(storage==null||source==null||source.role!=Role.SOURCE||pending!=null
                             ||!StorageUnavailable.reading(failure)){throw failure;}
                     fluidPreparation=null;
-                    unverified(null,source,failure.getMessage());
+                    unverified(null,source,failure);
                     return null;
                 }finally{if(outputTiming!=null){outputTiming.prepareNanos+=System.nanoTime()-preparationStarted;}}
                 if(request==null){return null;}
@@ -7841,7 +7874,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         catch(ReflectiveOperationException failure){
             if(storage==null||role!=Role.SOURCE||kind!=TaskSession.Kind.TAKE||pending!=null
                     ||!StorageUnavailable.reading(failure)){throw failure;}
-            unverified(request.source,null,failure.getMessage());
+            unverified(request.source,null,failure);
             throw new ReadPending();
         }
         if(permitted==null){throw new ReadPending();}

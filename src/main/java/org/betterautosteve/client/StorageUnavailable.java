@@ -1,5 +1,6 @@
 package org.betterautosteve.client;
 
+import org.betterautosteve.inventory.InvalidStorageException;
 import org.betterautosteve.inventory.GenericInventoryPort.InaccessibleStockSideException;
 import org.betterautosteve.inventory.InventoryLogisticsAdapter.ProjectedSourceException;
 import org.betterautosteve.task.SerialRecipePlan;
@@ -19,6 +20,8 @@ final class StorageUnavailable {
     /** 只在遇到未知读数时构造影响关系。成品可能已存在时，生产该成品所需的原料数量也未确定。 */
     static final class Impact {
         final Set<String> problems=new LinkedHashSet<>();
+        final Set<String> skippedStores=new LinkedHashSet<>();
+        void skippedStore(String reason){skippedStores.add(reason);}
         private final Set<String> unknown=new LinkedHashSet<>();
         private boolean all,expanded;
         void store(String reason){
@@ -141,14 +144,19 @@ final class StorageUnavailable {
                 ||failure instanceof IllegalStateException&&localPreflight(failure);
     }
 
+    static boolean invalid(Exception failure){
+        return failure instanceof InvalidStorageException&&failure.getCause()==null;
+    }
     static boolean reading(ReflectiveOperationException failure){
+        if(invalid(failure)){return true;}
         if(failure instanceof InaccessibleStockSideException||failure instanceof ProjectedSourceException){return true;}
         if(failure.getClass()!=ReflectiveOperationException.class||failure.getCause()!=null){return false;}
         String text=failure.getMessage();
         return "通用库存站点未加载".equals(text)||"站点没有正规IInventory能力".equals(text)
                 ||"流体站点未加载".equals(text)||"原版双箱已拆除或连接已改变".equals(text)
+                ||"站点没有正规IFluidHandler能力".equals(text)
                 ||"原版箱子被遮挡、邻区未加载或双箱连接已改变".equals(text)
-                ||"站点没有正规IFluidHandler能力".equals(text)||"来源仓储的已选槽或访问面已变化".equals(text)
+                ||"来源仓储的已选槽或访问面已变化".equals(text)
                 ||"箱或邻域未加载".equals(text)||"箱类型或形状未适配".equals(text)
                 ||"来源仓储内容持续变化，未能完成核对；请在库存稳定后重试".equals(text);
     }

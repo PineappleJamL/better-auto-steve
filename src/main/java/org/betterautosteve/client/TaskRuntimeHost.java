@@ -8,6 +8,8 @@ import org.betterautosteve.inventory.FurnaceReader;
 import org.betterautosteve.inventory.GtSteamFurnaceInventory;
 import org.betterautosteve.inventory.FurnaceFeedAdapter;
 import org.betterautosteve.inventory.InventoryLogisticsAdapter;
+import org.betterautosteve.inventory.InvalidStorageException;
+import org.betterautosteve.inventory.NativeBlockAccess;
 import org.betterautosteve.inventory.GenericFluidTransfer;
 import org.betterautosteve.inventory.EmptyFluidCarrierMerge;
 import org.betterautosteve.inventory.BackpackFluidExchange;
@@ -1336,16 +1338,29 @@ public final class TaskRuntimeHost implements AutoCloseable {
         return org.betterautosteve.task.SerialInputCleanupPlan.build(physical);
     }
 
+    private static boolean missingFluidHandler(Object player,Object world,GenericFluidPort.Address at,Object tile)
+            throws ReflectiveOperationException {
+        if(tile!=null&&Class.forName("net.minecraftforge.fluids.IFluidHandler").isInstance(tile)){return false;}
+        if(tile==null&&!InvalidStorageException.noTileExpected(world,at.x,at.y,at.z)){return false;}
+        if(!NativeBlockAccess.allowed(world,player,Class.forName("net.minecraft.entity.player.EntityPlayer"),at.x,at.y,at.z)
+                ||!Boolean.TRUE.equals(coords(world,at.x,at.y,at.z,"blockExists","func_72899_e"))
+                ||coords(world,at.x,at.y,at.z,"getTileEntity","func_147438_o")!=tile){
+            throw new ReflectiveOperationException("流体仓储权限或目标变化");
+        }
+        return true;
+    }
+
     static Map<String,GenericFluidPort.Observation> readStoredFluids(Object player,Object world,String worldKey,
             GenericFluidPort.Address at,GenericFluidPort.StorageSurvey survey)throws ReflectiveOperationException{
         if(!worldKey.equals(at.worldKey)||!Boolean.TRUE.equals(coords(world,at.x,at.y,at.z,"blockExists","func_72899_e"))){
             throw new ReflectiveOperationException("流体站点未加载");
         }
         Object tile=coords(world,at.x,at.y,at.z,"getTileEntity","func_147438_o");
+        if(missingFluidHandler(player,world,at,tile)){return null;}
         if(tile==null){throw new ReflectiveOperationException("流体站点未加载");}
-        if(!Class.forName("net.minecraftforge.fluids.IFluidHandler").isInstance(tile)){return null;}
         GenericFluidPort port=new GenericFluidPort(player,worldKey);
-        return survey==null?port.captureStoredFluids(at):port.captureStoredFluids(at,survey);
+        try{return survey==null?port.captureStoredFluids(at):port.captureStoredFluids(at,survey);}
+        catch(InvalidStorageException changed){throw new ReflectiveOperationException("流体仓储读取期间目标变化",changed);}
     }
 
     private static Map<String,GenericFluidPort.Observation> readRemoteStoredFluids(Object player,Object world,String worldKey,
@@ -1354,10 +1369,11 @@ public final class TaskRuntimeHost implements AutoCloseable {
             throw new InventoryLogisticsAdapter.RemoteStockUnavailableException("流体仓储区块未加载");
         }
         Object tile=coords(world,at.x,at.y,at.z,"getTileEntity","func_147438_o");
+        if(missingFluidHandler(player,world,at,tile)){return null;}
         if(tile==null){throw new InventoryLogisticsAdapter.RemoteStockUnavailableException("流体仓储区块未加载");}
-        if(!Class.forName("net.minecraftforge.fluids.IFluidHandler").isInstance(tile)){return null;}
         GenericFluidPort port=GenericFluidPort.forRemoteConfiguredSourceRead(player,worldKey);
-        return survey==null?port.captureStoredFluids(at):port.captureStoredFluids(at,survey);
+        try{return survey==null?port.captureStoredFluids(at):port.captureStoredFluids(at,survey);}
+        catch(InvalidStorageException changed){throw new ReflectiveOperationException("流体仓储读取期间目标变化",changed);}
     }
 
     private void requireSerialAccess(String runningEpisode){

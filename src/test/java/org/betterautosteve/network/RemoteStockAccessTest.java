@@ -14,6 +14,7 @@ import org.betterautosteve.task.TaskConfiguration.Endpoint;
 public final class RemoteStockAccessTest {
     public static void main(String[] args)throws Exception {
         cancelWhenFull(null);
+        removedStorage();
         Player player=new Player();
         World world=player.field_70170_p;
         world.loadedThrough=16;
@@ -48,6 +49,21 @@ public final class RemoteStockAccessTest {
         }).status==0&&session.tiles.isEmpty():"回调更换后半箱不能发布库存";
         Query single=new Query(93,10,Port.item(Endpoint.inventory("world",0,5,66,19,27,2,1)),
                 Collections.singletonList(2),null);
+        RemoteStockServer.Inspection replaced=(q,a)->{
+            throw new org.betterautosteve.inventory.InvalidStorageException("原有库存接口已移除");
+        };
+        assert RemoteStockServer.read(single,session,Player.class,replaced).status==RemoteProtocol.Snapshot.INVALID_STORE
+                &&session.tiles.isEmpty():"接口失效不授予库存凭据";
+        assert RemoteStockServer.read(single,session,Player.class,(q,a)->{
+            world.tile=new Object();return replaced.read(q,a);
+        }).status==0:"读中更换仍为未知";
+        assert RemoteStockServer.read(single,session,Player.class,(q,a)->{
+            world.permitted=false;return replaced.read(q,a);
+        }).status==0:"读中撤权不能跳过";
+        world.permitted=true;
+        single.automaticItemSide=true;
+        assert RemoteStockServer.read(single,session,Player.class,replaced).status==0:"机器输出失效不能跳过";
+        single.automaticItemSide=false;
         assert RemoteStockServer.read(single,session,Player.class,inspection).rows.get(0).count==3;
         // 在同一连接启动下一轮，上一轮缓存不能阻止按照新实物重新核验。
         session.scope=new RemoteScope("world",0);
@@ -104,6 +120,60 @@ public final class RemoteStockAccessTest {
         session.remember(0,100,64,0,pair);
         assert session.tiles.size()==4096:"重复到站不得额外淘汰其它证据";
         System.out.println("RemoteStockAccessTest passed");
+    }
+    public static final class EmptyWorld {
+        boolean loaded=true,allowed=true,air=true;
+        int denied=-1;
+        final Object first=new Object();
+        public boolean canMineBlock(EmptyPlayer player,int x,int y,int z){return allowed&&x!=denied;}
+        public boolean blockExists(int x,int y,int z){return loaded;}
+        public Object getBlock(int x,int y,int z){return this;}
+        public int getBlockMetadata(int x,int y,int z){return 0;}
+        public boolean hasTileEntity(int meta){return !air;}
+        public Object getTileEntity(int x,int y,int z){return x==15?first:null;}
+    }
+    public static final class EmptyPlayer {
+        public final int dimension=0;
+        public final EmptyWorld worldObj=new EmptyWorld();
+    }
+    private static void removedStorage(){
+        EmptyPlayer player=new EmptyPlayer();
+        EmptyWorld world=player.worldObj;
+        Session session=new Session(93,player,world);
+        Query pair=new Query(93,6,Port.item(Endpoint.doubleChest("world",0,15,64,0,1,43)),Collections.singletonList(43),null);
+        assert RemoteStockServer.read(pair,session,null,EmptyPlayer.class).status==RemoteProtocol.Snapshot.INVALID_STORE
+                :"双箱后半已拆除";
+        world.denied=16;
+        assert RemoteStockServer.read(pair,session,null,EmptyPlayer.class).status==0:"双箱后半拒绝时不能跳过";
+        world.denied=-1;
+        Query item=new Query(93,7,Port.item(Endpoint.inventory("world",0,25,8,3,3,0,1)),Collections.singletonList(0),null);
+        Query fluid=new Query(93,8,Port.fluid(new Address("world",0,25,8,3,0)),Collections.emptyList(),null);
+        for(Query q:new Query[]{item,fluid}){
+            int[] checks={0};
+            RemoteProtocol.Snapshot denied=RemoteStockServer.read(q,session,EmptyPlayer.class,
+                    (query,access)->{throw new AssertionError("空位置不能读取库存");},
+                    access->{checks[0]++;return false;});
+            assert denied.status==0&&checks[0]==1:"无实体仍须核实服务端交互许可，拒绝不得跳过";
+            RemoteProtocol.Snapshot missing=RemoteStockServer.read(q,session,null,EmptyPlayer.class);
+            assert missing.status==RemoteProtocol.Snapshot.INVALID_STORE&&missing.rows.isEmpty()&&missing.fluids.isEmpty()&&!missing.reason.isEmpty()
+                    :"已加载且明确为空气的仓储应单独标识，实际为 "+missing.status+" "+missing.reason;
+            if(q==fluid){
+                q.survey=1;
+                Object batch=session.survey(q.survey);
+                session.finishSurvey(q,missing);
+                q.survey=6;
+                assert session.survey(q.survey)==batch:"失效仓不能清空本次去重证据";
+                session.finishSurvey(q,missing);
+                assert session.survey==null:"末罐失效也要正常结束本轮";
+            }
+            world.allowed=false;
+            assert RemoteStockServer.read(q,session,null,EmptyPlayer.class).status==0:"拒绝不能冒充失效";
+            world.allowed=true;world.loaded=false;
+            assert RemoteStockServer.read(q,session,null,EmptyPlayer.class).status==3:"未加载仍先靠近";
+            world.loaded=true;world.air=false;
+            assert RemoteStockServer.read(q,session,null,EmptyPlayer.class).status==0:"实体暂缺且方块能力不明不能跳过";
+            world.air=true;
+        }
     }
     @SuppressWarnings("unchecked")
     public static void cancelWhenFull(org.betterautosteve.client.RemoteMachine.Server owner)throws Exception{

@@ -126,6 +126,17 @@ public final class GenericInventoryPort {
             return port.bindingStructure(endpoint).inventory;
         }
     }
+    private void checkStorageLayout(Endpoint endpoint,Object inventory,int slots)throws ReflectiveOperationException {
+        if(endpoint.playerUuid==null&&endpoint.inventorySlots>0&&slots>0&&slots<=MAX_SLOTS
+                &&slots!=endpoint.inventorySlots&&!access.projectedInventory(inventory)){
+            try{
+                if(resolveAccess(endpoint)!=inventory||access.size(inventory)!=slots||!passiveScope(inventory,endpoint)){
+                    throw failure("核对布局期间目标或权限变化");
+                }
+            }catch(InvalidStorageException changed){throw new ReflectiveOperationException("核对布局期间目标变化",changed);}
+            throw new InvalidStorageException("库存槽数已改变（"+endpoint.inventorySlots+" → "+slots+"）");
+        }
+    }
     private Object resolveAccess(Endpoint endpoint)throws ReflectiveOperationException {
         return remoteStock?access.resolveRemote(endpoint):access.resolve(endpoint);
     }
@@ -363,6 +374,7 @@ public final class GenericInventoryPort {
                         case 0:inventory=resolveStation(endpoint);phase++;break;
                         case 1:
                             size=access.size(inventory);limit=access.limit(inventory);
+                            if(sourceSearch){checkStorageLayout(endpoint,inventory,size);}
                             if(size<1||size>MAX_SLOTS||endpoint.slot>=size||endpoint.inventorySlots>0&&endpoint.inventorySlots!=size
                                     ||limit<1||endpoint.playerUuid!=null&&(size!=36||limit>64)){throw failure("分片库存布局或容量超出边界");}
                             raw=new Object[size];guards=new Object[size];finalGuards=new Object[size];values=new Value[size];
@@ -624,6 +636,10 @@ public final class GenericInventoryPort {
                     }
                     ended=true;return new Layout(slots,next.accessible,access.projectedInventory(next.inventory));
                 }
+            }catch(InvalidStorageException invalid){
+                discard();
+                if(first!=null||read.inventory!=null&&read.phase>1){throw new ReflectiveOperationException("分片读取期间库存站点变化",invalid);}
+                throw invalid;
             }catch(ReflectiveOperationException|RuntimeException|LinkageError error){discard();throw error;}
         }
     }
@@ -920,7 +936,9 @@ public final class GenericInventoryPort {
             inventory=resolveStation(point);
             if(access.projectedInventory(inventory)){throw new RemoteUnavailableException("无法远端核实投影库存");}
             limit=access.limit(inventory);virtual=access.virtualSlot(inventory);
-            if(access.size(inventory)!=point.inventorySlots||limit<1||virtual==point.slot){
+            int slots=access.size(inventory);
+            checkStorageLayout(point,inventory,slots);
+            if(slots!=point.inventorySlots||limit<1||virtual==point.slot){
                 throw failure("远端输出布局、容量或虚拟槽不符");
             }
             virtualOwner=virtual<0?inventory:access.virtualOwner(inventory);
@@ -1100,6 +1118,7 @@ public final class GenericInventoryPort {
         requireContents();check(endpoint);budget();frames++;
         stage("resolve");Object inventory=resolveStation(endpoint);budget();
         stage("layout");int size=access.size(inventory),limit=access.limit(inventory);
+        checkStorageLayout(endpoint,inventory,size);
         if(size<1||size>MAX_SLOTS||endpoint.slot>=size||endpoint.inventorySlots>0&&endpoint.inventorySlots!=size
                 ||limit<1||endpoint.playerUuid!=null&&(size!=36||limit>64)){throw failure("通用库存布局或容量超出边界");}
         int virtual=access.virtualSlot(inventory);
@@ -1112,7 +1131,10 @@ public final class GenericInventoryPort {
         stage("describe");
         for(int i=0;i<size;i++){readingSlot=i;values.add(i==virtual?access.describeVirtual(raw[i],limit):access.describe(raw[i],limit));if(!access.stable(guards[i])){throw failure("通用库存物品描述改变原栈");}budget();}
         stage("resolve-recheck");
-        if(resolveAccess(endpoint)!=inventory||access.size(inventory)!=size||access.limit(inventory)!=limit
+        Object confirmed;
+        try{confirmed=resolveAccess(endpoint);}
+        catch(InvalidStorageException invalid){throw new ReflectiveOperationException("库存读取期间站点变化",invalid);}
+        if(confirmed!=inventory||access.size(inventory)!=size||access.limit(inventory)!=limit
                 ||virtual!=access.virtualSlot(inventory)||virtualOwner!=(virtual<0?inventory:access.virtualOwner(inventory))
                 ||!Arrays.equals(accessible,physicalSlots(inventory,endpoint.side,size))){throw failure("通用库存读取期间权限、布局或侧面变化");}
         // 权限和拓扑查询也是外部回调；之后重读完整语义，不能只守住早先非空栈引用。
@@ -1139,7 +1161,9 @@ public final class GenericInventoryPort {
         return new Frame(endpoint,inventory,raw,guards,values,limit,accessible,virtualOwner);
     }
     boolean matches(Frame expected,int changed,Value replacement)throws ReflectiveOperationException {
-        Frame actual=frame(expected.endpoint);
+        Frame actual;
+        try{actual=frame(expected.endpoint);}
+        catch(InvalidStorageException invalid){throw new ReflectiveOperationException("库存复核期间站点变化",invalid);}
         return sameFrame(expected,actual,changed,replacement);
     }
     boolean sameFrame(Frame expected,Frame actual,int changed,Value replacement){
@@ -1337,16 +1361,24 @@ public final class GenericInventoryPort {
             }
             if(!loaded(e)){throw new RemoteUnavailableException("物理库存区块未加载");}
             Object tile=tile(e);
-            if(!inventoryType.isInstance(tile)){throw new RemoteUnavailableException("远端站点没有正规IInventory能力");}
             if(!NativeBlockAccess.allowed(world,player,playerType,e.x,e.y,e.z)){
                 throw new RemoteUnavailableException("领地或世界规则拒绝远端读取");
+            }
+            if(e.doubleChestAxis==0&&!inventoryType.isInstance(tile)){
+                if(tile==null&&!InvalidStorageException.noTileExpected(world,e.x,e.y,e.z)){
+                    throw new RemoteUnavailableException("物理库存方块实体尚未就绪");
+                }
+                if(!loaded(e)||tile(e)!=tile){throw failure("远端核验期间站点变化");}
+                throw new InvalidStorageException(tile==null?"原位置已无库存方块":"站点没有正规IInventory能力");
             }
             if(e.doubleChestAxis!=0){
                 VanillaDoubleChest found;
                 try{found=VanillaDoubleChest.find(world,tile,e);}
                 catch(ReflectiveOperationException invalid){throw new RemoteUnavailableException(invalid.getMessage());}
-                if(found==null||!found.anchor.physicalInventoryId().equals(e.physicalInventoryId())
-                        ||resolveRemote(found.half(false))!=found.first||resolveRemote(found.half(true))!=found.second){
+                if(found==null||!found.anchor.physicalInventoryId().equals(e.physicalInventoryId())){
+                    throw invalidPair(e,tile,found);
+                }
+                if(resolveRemote(found.half(false))!=found.first||resolveRemote(found.half(true))!=found.second){
                     throw new RemoteUnavailableException("远端双箱布局或任一半权限无法核实");
                 }
                 if(!found.samePair(chestPair)){chestPair=found;}
@@ -1399,7 +1431,8 @@ public final class GenericInventoryPort {
             catch(ReflectiveOperationException|RuntimeException denied){throw new RemoteUnavailableException("远端数据或访问权限无法核实");}
         }
         @Override public boolean passiveRemoteScope(Object inventory,Endpoint e)throws ReflectiveOperationException {
-            return resolveRemote(e)==inventory;
+            try{return resolveRemote(e)==inventory;}
+            catch(InvalidStorageException changed){throw new ReflectiveOperationException("远端库存复核期间目标变化",changed);}
         }
         private Object resolve(Endpoint e,boolean certifiedHalf)throws ReflectiveOperationException {
             if(field(player,"worldObj","field_70170_p")!=world||field(player,"inventory","field_71071_by")!=bag||field(player,"entityUniqueID","field_96093_i")!=uuid
@@ -1411,7 +1444,7 @@ public final class GenericInventoryPort {
             if(!loaded(e)){throw failure("通用库存站点未加载");}Object tile=tile(e);
             if(e.doubleChestAxis!=0){
                 VanillaDoubleChest found=VanillaDoubleChest.find(world,tile,e);
-                if(found==null||!found.anchor.physicalInventoryId().equals(e.physicalInventoryId())){throw failure("原版双箱已拆除或连接已改变");}
+                if(found==null||!found.anchor.physicalInventoryId().equals(e.physicalInventoryId())){throw invalidPair(e,tile,found);}
                 if(!layoutOnly&&!inRange(e,true)){throw failure("双箱两半均未加载或超出实际触及范围");}
                 if(!allowsHalf(found,false)||!allowsHalf(found,true)||!layoutOnly&&!inRange(e,false)){
                     throw failure("双箱任一半布局、玩家位置或权限已改变");
@@ -1423,9 +1456,13 @@ public final class GenericInventoryPort {
             if((!certifiedHalf||layoutOnly)&&!inRange(e,true)){
                 throw failure(layoutOnly?"实际角色距容器超过50格；未读取布局":"容器未加载或超出实际触及范围；请换位后重试");
             }
-            if(!inventoryType.isInstance(tile)){throw failure("站点没有正规IInventory能力");}
             if(!NativeBlockAccess.allowed(world,player,playerType,e.x,e.y,e.z)){
                 throw failure("领地或世界规则拒绝使用该容器");
+            }
+            if(!inventoryType.isInstance(tile)){
+                if(tile==null&&!InvalidStorageException.noTileExpected(world,e.x,e.y,e.z)){throw failure("通用库存站点未加载");}
+                if(!loaded(e)||tile(e)!=tile){throw failure("核验期间站点变化");}
+                throw new InvalidStorageException("站点没有正规IInventory能力");
             }
             if(!layoutOnly||serialLayout){requireExistingGtOwner(tile,uuid);}
             if(!layoutOnly&&!Boolean.TRUE.equals(call(tile,new Class<?>[]{playerType},new Object[]{player},"isUseableByPlayer","func_70300_a"))
@@ -1434,6 +1471,25 @@ public final class GenericInventoryPort {
             if(field(tile,"worldObj","field_145850_b")!=world||Boolean.TRUE.equals(field(tile,"tileEntityInvalid","field_145846_f"))
                     ||integer(field(tile,"xCoord","field_145851_c"))!=e.x||integer(field(tile,"yCoord","field_145848_d"))!=e.y||integer(field(tile,"zCoord","field_145849_e"))!=e.z){throw failure("通用库存物理站点不符");}
             return tile;
+        }
+        private ReflectiveOperationException invalidPair(Endpoint at,Object first,VanillaDoubleChest found)
+                throws ReflectiveOperationException {
+            Endpoint other=Endpoint.inventory(at.worldKey,at.dimension,at.x+(at.doubleChestAxis==1?1:0),at.y,
+                    at.z+(at.doubleChestAxis==2?1:0),27,0,at.side);
+            if(!loaded(at)||!loaded(other)){return failure("通用库存站点未加载");}
+            Object second=tile(other);
+            if(!NativeBlockAccess.allowed(world,player,playerType,at.x,at.y,at.z)
+                    ||!NativeBlockAccess.allowed(world,player,playerType,other.x,other.y,other.z)){
+                return failure("双箱任一半访问权限未确认");
+            }
+            if(first==null&&!InvalidStorageException.noTileExpected(world,at.x,at.y,at.z)
+                    ||second==null&&!InvalidStorageException.noTileExpected(world,other.x,other.y,other.z)){
+                return failure("通用库存站点未加载");
+            }
+            VanillaDoubleChest again=VanillaDoubleChest.find(world,first,at);
+            if((found==null?again!=null:!found.samePair(again))||!loaded(at)||!loaded(other)
+                    ||tile(at)!=first||tile(other)!=second){return failure("双箱复核期间物理对象变化");}
+            return new InvalidStorageException("原版双箱已拆除或连接已改变");
         }
         private boolean allowsHalf(VanillaDoubleChest pair,boolean last)throws ReflectiveOperationException{
             return resolve(pair.half(last),true)==(last?pair.second:pair.first);

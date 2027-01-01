@@ -16,6 +16,16 @@ public final class GenericInventoryFrameReadTest {
         check(result.values.size()==72&&result.values.get(71).count==3&&slow.now>50000000L,"累计慢读取仍发布完整72槽");
         for(int slot:result.accessible){check(slot!=4,"虚拟槽不授权实体物流");}
         check(slow.maximum<=32+4*72&&slow.writes==0,"分片最多32槽操作，发布原子终检有限且零写");
+        Fake resized=new Fake(3);
+        GenericInventoryPort inventory=new GenericInventoryPort(resized,"world");
+        try{inventory.beginSourceLayoutRead(target(2)).poll();throw new AssertionError("初始布局不匹配");}
+        catch(InvalidStorageException invalid){check(invalid.getMessage().contains("槽数"),"稳定换仓须标明槽数变化");}
+        resized.resolutions=0;resized.removedAt=2;
+        try{inventory.beginSourceLayoutRead(target(2)).poll();throw new AssertionError("布局确认时站点消失");}
+        catch(ReflectiveOperationException changed){
+            check(!(changed instanceof InvalidStorageException)&&changed.getCause() instanceof InvalidStorageException,
+                    "读中消失不能当作初始失效");
+        }
         Fake maximum=new Fake(4096);complete(begin.invoke(new GenericInventoryPort(maximum,"world"),target(4096)),maximum);
         Fake tooLarge=new Fake(4097);reject(()->complete(begin.invoke(new GenericInventoryPort(tooLarge,"world"),target(4097)),tooLarge));
         for(String change:new String[]{"count","nbt","empty","permission"}){
@@ -52,9 +62,12 @@ public final class GenericInventoryFrameReadTest {
     private static final class Raw {final String item;int count;String tag="original";Raw(String item,int count){this.item=item;this.count=count;}}
     private static final class Fake implements GenericInventoryPort.Access {
         final Raw[] raw;long now;int operations,writes,maximum,polls,virtual=-1;boolean allowed=true;
+        int resolutions,removedAt;
         Fake(int slots){raw=new Raw[slots];}
         public long nanoTime(){return now;}
-        public Object resolve(Endpoint endpoint)throws ReflectiveOperationException {if(!allowed){throw new ReflectiveOperationException("permission");}return this;}
+        public Object resolve(Endpoint endpoint)throws ReflectiveOperationException {
+            if(++resolutions==removedAt){throw new InvalidStorageException("站点没有正规IInventory能力");}
+            if(!allowed){throw new ReflectiveOperationException("permission");}return this;}
         public int size(Object inventory){return raw.length;}public int limit(Object inventory){return 64;}
         public int virtualSlot(Object inventory){return virtual;}public Object virtualOwner(Object inventory){return this;}
         public boolean passiveScope(Object inventory,Endpoint endpoint){return allowed&&inventory==this;}

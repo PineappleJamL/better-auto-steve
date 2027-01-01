@@ -49,11 +49,16 @@ final class ChainStorage {
     private void exclude(Endpoint at){machines.add(coordinate(at.x,at.y,at.z));}
     private static String coordinate(int x,int y,int z){return x+","+y+","+z;}
     boolean canStoreAt(Endpoint at){return !machines.contains(coordinate(at.x,at.y,at.z));}
-    void retryStorage(Endpoint at){skipped.remove(view(at));}
+    boolean canStoreAt(Address at){return !machines.contains(coordinate(at.x,at.y,at.z));}
+    void retryStorage(Endpoint at){if(!invalid(at)){skipped.remove(view(at));}}
     void confirmedStorage(Endpoint at){
         if(!skipped(at)){failures.remove("物品仓储 ("+at.x+","+at.y+","+at.z+")");}
     }
     private final Set<String> skipped=new LinkedHashSet<>();
+    private final Map<String,String> invalidStores=new LinkedHashMap<>();
+    boolean invalid(Endpoint point){return invalidStores.containsKey(view(point));}
+    boolean invalid(FluidBinding tank){return invalidStores.containsKey(tankKey(tank));}
+    Set<String> skippedStores(){return new LinkedHashSet<>(invalidStores.values());}
     private final Map<String,String> failures=new LinkedHashMap<>();
 
     ChainStorage(List<StationBindings> trees){
@@ -134,6 +139,12 @@ final class ChainStorage {
         Address at=pendingAt(point);
         if(at!=null){replaceTank(at);}
     }
+    void invalidSurvey(Address at,String reason){
+        if(knownTanks.contains(at.physicalOwnerId())){
+            invalidStores.put("survey|"+at.physicalOwnerId(),"流体仓储 ("+at.x+","+at.y+","+at.z+") · "+reason);
+        }
+        replaceTank(at);
+    }
     void failedSurvey(Address at,String reason){
         unknownTanks.add("流体仓储 ("+at.x+","+at.y+","+at.z+") · "+reason);
         replaceTank(at);
@@ -147,11 +158,11 @@ final class ChainStorage {
         if(pending.isEmpty()){survey.clear();}
         surveyVersion++;
     }
-    // 普通箱子没有流体接口。明确登记过流体接口的位置若丢失能力，则不能认定库存为零。
+    // 普通箱子没有流体接口。已登记的流体接口失效时只排除本轮来源。
     void surveyed(Address at,Map<String,Observation> observed,ChainStock ledger)throws ReflectiveOperationException{
         if(pending.get(coordinate(at.x,at.y,at.z))!=at){throw new IllegalStateException("本轮流体仓储位置已变化");}
         if(observed==null&&knownTanks.contains(at.physicalOwnerId())){
-            throw new ReflectiveOperationException("站点没有正规IFluidHandler能力");
+            invalidSurvey(at,"站点没有正规IFluidHandler能力");return;
         }
         String prefix="流体仓储 ("+at.x+","+at.y+","+at.z+") · ";
         unknownTanks.removeIf(problem->problem.startsWith(prefix));
@@ -194,6 +205,17 @@ final class ChainStorage {
     }
     boolean skipped(Endpoint point){return skipped.contains(view(point));}
     boolean skipped(FluidBinding tank){return skipped.contains(tankKey(tank));}
+    void unavailable(Endpoint point,Exception failure){
+        if(!canStoreAt(point)||!StorageUnavailable.invalid(failure)){unavailable(point,failure.getMessage());return;}
+        // 同一位置仍可能有合法的流体来源，单独核实。
+        skipped.add(view(point));
+        invalidStores.put(view(point),"物品仓储 ("+point.x+","+point.y+","+point.z+") · "+failure.getMessage());
+    }
+    void unavailable(FluidBinding tank,Exception failure){
+        if(!canStoreAt(tank.address)||!StorageUnavailable.invalid(failure)){unavailable(tank,failure.getMessage());return;}
+        skipped.add(tankKey(tank));
+        invalidStores.put(tankKey(tank),"流体储罐 ("+tank.address.x+","+tank.address.y+","+tank.address.z+") · "+failure.getMessage());
+    }
     void unavailable(Endpoint point,String reason){
         skipSurvey(point);
         skipped.add(view(point));
@@ -213,6 +235,9 @@ final class ChainStorage {
         return station+" · "+failures.getOrDefault(station,"未能读取库存");
     }
     String shortage(String reason){
+        if(!invalidStores.isEmpty()){
+            reason+=(reason.isEmpty()?"":" · ")+"已跳过失效仓储 "+String.join("；",skippedStores());
+        }
         if(failures.isEmpty()){return reason;}
         String note="未核实 "+failures.size()+" 处 · "+failures.keySet().iterator().next();
         return reason.isEmpty()?note:note+" · "+reason;

@@ -56,6 +56,7 @@ final class RemoteReportStock {
             scan.needs.add(new Need(SerialRouteRun.Missing.preflight(row.identity,false,row.amount,row.required),row));
         }
         StorageUnavailable.Impact impact=stock.impact(job);
+        scan.skippedStores.addAll(impact.skippedStores);
         int before=scan.problems.size();
         scan.needs.removeIf(need->{
             SupplyMaterial row=need.row;

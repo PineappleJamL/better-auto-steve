@@ -168,6 +168,8 @@ public final class RemoteProtocol {
         }
     }
     public static final class Snapshot implements IMessage {
+        /** 只读核验已确认原接口失效。仅本轮独立仓储盘点允许跳过。 */
+        public static final int INVALID_STORE=5;
         public long session,requestId;
         public int status;
         public boolean nativeCleanup;

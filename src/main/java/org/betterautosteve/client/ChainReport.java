@@ -4,6 +4,7 @@ import org.betterautosteve.plan.ExecutionPlan;
 import org.betterautosteve.task.RecipeCapacityIssue;
 import org.betterautosteve.task.SupplyLink;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -16,14 +17,20 @@ final class ChainReport {
     // 用料目录只提供本轮的可编辑范围。汇总与实测需求继续取自原始预检结果。
     final List<Group> usages;
     final List<Problem> problems;
+    final List<String> skippedStores;
     ChainReport(List<SupplyMaterial> missing,List<Group> groups,List<Problem> problems){
+        this(missing,groups,problems,Collections.emptyList());
+    }
+    ChainReport(List<SupplyMaterial> missing,List<Group> groups,List<Problem> problems,Collection<String> skippedStores){
         Map<String,SupplyMaterial> totals=new LinkedHashMap<>();
         for(SupplyMaterial row:missing){totals.merge(key(row),row,ChainReport::combine);}
         this.totals=Collections.unmodifiableList(new ArrayList<>(totals.values()));
         this.groups=copy(groups);this.problems=copy(problems);this.usages=Collections.emptyList();
+        this.skippedStores=copy(skippedStores);
     }
     private ChainReport(ChainReport report,List<Group> usages){
         totals=report.totals;groups=report.groups;problems=report.problems;this.usages=copy(usages);
+        skippedStores=report.skippedStores;
     }
     ChainReport withUsages(List<Group> usages){
         return new ChainReport(this,usages);
@@ -39,7 +46,7 @@ final class ChainReport {
         return new SupplyMaterial(first.identity,first.fluid,-1,Math.addExact(first.amount,next.amount),
                 Collections.emptyMap(),false,Math.addExact(first.required,next.required),false);
     }
-    private static <T> List<T> copy(List<T> values){return Collections.unmodifiableList(new ArrayList<>(values));}
+    private static <T> List<T> copy(Collection<T> values){return Collections.unmodifiableList(new ArrayList<>(values));}
     static final class Group {
         final String scope,title,output,number;
         final boolean alternative;

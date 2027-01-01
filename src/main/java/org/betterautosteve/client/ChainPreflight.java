@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -97,6 +98,7 @@ final class ChainPreflight {
     static final class Scan {
         final List<Need> needs;
         final List<ChainReport.Problem> problems;
+        final Set<String> skippedStores=new LinkedHashSet<>();
         final long surplus;
         private TaskMonitor monitor;
         private Map<String,String> catalysts=Collections.emptyMap();
@@ -151,6 +153,7 @@ final class ChainPreflight {
             Scan scan=new Scan(needs,problems,job.target==null?0:result.surplus(job.target.output,
                     job.target.outputKind==ExecutionPlan.OutputKind.FLUID_MB));
             if(port!=null){
+                scan.skippedStores.addAll(port.preflightSkippedStores());
                 scan.monitor=port.monitor;
                 scan.catalysts=port.checkedCatalysts();
             }
@@ -235,6 +238,8 @@ final class ChainPreflight {
         }
     }
     private final ArrayDeque<Frame> stack=new ArrayDeque<>();
+    // 仓储池由全链共享。已确认失效的站点只供缺料时提示，不参与分支选择或就绪判定。
+    private final Set<String> skippedStores=new LinkedHashSet<>();
     private final Map<String,List<SupplyLink>> selections;
     private final Access access;
     private final Map<String,Job> jobs=new LinkedHashMap<>();
@@ -293,6 +298,7 @@ final class ChainPreflight {
                 frame.scan=new Scan(Collections.emptyList(),Collections.singletonList(problem),0);
             }
             if(frame.scan==null){return;}
+            skippedStores.addAll(frame.scan.skippedStores);
             if(frame.scan.monitor!=null){frame.result.monitors.put(frame.path,frame.scan.monitor);}
             if(!frame.scan.catalysts.isEmpty()){frame.result.catalysts.put(frame.path+"#"+job.scope,frame.scan.catalysts);}
             frame.ownStorage=frame.result.stock.carried.storageAfter(frame.initial);
@@ -443,7 +449,7 @@ final class ChainPreflight {
         if(report==null){
             List<SupplyMaterial> rows=new ArrayList<>(finished.missing.size());
             for(Need need:finished.missing){rows.add(need.row);}
-            report=new ChainReport(rows,finished.groups,finished.problems);
+            report=new ChainReport(rows,finished.groups,finished.problems,skippedStores);
         }
         return report;
     }

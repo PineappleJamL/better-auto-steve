@@ -70,6 +70,44 @@ public final class ChainPreflightTest {
         }
     }
     private static void verify(boolean ok,String reason){if(!ok){throw new AssertionError(reason);}checks++;}
+    private static void skippedStorage()throws Exception{
+        String item="物品仓储 (25,8,3) · 该位置已为空";
+        String tank="流体仓储 (24,8,3) · 已失去流体接口";
+        ChainPreflight.Job root=job(0,"motor",link(1,"board")),child=job(1,"board");
+        Fixture fixture=new Fixture();
+        fixture.add(root,need("board",1,false,0));
+        fixture.add(child,need("water",500,true,0));
+        fixture.scans.get(root.scope).skippedStores.add(item);
+        fixture.scans.get(child.scope).skippedStores.addAll(Arrays.asList(item,tank));
+        ChainPreflight check=fixture.run(root);
+        ChainReport report=check.report().withUsages(check.report().groups);
+        verify(!check.ready()&&report.problems.isEmpty()&&report.totals.size()==1
+                &&report.totals.get(0).fluid&&report.totals.get(0).amount==500,
+                "跳过仓储后仅按可用实物报告子树缺口，不得降为未知库存");
+        ChainReportDialog dialog=new ChainReportDialog("storage",report);
+        List<ChainReportDialog.Row> rows=dialog.rows();
+        verify(rows.get(0).text.contains("确定缺料")&&rows.get(1).material==report.totals.get(0)
+                &&rows.stream().anyMatch(r->r.text.contains("已跳过失效仓储（2）"))
+                &&rows.stream().filter(r->r.text.contains(item)).count()==1
+                &&rows.stream().filter(r->r.text.contains(tank)).count()==1
+                &&rows.stream().noneMatch(r->r.text.contains("无法核实")),
+                "原缺料界面保留主树及补料树的失效位置与原因，共享仓储仅显示一次");
+        fixture.add(child);
+        fixture.scans.get(child.scope).skippedStores.add(tank);
+        verify(fixture.run(root).ready(),"补料可完成时，失效仓储不阻碍执行");
+        ChainReport.Problem machine=root.problem(-1,"机器输出未加载",true,Collections.emptyList());
+        ChainPreflight.Scan blocked=new ChainPreflight.Scan(Collections.emptyList(),Collections.singletonList(machine),0);
+        blocked.skippedStores.add(item);
+        fixture.scans.put(root.scope,blocked);
+        List<ChainReportDialog.Row> problems=new ChainReportDialog("machine",fixture.run(root).report()).rows();
+        verify(problems.stream().anyMatch(r->r.text.contains("机器输出未加载"))
+                &&problems.stream().noneMatch(r->r.text.contains("失效仓储")||r.text.contains(item)),
+                "独立机器问题仍拦截，未确定缺料时不附加仓储提示");
+        fixture.add(root,need("wire",2,false,0));
+        ChainReportDialog fresh=new ChainReportDialog("next",fixture.run(root).report());
+        verify(fresh.rows().stream().noneMatch(r->r.text.contains("失效仓储")||r.text.contains(item)||r.text.contains(tank)),
+                "再次启动只显示本轮仓储状态");
+    }
     private static void blockedLinkedBranch()throws Exception{
         SupplyLink link=link(2,"plate");
         ChainPreflight.Job main=job(0,"product",link),child=job(2,"plate");
@@ -236,6 +274,7 @@ public final class ChainPreflightTest {
                 "物品栏复核失败需定位当前补料分支，不能一律归到主任务");
         checking.cancel();
         firstBatch();
+        skippedStorage();
         slotShortageUsesLeafLink();
         blockedLinkedBranch();
         TaskMonitor monitor=new TaskMonitor();

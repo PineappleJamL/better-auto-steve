@@ -265,6 +265,10 @@ public final class GenericFluidPort {
                     if(access.nanoTime()>=deadline){return null;}
                 }
                 return null;
+            }catch(InvalidStorageException invalid){
+                ended=true;
+                if(tile!=null){throw new ReflectiveOperationException("流体分片观察期间物理端口变化",invalid);}
+                throw invalid;
             }catch(ReflectiveOperationException|RuntimeException|LinkageError error){ended=true;throw error;}
         }
         private void requireScope()throws ReflectiveOperationException {
@@ -693,8 +697,14 @@ public final class GenericFluidPort {
             }
             if(!loaded(a)){throw remoteConfiguredSourceRead?new InventoryLogisticsAdapter.RemoteStockUnavailableException("流体站点未加载"):failure("流体站点未加载");}
             Object tile=tile(a);
-            if(tile==null&&remoteConfiguredSourceRead){throw new InventoryLogisticsAdapter.RemoteStockUnavailableException("流体站点未加载");}
-            if(!handler.isInstance(tile)){throw failure("站点没有正规IFluidHandler能力");}
+            if(!handler.isInstance(tile)){
+                if(!NativeBlockAccess.allowed(world,player,playerType,a.x,a.y,a.z)){throw failure("领地或世界规则拒绝读取流体站点");}
+                if(tile==null&&!InvalidStorageException.noTileExpected(world,a.x,a.y,a.z)){
+                    throw remoteConfiguredSourceRead?new InventoryLogisticsAdapter.RemoteStockUnavailableException("流体站点未加载"):failure("流体站点未加载");
+                }
+                if(!loaded(a)||tile(a)!=tile){throw failure("流体站点已变化");}
+                throw new InvalidStorageException("站点没有正规IFluidHandler能力");
+            }
             boolean usable;
             if(inventory.isInstance(tile)){
                 if(!NativeBlockAccess.allowed(world,player,playerType,a.x,a.y,a.z)){

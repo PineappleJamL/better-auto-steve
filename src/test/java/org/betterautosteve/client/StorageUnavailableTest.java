@@ -1,6 +1,8 @@
 package org.betterautosteve.client;
 
 import org.betterautosteve.inventory.GenericFluidPort.Address;
+import org.betterautosteve.inventory.InvalidStorageException;
+import org.betterautosteve.task.SerialRecipePlan;
 import org.betterautosteve.inventory.ReadBudgetExceededException;
 import org.betterautosteve.plan.ExecutionPlan;
 import org.betterautosteve.task.SerialRecipeConfiguration;
@@ -21,7 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** 丢失或走不到的来源只能按未核实处理，不能当作库存，更不能掩盖接管、权限或写入异常。 */
+/** 区分确定失效与暂时无法核实的来源，不能当作库存，更不能掩盖接管、权限或写入异常。 */
 public final class StorageUnavailableTest {
     private static final String PLAYER="00000000-0000-0000-0000-000000000001",WATER="5:water:null";
     private static final Endpoint A=Endpoint.inventory("world",0,5,4,0,2,0,1);
@@ -31,9 +33,10 @@ public final class StorageUnavailableTest {
     private StorageUnavailableTest()throws Exception { }
     public static void main(String[] args)throws Exception {
         for(String mode:Arrays.asList("blocked-step","blocked-space","guard-manual","guard-budget","guard-world","guard-permission",
-                "guard-release","guard-owned","guard-machine","guard-stale","guard-config",
+                "guard-recheck","guard-release","guard-owned","guard-machine","guard-stale","guard-config",
                 "absent","walk","invalid-height","blocked-unloaded","tank","tank-walk","tank-take","tank-unloaded",
-                "double","machine","take","prepare","short","manual","budget","permission","write","preflight")){
+                "double","machine","take","prepare","short","manual","budget","permission","write","preflight","remote","remote-short","remote-unknown",
+                "tank-survey","tank-survey-short","tank-survey-unknown","tank-remote")){
             new StorageUnavailableTest().run(mode);
         }
         System.out.println("StorageUnavailableTest passed");
@@ -41,6 +44,10 @@ public final class StorageUnavailableTest {
 
     private void run(String mode)throws Exception {
         boolean tank=mode.startsWith("tank");
+        boolean survey=mode.startsWith("tank-survey");
+        boolean remote=mode.startsWith("remote")||mode.equals("tank-remote")||survey;
+        boolean unknown=mode.endsWith("-unknown");
+        boolean shortage=mode.endsWith("-short")||unknown;
         boolean child=mode.equals("take")||mode.equals("write")||mode.equals("prepare");
         ExecutionPlan.Node root=new ExecutionPlan.Node(0,"press","plate",tank?1:2,1,
                 tank?Collections.emptyMap():Collections.singletonMap("ore",1L),
@@ -75,12 +82,34 @@ public final class StorageUnavailableTest {
             // 本组验证到站失败后的处理。若 B 可以远读且已满足目标，本来就不应前往 A。
             access.deniedStores.addAll(Arrays.asList(A.x,B.x));
             if(!mode.equals("short")){access.values.put(B.physicalSlotId(),new Stack("plate",2,64,64));}
-            if(child){access.values.put(A.physicalSlotId(),new Stack("plate",2,64,64));}
+            if(child||mode.equals("guard-recheck")){access.values.put(A.physicalSlotId(),new Stack("plate",2,64,64));}
+        }
+        if(remote){
+            access.remoteMachines=true;
+            access.deniedStores.clear();
+            if(shortage){access.values.clear();access.fluidByPort=Collections.emptyMap();}
+            if(survey&&!shortage){access.storedLiquids.put(B.x,WATER);}
         }
         access.autoProduce=false;access.delayWalk=true;
         SerialRouteWorldPort.Access wrapped=(SerialRouteWorldPort.Access)Proxy.newProxyInstance(
                 getClass().getClassLoader(),new Class<?>[]{SerialRouteWorldPort.Access.class},(proxy,method,args)->{
                     String name=method.getName();
+                    if(remote&&!unknown&&"reach".equals(name)&&((Endpoint)args[0]).x==A.x){
+                        throw new AssertionError("已确定失效的位置不应再前往 "+mode);
+                    }
+                    if(remote&&"pollRemoteSourceSlots".equals(name)&&((Endpoint)((List<?>)args[0]).get(0)).x==A.x){
+                        reads++;
+                        if(unknown){throw new org.betterautosteve.inventory.InventoryLogisticsAdapter.RemoteStockUnavailableException("未加载");}
+                        throw new InvalidStorageException("原位置已无库存方块");
+                    }
+                    if(survey&&"remoteStoredFluids".equals(name)&&((Address)args[0]).x==A.x){
+                        reads++;
+                        if(unknown){throw new ReflectiveOperationException("流体站点未加载");}
+                        return null;
+                    }
+                    if(mode.equals("tank-remote")&&"remoteFluid".equals(name)&&((Address)args[0]).x==A.x){
+                        reads++;throw new InvalidStorageException("站点没有正规IFluidHandler能力");
+                    }
                     if("releaseStorageWalk".equals(name)){
                         if(mode.equals("guard-release")){throw new IllegalStateException("仓储导航未确认释放，停止本轮");}
                         release++;access.walk=null;return null;
@@ -101,17 +130,21 @@ public final class StorageUnavailableTest {
                     if(mode.equals("machine")&&"reach".equals(name)&&((Endpoint)args[0]).x==12){
                         throw new IllegalStateException("真实步行停止：未接近下一站点");
                     }
-                    if("pollSourceSlots".equals(name)&&((Endpoint)((List<?>)args[0]).get(0)).x==A.x){
+                    if(mode.equals("guard-recheck")&&"pollCraftStockAllowed".equals(name)){
+                        throw new InvalidStorageException("站点没有正规IInventory能力");
+                    }
+                    if(!mode.equals("guard-recheck")&&"pollSourceSlots".equals(name)&&((Endpoint)((List<?>)args[0]).get(0)).x==A.x){
                         reads++;
-                        if(mode.equals("double")){throw new ReflectiveOperationException("原版双箱已拆除或连接已改变");}
+                        if(unknown){throw new ReflectiveOperationException("通用库存站点未加载");}
+                        if(mode.equals("double")){throw new InvalidStorageException("原版双箱已拆除或连接已改变");}
                         if(mode.equals("budget")||mode.equals("guard-budget")){throw new ReadBudgetExceededException("读取预算已用尽");}
                         if(mode.equals("permission")||mode.equals("guard-permission")){throw new ReflectiveOperationException("分片库存上下文或权限变化");}
-                        if(!child||mode.equals("take")&&args[1]!=null){throw new ReflectiveOperationException("站点没有正规IInventory能力");}
+                        if(!child||mode.equals("take")&&args[1]!=null){throw new InvalidStorageException("站点没有正规IInventory能力");}
                     }
                     if("pollFluid".equals(name)&&((Address)args[0]).x==A.x){
                         reads++;
                         if(mode.equals("tank-unloaded")){throw new ReflectiveOperationException("流体站点未加载");}
-                        if(!mode.equals("tank-take")||reads>1){throw new ReflectiveOperationException("站点没有正规IFluidHandler能力");}
+                        if(!mode.equals("tank-take")||reads>1){throw new InvalidStorageException("站点没有正规IFluidHandler能力");}
                     }
                     if("pollAllowed".equals(name)&&mode.equals("prepare")&&((TransferIntent)args[0]).source.x==A.x){
                         throw new ReflectiveOperationException("站点没有正规IInventory能力");
@@ -121,10 +154,39 @@ public final class StorageUnavailableTest {
                 });
         SerialRouteWorldPort port=new SerialRouteWorldPort(wrapped,()->access.sequence,route,plan,"episode",saved,
                 child?SerialRouteRun.Missing.preflight("plate",false,2,2):null);
-        ChainStorage storage=new ChainStorage(Collections.singletonList(saved));
+        ChainStorage storage=new ChainStorage(Collections.singletonList(saved),survey);
         if(!mode.equals("guard-machine")&&!mode.equals("guard-stale")&&!mode.equals("guard-owned")){port.useStorage(storage);}
         if(mode.startsWith("guard-")){
             checkChainGuard(mode,port,route,plan,saved);
+            return;
+        }
+        if(remote){
+            ChainStock ledger=new ChainStock();
+            SerialRecipePlan.Result result=null;
+            for(int i=0;i<150&&result==null;i++){
+                access.sequence++;
+                try{result=port.pollPreflight(ledger,Collections.emptyMap());}
+                catch(ReflectiveOperationException failure){if(!port.skipUnavailablePreflight(failure)){throw failure;}}
+            }
+            if(result==null){throw new AssertionError("未结束预检 "+mode);}
+            ChainPreflight.Scan scan=ChainPreflight.Scan.read(new ChainPreflight.Job("main",plan,route,null,saved,null),port,result);
+            if(unknown){
+                if(scan.problems.isEmpty()||!scan.skippedStores.isEmpty()||!scan.needs.isEmpty()){
+                    throw new AssertionError("未知读数被误报为失效或缺料 "+mode);
+                }
+            }else{
+                if(!scan.problems.isEmpty()||scan.needs.isEmpty()==shortage||reads!=1||scan.skippedStores.size()!=1
+                        ||!scan.skippedStores.iterator().next().contains("(5,4,0)")||!access.actions.isEmpty()){
+                    throw new AssertionError(mode+" needs="+scan.needs.size()+" problems="+scan.problems.size()
+                            +" reads="+reads+" skipped="+scan.skippedStores);
+                }
+                storage.retryStorage(A);
+                if(!tank&&!storage.skipped(A)){throw new AssertionError("腾位重试不应重新访问失效仓储");}
+                ChainStorage next=new ChainStorage(Collections.singletonList(saved),survey);
+                if(!next.skippedStores().isEmpty()||next.skipped(A)||survey&&next.nextTank()==null){
+                    throw new AssertionError("新任务应重新核验原配置");
+                }
+            }
             return;
         }
         if(mode.equals("preflight")){
@@ -135,6 +197,9 @@ public final class StorageUnavailableTest {
                 if(port.pollPreflight(ledger,Collections.emptyMap())!=null){break;}
             }
             if(!storage.skipped(A)||reads!=1){throw new AssertionError("预检未记录失效仓储");}
+            if(!port.preflightProblems().isEmpty()||port.uncertainPreflight("plate",false)){
+                throw new AssertionError("失效仓储不应阻断其余库存或隐藏缺料 "+port.preflightProblems());
+            }
             if(port.monitor.snapshot().rows.get(0).stock!=10){throw new AssertionError("跳过未知仓，不能覆盖原全量盘点");}
             port.resetPreflight();
         }

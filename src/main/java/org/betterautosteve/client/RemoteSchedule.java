@@ -4,6 +4,7 @@ import java.util.ArrayDeque;
 import java.util.LinkedHashMap;
 import java.util.List;
 import org.betterautosteve.plan.ExecutionPlan;
+import org.betterautosteve.network.RemoteProtocol.Snapshot;
 import java.util.Map;
 import org.betterautosteve.client.ChainPreflight.Job;
 import org.betterautosteve.task.SupplyLink;
@@ -88,6 +89,14 @@ final class RemoteSchedule {
         return new RemoteReportStock(stock,choices);
     }
     int survey(){return stock.survey(pending);}
+    boolean skipInvalidStore(RemoteOp op,Snapshot receipt){
+        if(blocked||done||plan!=null||current!=null||op==null||pending!=op||op.kind!=RemoteOp.Kind.READ
+                ||receipt.status!=Snapshot.INVALID_STORE||receipt.nativeCleanup||!receipt.rows.isEmpty()
+                ||!receipt.fluids.isEmpty()||receipt.reason==null||receipt.reason.isEmpty()
+                ||!stock.skipInvalidStore(op,receipt.reason)){return false;}
+        pending=null;
+        return true;
+    }
     // 仅由未派发、无在途回执且已松键的导航分支调用。移除不可达仓储后复核全链，不推进原动作。
     boolean skipUnreachable(RemoteOp op){
         if(blocked||done||op==null||pending!=op||current==null||plan==null||!stock.skipUnreachable(op)){return false;}

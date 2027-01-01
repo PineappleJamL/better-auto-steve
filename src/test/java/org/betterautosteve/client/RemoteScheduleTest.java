@@ -3,6 +3,7 @@ package org.betterautosteve.client;
 import org.betterautosteve.client.ChainPreflight.Job;
 import org.betterautosteve.client.RemoteOp.Kind;
 import org.betterautosteve.plan.ExecutionPlan;
+import org.betterautosteve.network.RemoteProtocol.Snapshot;
 import org.betterautosteve.inventory.GenericFluidPort.Address;
 import org.betterautosteve.inventory.GenericFluidPort.Tank;
 import org.betterautosteve.inventory.GenericFluidTransfer.Contents;
@@ -784,6 +785,108 @@ public final class RemoteScheduleTest {
         schedule.accept(ok(1,stack(candidate.identity,1)));
         check(schedule.next()==null&&schedule.done(),"候选产物合计满足后停止");
     }
+    private static void invalidStorage(boolean enough){
+        Job main=job(0,new int[]{2},new String[]{"iron"},new String[]{"plate"});
+        Job child=job(1,new int[]{3},new String[]{"ore"},new String[]{"iron"});
+        Job linked=new Job(child.scope,child.plan,child.route,null,child.stations
+                .putFluidStore(new Address("world",0,18,4,1,0))
+                .putFluidStore(new Address("world",0,19,4,1,0)),child.target);
+        RemoteSchedule schedule=new RemoteSchedule(Arrays.asList(main,linked),Collections.emptyMap(),Collections.emptyMap());
+        Stack[] bag=new Stack[36];Arrays.fill(bag,stack(null,0));
+        Snapshot missing=new Snapshot();
+        missing.status=Snapshot.INVALID_STORE;missing.reason="已配置目标不存在";
+        int skipped=0;
+        while(!schedule.initialStockReady()){
+            RemoteOp read=next(schedule);
+            check(!read.write(),"全仓预检不得写入");
+            if(read.kind==Kind.BAG){schedule.accept(ok(0,bag));continue;}
+            if(read.x()==11||read.x()==18){
+                missing.status=0;
+                check(!schedule.skipInvalidStore(read,missing),"未知回执不得跳过");
+                missing.status=Snapshot.INVALID_STORE;missing.nativeCleanup=true;
+                check(!schedule.skipInvalidStore(read,missing),"原生清理不得跳过");
+                missing.nativeCleanup=false;
+                missing.rows.add(null);
+                check(!schedule.skipInvalidStore(read,missing),"失效回执混入库存数据不得跳过");
+                missing.rows.clear();
+                check(schedule.skipInvalidStore(read,missing),"明确失效的补料共享仓应跳过");
+                check(!schedule.skipInvalidStore(read,missing),"不能重复接纳失效回执");
+                skipped++;
+            }else if(read.x()==10){
+                schedule.accept(answer(0,Collections.singletonMap(0,stack(enough?"iron":null,enough?1:0)),null,bag));
+            }else if(read.fluid!=null){
+                schedule.accept(new RemoteOp.Result(Collections.emptyList(),Collections.emptyMap(),
+                        Collections.singletonMap("water",500L),Collections.emptyMap(),0,null));
+            }else{
+                check(!schedule.skipInvalidStore(read,missing),"机器输出不能跳过");
+                schedule.accept(empty(read,bag));
+            }
+        }
+        check(skipped==2&&!schedule.stock.incomplete()&&schedule.stock.inaccessible(at(11,0))
+                &&!schedule.stock.pickupStore(at(11,0)),"失效仓不能参与取料、腾位或再核实");
+        check(schedule.stock.storedFluids().get("water")==500L,"失效罐后仍盘点有效罐");
+        for(Job job:Arrays.asList(main,linked)){
+            ChainPreflight.Scan scan=schedule.reportStock().poll(job,new ChainStock(),1);
+            String details=String.join(" ",scan.skippedStores);
+            check(scan.problems.isEmpty()&&details.contains("11,4,1")&&details.contains("18,4,1")
+                    &&details.contains("已配置目标不存在"),"主任务和补料共享失效仓明细");
+            if(job==main){check(scan.needs.isEmpty()==enough,"已失效仓不能遮住真实缺料");}
+        }
+        if(enough){
+            RemoteOp take=next(schedule);
+            check(take.kind==Kind.TAKE&&take.x()==10&&!schedule.skipInvalidStore(take,missing),"只从剩余有效仓取料，写入不能跳过");
+            RemoteRun run=new RemoteRun(null,null,null,java.nio.file.Paths.get("."),null,"episode",main,Collections.emptyList());
+            check(!run.status().containsKey("unverifiedStorage"),"足量时不展示失效仓储");
+            try{
+                schedule.accept(answer(0,Collections.singletonMap(0,stack(null,0)),null,bag));
+                throw new AssertionError("最后一仓实物已被取走，必须立即停下");
+            }catch(RemoteScheduleStock.Shortage shortage){
+                run.shortage(shortage);
+                TaskFailureFeedback feedback=TaskRunInputLock.routeFailure(true,run.status());
+                check(feedback!=null&&feedback.lines.stream().anyMatch(line->line.contains("已跳过失效仓储")
+                        &&line.contains("11,4,1")&&line.contains("18,4,1")),"运行中缺料也应保留本轮失效仓储信息");
+            }
+        }
+        RemoteScheduleStock fresh=new RemoteScheduleStock(Arrays.asList(main,linked));
+        check(fresh.pickupStore(at(11,0))&&fresh.visits.stream().anyMatch(op->op.fluid!=null&&op.x()==18),
+                "新一轮必须重查原配置");
+    }
+    private static void alternateLayout(boolean originalValid){
+        Job main=job(0,new int[]{2},new String[]{"iron"},new String[]{"plate"});
+        Job child=job(1,new int[]{3},new String[]{"ore"},new String[]{"iron"});
+        Endpoint original=at(10,0),other=original.inventorySlot(3,0,1);
+        Job linked=new Job(child.scope,child.plan,child.route,null,
+                child.stations.putStorageContainer(other,3,Collections.singletonList(0)),child.target);
+        RemoteSchedule schedule=new RemoteSchedule(Arrays.asList(main,linked),Collections.emptyMap(),Collections.emptyMap());
+        Snapshot missing=new Snapshot();missing.status=Snapshot.INVALID_STORE;missing.reason="库存槽数已改变";
+        Stack[] bag=new Stack[36];Arrays.fill(bag,stack(null,0));
+        Endpoint valid=originalValid?original:other,stale=originalValid?other:original;
+        while(!schedule.initialStockReady()){
+            RemoteOp read=next(schedule);
+            if(read.kind==Kind.BAG){schedule.accept(ok(0,bag));}
+            else if(read.x()!=10){schedule.accept(empty(read,bag));}
+            else if(read.item.inventorySlots==stale.inventorySlots){check(schedule.skipInvalidStore(read,missing),"过期布局可跳过");}
+            else{schedule.accept(answer(0,Collections.singletonMap(0,stack("iron",1)),null,bag));}
+        }
+        check(schedule.stock.inaccessible(stale)&&!schedule.stock.inaccessible(valid)&&schedule.stock.pickupStore(valid)
+                &&!schedule.stock.pickupStore(stale),"同址过期布局不能遮蔽有效授权");
+        RemoteOp take=next(schedule);
+        check(take.kind==Kind.TAKE&&take.item.sameInventorySlot(valid),"同槽必须使用本轮已核实的布局");
+    }
+    private static void machineAndStore(){
+        Job shared=job(0,new int[]{10},new String[]{"iron"},new String[]{"plate"});
+        RemoteSchedule schedule=start(new Job(shared.scope,shared.plan,shared.route,null,
+                shared.stations.putFluidStore(new Address("world",0,10,4,1,0)),null));
+        Snapshot missing=new Snapshot();missing.status=Snapshot.INVALID_STORE;missing.reason="原位置已无库存方块";
+        int checked=0;
+        while(!schedule.initialStockReady()){
+            RemoteOp op=next(schedule);
+            if(op.kind==Kind.BAG){schedule.accept(ok(0));continue;}
+            check(!schedule.skipInvalidStore(op,missing),"同址机器和仓储不能跳过");
+            schedule.accept(op.item==null?ok(0):empty(op));checked++;
+        }
+        check(checked==3,"须核实同址物品仓、机器输出和流体仓");
+    }
     private static void alternateStore(boolean noPath){
         Job original=job(0,new int[]{2},new String[]{"iron"},new String[]{"plate"});
         Job main=new Job(original.scope,original.plan,original.route,null,
@@ -819,6 +922,7 @@ public final class RemoteScheduleTest {
         }
     }
     public static void main(String[] args)throws Exception{
+        invalidStorage(false);invalidStorage(true);machineAndStore();alternateLayout(false);alternateLayout(true);
         alternateStore(false);alternateStore(true);blockedCarrierStore();
         displacedFluid();fullBag();finalBag();wholeTaskShortage(false);wholeTaskShortage(true);outputPermissions();sharedSlot();earlyGoal();earlyFluidGoal();partialCarrier();stalledBatch();
         unavailable(true,false);unavailable(false,false);unavailable(false,true);

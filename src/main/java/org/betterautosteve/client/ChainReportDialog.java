@@ -165,6 +165,10 @@ final class ChainReportDialog {
             rows.add(new Row("",entries.isEmpty()?"":"涉及 "+entries.size()+" 个任务",
                     owner,total,null,-1,editableTasks(total)));
         }
+        if(!report.totals.isEmpty()&&!report.skippedStores.isEmpty()){
+            rows.add(new Row("§6已跳过失效仓储（"+report.skippedStores.size()+"）"));
+            for(String reason:report.skippedStores){rows.add(new Row(reason));}
+        }
         details=new Row(expanded?"[-] 收起任务明细":"[+] 展开任务明细和备选方案");
         if(!taskDetails.isEmpty()){rows.add(details);}
         if(expanded){rows.addAll(taskDetails);}

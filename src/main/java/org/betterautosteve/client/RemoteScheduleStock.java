@@ -37,6 +37,9 @@ final class RemoteScheduleStock {
     private final Map<String,Endpoint> sources=new LinkedHashMap<>(),sharedStores=new LinkedHashMap<>();
     private final Set<String> fixedProof=new LinkedHashSet<>();
     private final Set<String> inaccessible=new LinkedHashSet<>();
+    private final Set<String> invalidViews=new LinkedHashSet<>();
+    private final Set<RemoteOp> storeReads=new LinkedHashSet<>();
+    private final Set<String> skippedStores=new LinkedHashSet<>();
     private final Map<String,RemoteOp> boundInputs=new LinkedHashMap<>();
     private final Set<RemoteOp> refreshing=new LinkedHashSet<>();
     private final Map<String,Address> tanks=new LinkedHashMap<>();
@@ -149,6 +152,11 @@ final class RemoteScheduleStock {
         tanks.forEach((key,at)->{
             if(!whole.contains(key)){visits.add(new RemoteOp(Kind.READ,null,at,null,0,null));}
         });
+        // 只记本次盘点生成的独立仓储请求。机器、共址端口和执行阶段重读不能凭相同坐标跳过。
+        for(RemoteOp op:visits){
+            if(op.item!=null?storage.canStoreAt(op.item)&&!op.automaticItemSide&&op.catalystSlots.isEmpty()
+                    :storage.canStoreAt(op.fluid)){storeReads.add(op);}
+        }
         visits.addAll(readInputs.values());
         visits.add(new RemoteOp(Kind.BAG,null,null,null,0,null));
     }
@@ -209,11 +217,21 @@ final class RemoteScheduleStock {
         return at.physicalInventoryId()+"|"+at.adapter+"|"+at.adapterVersion+"|"+at.inventorySlots+"|"+at.side;
     }
     Iterable<Endpoint> pickupStores(){return sources.values();}
-    boolean inaccessible(Endpoint at){return inaccessible.contains(at.physicalInventoryId());}
+    boolean inaccessible(Endpoint at){
+        return inaccessible.contains(at.physicalInventoryId())||!invalidViews.isEmpty()&&invalidViews.contains(view(at));
+    }
     boolean pickupStore(Endpoint at){
         String key=at.stockSlotId();
         return sources.containsKey(key)&&!machineSlots.containsKey(key)&&!moldSlots.containsKey(key)
-                &&!inaccessible.contains(at.physicalInventoryId());
+                &&!inaccessible(at);
+    }
+    boolean skipInvalidStore(RemoteOp op,String reason){
+        if(!storeReads.remove(op)){return false;}
+        if(op.item!=null){invalidViews.add(view(op.item));}
+        else if((survey(op)&RemoteProtocol.Query.OPTIONAL_FLUID)!=0){return true;}
+        String kind=op.item!=null?"物品仓储":"流体仓储";
+        skippedStores.add(kind+" ("+op.x()+","+op.y()+","+op.z()+") · "+reason);
+        return true;
     }
     boolean skipUnreachable(RemoteOp op){
         if((op.kind!=Kind.TAKE&&op.kind!=Kind.STOW)||op.item==null||op.automaticItemSide||!pickupStore(op.item)){return false;}
@@ -277,6 +295,7 @@ final class RemoteScheduleStock {
     }
     void update(RemoteOp op,RemoteOp.Result result){update(op,result,backpack.auditing(op));}
     void update(RemoteOp op,RemoteOp.Result result,boolean audit){
+        boolean initialStore=storeReads.remove(op);
         if(refreshing.remove(op)&&result.tank==null){throw new IllegalStateException("未确认收货后原输入罐余量");}
         if(result.unavailable!=null){
             String reason=where(op)+" "+result.unavailable;
@@ -319,6 +338,8 @@ final class RemoteScheduleStock {
                     }
                 }
                 if(stack!=null){
+                    // 同一仓位可被多棵树以不同的历史布局授权。保留第一份有效回执所对应的真实端口。
+                    if(initialStore&&earlier==null){sources.replace(key,e);}
                     observed.put(e.stockSlotId(),stack);
                 }else if(op.kind==Kind.READ&&op.readSlots.contains(e.slot)){
                     failedItem(e,where(new RemoteOp(Kind.READ,e,null,null,0,null))+" 服务器未同步槽位");
@@ -408,7 +429,7 @@ final class RemoteScheduleStock {
         if(stack==null||stack.count!=0){throw new IllegalStateException("取回旧模具后原槽未确认清空");}
         observed.put(at.stockSlotId(),stack);
     }
-    Stack at(Endpoint at){return inaccessible.contains(at.physicalInventoryId())?null:observed.get(at.stockSlotId());}
+    Stack at(Endpoint at){return inaccessible(at)?null:observed.get(at.stockSlotId());}
     Map<String,Long> at(Address at){return liquids.getOrDefault(fluidKey(at),Collections.emptyMap());}
     Map<String,Long> carried(){
         Map<String,Long> items=new LinkedHashMap<>();
@@ -550,9 +571,11 @@ final class RemoteScheduleStock {
         final String identity;
         final boolean fluid;
         final long amount;
-        Shortage(String id,boolean fluid,long amount){
+        final String skipped;
+        Shortage(String id,boolean fluid,long amount,Set<String> skippedStores){
             super("缺料 · "+id+" × "+amount+(fluid?" mB":""));
             identity=id;this.fluid=fluid;this.amount=amount;
+            skipped=skippedStores.isEmpty()?"":"已跳过失效仓储 "+String.join("；",skippedStores);
         }
     }
     private void failedItem(Endpoint slot,String reason){
@@ -563,6 +586,7 @@ final class RemoteScheduleStock {
     }
     StorageUnavailable.Impact impact(Job job){
         StorageUnavailable.Impact impact=new StorageUnavailable.Impact();
+        skippedStores.forEach(impact::skippedStore);
         failedItems.forEach(impact::store);
         failedOutputs.forEach(impact::output);
         impact.fluidStores(failedFluids,job.plan);
@@ -577,7 +601,7 @@ final class RemoteScheduleStock {
     }
     IllegalStateException shortage(String id,boolean fluid,long amount){
         String unknown=unavailable(fluid);
-        return unknown.isEmpty()?new Shortage(id,fluid,amount):
+        return unknown.isEmpty()?new Shortage(id,fluid,amount,skippedStores):
                 new IllegalStateException("已核实库存不足 · "+id+" × "+amount+(fluid?" mB":"")+" · "+unknown);
     }
 }
