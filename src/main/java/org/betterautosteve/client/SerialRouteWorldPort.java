@@ -915,6 +915,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
     SerialRoute batchRoute(){return route;}
     ExecutionPlan batchPlan(){return plan;}
     int batchId(){return recipeBatch==null?-1:recipeBatch.recipeNodeId;}
+    @Override public int failureBatchRecipe(){return batchId();}
     boolean canYield(){
         return guard!=null&&guard.verified()&&recipeBatch!=null&&!discarded&&pending==null&&walkingTo==null
                 &&fluidPreparation==null&&itemPreparation==null&&!mergeNeeded&&inputCleanup==null&&fillSearch==null
@@ -1202,8 +1203,27 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
             String note=storage.shortage("");
             if(!note.isEmpty()){facts.put("unverifiedStorage",note);}
         }
-        if(target!=null){facts.put("failureTarget","("+target.x+","+target.y+","+target.z+")");}
+        if(target!=null){
+            facts.put("failureTarget",failurePosition(target));
+            String slot=liveFailureSlot();
+            if(slot!=null){facts.put("failureSlot",slot);}
+        }
         return facts;
+    }
+    private String liveFailureSlot(){
+        if(target==null||"fluid-api".equals(target.adapter)){return null;}
+        // 走到仓储、工作台或模具机器可能只走向锚点，未指向某个已核实的槽。
+        if("已收货，正在取回模具".equals(action)||"取回模具".equals(action)||"核对催化剂槽".equals(action)){
+            return "催化剂槽 "+target.slot;
+        }
+        if("物品投料".equals(action)||"清理机器输入槽".equals(action)){return "输入槽 "+target.slot;}
+        if("收货（物品）".equals(action)||"投料前核对输出槽".equals(action)||action.startsWith("输出槽 ")){
+            return "输出槽 "+target.slot;
+        }
+        return null;
+    }
+    private static String failurePosition(Endpoint endpoint){
+        return endpoint.location==TaskConfiguration.Location.PLAYER?"玩家背包":"("+endpoint.x+","+endpoint.y+","+endpoint.z+")";
     }
     private Map<String,String> failureFacts(String machine){
         Map<String,String> facts=new LinkedHashMap<>();
@@ -1222,20 +1242,34 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         // 预检或首条检查点失败时，最近访问的仓储和上批机器均不是本批的操作地点。
         SerialRecipeConfiguration.Group group=route.recipes==null?null:route.recipes.group(recipeNodeId);
         Map<String,String> facts=failureFacts(machineName(group));
-        if(group!=null&&recipeNodeId!=batchId()){facts.put("batchFeedState","NONE");}
+        if(group!=null&&recipeNodeId!=batchId()&&!returningCollected){facts.put("batchFeedState","NONE");}
+        if(group!=null){
+            String products=failureProductPath(group);
+            if(!products.isEmpty()){facts.put("failureProduct",products);}
+            // 非工作台步骤借用了工作台配方键，处理器名称不能说明实际绑定机器。
+            if(WorkbenchTransaction.isStandardRecipeKey(group.recipeKey)&&(node!=null?!node.kind.craft():
+                    group.nodeIds.stream().map(routePositions::get).filter(java.util.Objects::nonNull)
+                            .noneMatch(index->route.nodes.get(index).kind.craft()))){facts.remove("failureMachine");}
+        }
+        if(node!=null){
+            Endpoint station=node.fluid==null?node.item:fluidPosition(node.fluid);
+            if(station!=null){facts.put("failureTarget",failurePosition(station));}
+            if(node.item!=null&&(node.kind==SerialRoute.Kind.ITEM_INPUT||node.kind==SerialRoute.Kind.ITEM_OUTPUT)){
+                facts.put("failureSlot",(node.kind.input()?"输入槽 ":"输出槽 ")+node.item.slot);
+            }
+            return facts;
+        }
         if(group==null){return facts;}
-        String products=failureProductPath(group);
-        if(!products.isEmpty()){facts.put("failureProduct",products);}
         // 无法定位单步时，只在整组材料入口均指向同一方块时显示坐标。
         String position=null;
         for(String id:group.nodeIds){
             Integer index=routePositions.get(id);
             if(index==null){continue;}
             SerialRoute.Node step=route.nodes.get(index);
-            if(node==null?!step.kind.input():!node.id.equals(id)){continue;}
+            if(!step.kind.input()){continue;}
             Endpoint station=step.fluid==null?step.item:fluidPosition(step.fluid);
             if(station==null){continue;}
-            String coordinate="("+station.x+","+station.y+","+station.z+")";
+            String coordinate=failurePosition(station);
             if(position!=null&&!position.equals(coordinate)){return facts;}
             position=coordinate;
         }
@@ -1286,6 +1320,10 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
     }
     private String machineName(String id){
         SerialRecipeConfiguration.Group group=route.recipes==null||id==null?null:route.recipes.groupFor(id);
+        Integer index=id==null?null:routePositions.get(id);
+        if(group!=null&&index!=null&&!route.nodes.get(index).kind.craft()&&WorkbenchTransaction.isStandardRecipeKey(group.recipeKey)){
+            return "";
+        }
         return machineName(group);
     }
     static String machineName(SerialRecipeConfiguration.Group group){
@@ -2040,11 +2078,18 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
         timing.inventory(false);
         Boolean result=checkGoalStock();
         if(result!=null){timing.inventoryDone();}
-        if(Boolean.FALSE.equals(result)&&recipeBatch!=null&&guard!=null&&!guard.enter(route,recipeBatch,sequence.getAsLong(),
-                SerialRecipeConfiguration.recipe(plan,recipeBatch.recipeNodeId))){
-            timing.machineWaiting();
-            describe(null,guard.reason());
-            return null;
+        if(Boolean.FALSE.equals(result)&&recipeBatch!=null&&guard!=null){
+            int recipe=recipeBatch.recipeNodeId;
+            try{
+                if(!guard.enter(route,recipeBatch,sequence.getAsLong(),SerialRecipeConfiguration.recipe(plan,recipe))){
+                    timing.machineWaiting();
+                    describe(null,guard.reason());
+                    return null;
+                }
+            }catch(RuntimeException blocked){
+                // 批次已经选定，但没有执行任何路线步骤。保留配方，禁止按第一步猜测错误槽。
+                throw new SerialRouteRun.NodeFailure(recipe,"核对机器与电路",blocked);
+            }
         }
         if(result!=null){timing.machineReady();}
         if(Boolean.TRUE.equals(result)&&!oneBatch){monitor.satisfied();}
@@ -7376,7 +7421,7 @@ final class SerialRouteWorldPort implements SerialRouteRun.CatalystPorts {
             for(SerialRoute.Node step:recipeBatch.nodes){
                 if((step.kind.collection()||step.kind==SerialRoute.Kind.ITEM_OUTPUT||step.kind==SerialRoute.Kind.FLUID_OUTPUT)
                         &&!confirmedBatchOutputs.contains(step.id)){
-                    return Progress.blocked("本批产物尚未完成实物收货确认");
+                    return Progress.blockedAt("本批产物尚未完成实物收货确认",step.id);
                 }
             }
             if(recipeBatch.chanceCollectionId!=null&&chanceCollected<recipeBatch.guaranteedPrimaryItems){

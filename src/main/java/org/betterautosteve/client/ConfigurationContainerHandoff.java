@@ -268,6 +268,17 @@ public final class ConfigurationContainerHandoff {
             }
         }
     }
+    static Object idleInventory(Object player,Object source)throws ReflectiveOperationException {
+        if(player==null){return null;}
+        Object inventory=ReflectiveAccess.field(player,"inventoryContainer","field_71069_bz");
+        if(inventory!=ReflectiveAccess.field(player,"openContainer","field_71070_bA")
+                ||!Integer.valueOf(0).equals(ReflectiveAccess.field(inventory,"windowId","field_75152_c"))
+                ||!ReflectiveAccess.clean(inventory)
+                ||ReflectiveAccess.field(ReflectiveAccess.field(player,"inventory","field_71071_by"),"itemStack","field_70457_g")!=null
+                ||Class.forName("net.minecraft.client.gui.inventory.GuiContainer").isInstance(source)
+                &&!ReflectiveAccess.cleanGui(source)){return null;}
+        return inventory;
+    }
     static void beforeTree(Object minecraft,Object source,TreeWindowTransactions transactions)throws ReflectiveOperationException {
         Object player=ReflectiveAccess.field(minecraft,"thePlayer","field_71439_g");
         Object bag=ReflectiveAccess.field(player,"inventory","field_71071_by");

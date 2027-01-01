@@ -48,7 +48,7 @@ final class RemoteOutputCheck {
                     if(r.fluid){pending=read(n.collection.fluidPorts.get(port-items),r.identity);break;}
                 }
             }
-            if(pending!=null){pending.outputCleanup=true;return pending;}
+            if(pending!=null){pending.outputCleanup=true;return pending.forNode(n.id);}
             node++;port=0;
         }
         return null;
@@ -127,7 +127,7 @@ final class RemoteOutputCheck {
             }
         }
         if(pending==null){previous=null;port++;}
-        else{pending.outputCleanup=true;}
+        else{pending.outputCleanup=true;pending.forNode(n.id);}
         return true;
     }
     private void unchanged(String identity,long count){

@@ -31,6 +31,26 @@ public final class ProblemReviewTest {
             changed.put(key,"serialRouteRunning".equals(key)?Boolean.TRUE:"changed");
             check(!ConfigurationClient.sameProblemReview("in",state,changed),"拒绝过期报告 "+key);
         }
+        Map<String,Object> overview=new LinkedHashMap<>(state);
+        overview.put("problemRecipeId",null);overview.put("problemNodeId",null);
+        check(ConfigurationClient.sameProblemReview(null,overview,new LinkedHashMap<>(overview)),"整轮预检失败只打开已核实的原树总览");
+        Map<String,Object> pending=new LinkedHashMap<>(state);pending.put("configuredStartPending",true);
+        check(!ConfigurationClient.sameProblemReview("in",state,pending),"新的开始请求撤销上轮定位");
+        Map<String,Object> report=new LinkedHashMap<>();
+        report.put("phase","BLOCKED");report.put("failureTreeScope",SCOPE);
+        report.put("failureRecipe",6);report.put("reviewNodeId","in");
+        Map<String,Object> terminal=new LinkedHashMap<>(state);
+        TaskRuntimeHost.exposeFailureReview(terminal,report,"run-1",null);
+        check(ConfigurationClient.sameProblemReview("in",terminal,new LinkedHashMap<>(terminal)),"本轮受阻可直接定位");
+        Map<String,Object> nextRun=new LinkedHashMap<>(terminal);
+        TaskRuntimeHost.exposeFailureReview(nextRun,report,"run-2",null);
+        check(!ConfigurationClient.sameProblemReview("in",terminal,nextRun),"同树同节点的新任务也撤销旧报告");
+        report.put("supplyFailure",true);
+        Map<String,Object> unverifiedSource=new LinkedHashMap<>();
+        TaskRuntimeHost.exposeFailureReview(unverifiedSource,report,"run-3",null);
+        check(unverifiedSource.isEmpty(),"补料原树缺失时不回退到主树");
+        Map<String,Object> routeOnly=new LinkedHashMap<>(overview);routeOnly.put("problemNodeId","shared-output");
+        check(ConfigurationClient.sameProblemReview("shared-output",routeOnly,new LinkedHashMap<>(routeOnly)),"无配方归属的共用收货可定位确切步骤");
         check(!ConfigurationClient.sameProblemReview("other",state,state),"不能伪造同配方另一槽位");
         for(String key:Arrays.asList("chainReviewToken","problemTreeScope")){
             Map<String,Object> empty=new LinkedHashMap<>(state);empty.put(key,"");

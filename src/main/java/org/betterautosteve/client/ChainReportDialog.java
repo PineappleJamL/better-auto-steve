@@ -202,7 +202,7 @@ final class ChainReportDialog {
                     +" · "+ConfigurationClient.resourceDisplay(problem.outputNode.output).name;
         }
         target.add(new Row(titles.getOrDefault(problem.scope,problem.title)+circuit,recipe,tasks.get(problem.scope),null,null,
-                problem.recipeId<0||problem.scope==null?-1:index,0));
+                problem.scope==null?-1:index,0));
         if(problem.reason!=null&&!problem.reason.isEmpty()){
             target.add(new Row((problem.pending?"§6":"§c")+problem.reason));
         }
@@ -355,7 +355,10 @@ final class ChainReportDialog {
                     if(row.group!=null&&products.containsKey(row.group.scope)){
                         dialog.icon(products.get(row.group.scope),tx,ty+1);tx+=20;tw-=20;
                     }
-                    if(row.problem>=0){dialog.button(v.review(i),"查看问题节点",true,mx,my);tw-=82;}
+                    if(row.problem>=0){
+                        dialog.button(v.review(i),report.problems.get(row.problem).recipeId<0?"查看路线":"查看问题节点",true,mx,my);
+                        tw-=82;
+                    }
                 }
                 ui.text(text,tx,ty+(sub.isEmpty()?5:0),tw,face==DARK?WHITE:row==details?BLUE:INK);
                 if(!sub.isEmpty()){

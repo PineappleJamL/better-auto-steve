@@ -12,6 +12,7 @@ import org.betterautosteve.task.SupplyLink;
 /** 联机调度只接收已核实的窗口回执。未收齐的批次保留在队列中，不能再次参与投料规划。 */
 final class RemoteSchedule {
     private final Job root;
+    private final List<Job> jobs;
     private final Map<String,List<SupplyLink>> selections;
     private final Map<Integer,Long> incidentalRunsLeft=new LinkedHashMap<>();
     private final Map<String,Long> goals=new LinkedHashMap<>();
@@ -36,6 +37,8 @@ final class RemoteSchedule {
     private RemoteTaskMonitor monitor;
     void monitor(RemoteTaskMonitor value){monitor=value;}
     private RemoteSchedulePlan plan;
+    private RemoteFailure failure;
+    private String stage="核对仓储和输出端口";
     private RemoteOp pending;
     private long tick;
     private boolean done,blocked,planned;
@@ -48,6 +51,7 @@ final class RemoteSchedule {
             Map<String,List<SupplyLink>> selections){
         this.selections=selections;
         if(jobs.isEmpty()){throw new IllegalArgumentException("没有联机主任务");}
+        this.jobs=new java.util.ArrayList<>(jobs);
         root=jobs.get(0);
         stock=new RemoteScheduleStock(jobs);
         this.links=links;this.choices=choices;
@@ -103,7 +107,7 @@ final class RemoteSchedule {
         try{
             if(op.kind==RemoteOp.Kind.STOW){stock.backpack.skipStore();}
             if(op.borrow!=null){current.carriers.skip(op);}
-            plan.confirm(op,new RemoteOp.Result(stock.bag,java.util.Collections.emptyMap(),
+            confirmPlan(op,new RemoteOp.Result(stock.bag,java.util.Collections.emptyMap(),
                     java.util.Collections.emptyMap(),java.util.Collections.emptyMap(),0,null));
             pending=null;
             return true;
@@ -114,26 +118,58 @@ final class RemoteSchedule {
     }
     boolean done(){return done;}
     String status(){return status;}
+    RemoteFailure failure(RemoteOp op){
+        if(failure!=null){return failure;}
+        if(current!=null){return current.failure(op,stage,stage);}
+        if(finishing!=null&&op==null){return finishing.failure(null,stage,stage);}
+        if(op!=null&&stock.boundRead(op)&&(op.item==null||op.readSlots.size()==1)){
+            RemoteFailure bound=boundReadFailure(op);
+            if(bound!=null){return bound;}
+        }
+        return new RemoteFailure(root,-1,null,stage,op==null?stage:op.failureAction(),op,null);
+    }
+    private RemoteFailure boundReadFailure(RemoteOp op){
+        Job tree=null;
+        int recipeId=-1;
+        String step=null;
+        // 同一物理盘点请求可能同时服务多条路线。只定位所有已匹配读槽都指向的位置。
+        for(Job job:jobs){
+            if(job.route.recipes==null){continue;}
+            for(org.betterautosteve.task.SerialRoute.Node node:job.route.nodes){
+                if(!op.matchesSurveyNode(node)){continue;}
+                org.betterautosteve.task.SerialRecipeConfiguration.Group group=job.route.recipes.groupFor(node.id);
+                int matched=group==null?-1:group.recipeNodeId;
+                if(tree!=null&&(!tree.scope.equals(job.scope)||recipeId!=matched)){return null;}
+                step=tree==null?node.id:java.util.Objects.equals(step,node.id)?step:null;
+                recipeId=matched;tree=job;
+            }
+        }
+        return tree==null?null:new RemoteFailure(tree,recipeId,step,stage,op.failureAction(),op,null);
+    }
 
     RemoteOp next(){
         if(done||blocked||pending!=null){return null;}
         tick++;
         try{
             if(finishing!=null){
+                stage="确认机器收尾";
                 if(!finishing.machine.finish()){status="正在核实本批机器收尾";return null;}
                 if(stock.refreshInputs(finishing.machine.scope)){ready.clear();}
                 finishing=null;retryMachine=0;
             }
             if(!stock.visits.isEmpty()){
                 pending=stock.visits.removeFirst();
+                stage=stock.refreshing(pending)?"刷新本轮库存":"核对仓储和输出端口";
                 status="核对联机仓储和输出端口 · 剩余 "+(stock.visits.size()+1)+" 处";
                 return pending;
             }
             if(current==null&&waiting.isEmpty()&&!planned){
                 // 上一批已收齐，后续批次必须按新回执重算。旧候选失去实物时不能陷入等待零批次。
                 ready.clear();
+                stage="核算配方与本轮库存";
                 plan=new RemoteSchedulePlan(stock,links,choices,selections);
-                ready.addAll(plan.batches(root,incidentalRunsLeft));
+                try{ready.addAll(plan.batches(root,incidentalRunsLeft));}
+                catch(RuntimeException problem){failure=plan.failure();throw problem;}
                 planned=true;
                 if(ready.isEmpty()){
                     done=true;status="目标已满足";
@@ -159,6 +195,7 @@ final class RemoteSchedule {
             }
             ready.addAll(deferred);
             if(current!=null&&guardMachines){
+                stage="核对机器端口与配方";
                 status="正在核对机器端口和配方 · "+current.label();
                 if(!current.machine.enter()){return null;}
                 if(current.machine.conflict()){
@@ -184,7 +221,10 @@ final class RemoteSchedule {
                 yieldBatch();
             }
             if(waiting.isEmpty()&&tick<retryMachine){status=waitingForMachine;return null;}
-            if(waiting.isEmpty()){throw new IllegalStateException("当前库存不足以启动下一批，未重复投料");}
+            if(waiting.isEmpty()){
+                stage="核算下一批材料";
+                throw new IllegalStateException("当前库存不足以启动下一批，未重复投料");
+            }
             status=stock.backpack.parked()?stock.backpack.status():"等待 "+waiting.size()+" 个已投批次收货";
             return null;
         }catch(RuntimeException failure){blocked=true;throw failure;}
@@ -202,13 +242,26 @@ final class RemoteSchedule {
         return pending;
     }
     private RemoteOp nextAction(){
+        stage=current.collecting()?"收货与归还催化剂":"准备配方批次";
         RemoteOp next=current.carriers.waiting()
                 ?current.carriers.next(stock,tick,plan.heldItems(),plan.heldFluids()):current.next(tick,plan.heldItems());
-        return stock.backpack.prepare(next,tick,current.spaceHolds(next,plan.heldItems()),plan.heldFluids());
+        try{return stock.backpack.prepare(next,tick,current.spaceHolds(next,plan.heldItems()),plan.heldFluids());}
+        catch(RuntimeException problem){failure=current.failure(next,stage,"核对背包空间");throw problem;}
+    }
+    private void confirmPlan(RemoteOp observed,RemoteOp.Result result){
+        try{plan.confirm(observed,result);}
+        catch(RuntimeException problem){
+            // 已确认动作与整链预留校验是不同阶段。缺料可能来自另一分支。
+            failure=new RemoteFailure(root,-1,null,"复核整链库存","核对材料",null);
+            throw problem;
+        }
     }
     void accept(RemoteOp.Result result){
         if(pending==null||blocked){throw new IllegalStateException("联机回执没有对应的待确认动作");}
+        RemoteScheduleBatch owner=current;
+        RemoteOp action=pending;
         try{
+            if(owner!=null){owner.observedFeed(action,result);}
             // 未写入的缺位回执和独立合堆只刷新背包，不能据此清空罐、扣预留或推进原批次。
             boolean mismatch=pending.kind==RemoteOp.Kind.CRAFT&&pending.craft!=null&&pending.craft.mismatch(result);
             boolean bagOnly=result.noSpace||pending.kind==RemoteOp.Kind.MERGE||mismatch
@@ -216,15 +269,15 @@ final class RemoteSchedule {
             RemoteOp observed=bagOnly?new RemoteOp(RemoteOp.Kind.BAG,null,null,null,0,null):pending;
             stock.update(observed,result,auditing(pending));
             if(stock.backpack.accept(pending,result,tick)){
-                plan.confirm(observed,result);
+                confirmPlan(observed,result);
                 pending=null;return;
             }
             if(current!=null&&current.carriers.accept(pending,result,tick)){
-                plan.confirm(observed,result);
+                confirmPlan(observed,result);
                 pending=null;return;
             }
             if(mismatch){
-                plan.confirm(observed,result);
+                confirmPlan(observed,result);
                 pending.craft.nextVariant(result);
                 pending=null;return;
             }
@@ -234,7 +287,7 @@ final class RemoteSchedule {
             if(current!=null){
                 // 确认零搬运也带回现场库存。先核全链预留，仍有足量实物才归为其它取料障碍。
                 if(result.moved==0&&(pending.kind==RemoteOp.Kind.TAKE||pending.kind==RemoteOp.Kind.FLUID_TAKE)){
-                    plan.confirm(pending,result);
+                    confirmPlan(pending,result);
                 }
                 current.accept(pending,result,tick);
                 finished=current.done();
@@ -242,11 +295,18 @@ final class RemoteSchedule {
                 // 合成可能改变工具身份和容器。放弃旧分配，收齐已投批次后再按新背包计算。
                 // 原罐实量也已随取回改变，兄弟批次不得继续使用先前的清理或取回额度。
                 if(pending.kind==RemoteOp.Kind.CRAFT||pending.expectedInputAmount>0||pending.kind==RemoteOp.Kind.FLUID_CLEAR){ready.clear();}
-                plan.confirm(pending,result);
+                confirmPlan(pending,result);
             }
             pending=null;
             if(finished){planned=false;}
-        }catch(RuntimeException failure){blocked=true;throw failure;}
+        }catch(RuntimeException problem){
+            if(failure==null){
+                failure=problem instanceof RemoteScheduleStock.Shortage&&owner!=null
+                        ?owner.shortage((RemoteScheduleStock.Shortage)problem)
+                        :owner==null?failure(action):owner.failure(action,"处理动作回执","核对动作结果");
+            }
+            blocked=true;throw problem;
+        }
     }
     private void yieldBatch(){
         if(!current.done()){waiting.addLast(current);}

@@ -21,6 +21,7 @@ public final class TaskFailureFeedbackTest {
         mixedFeedFeedback();
         circuitBatchFeedback();
         machineChecks();
+        contextualSummary();
         Map<String,Object> route=new LinkedHashMap<>();
         route.put("reviewIndex",0);
         route.put("failureTarget","(8,64,19)");
@@ -32,64 +33,64 @@ public final class TaskFailureFeedbackTest {
         route.put("feedState","NONE");
         TaskFailureFeedback conflict=TaskFailureFeedback.from(route,key->"流体固化机");
         check(conflict.reason.contains("导航目标冲突"),"正式冲突被通用提示吞掉");
-        check(conflict.lines.equals(Arrays.asList("当前步骤：第 1 步 · 流体固化机","对应产物：钢板、润滑油",
+        check(conflict.lines.equals(Arrays.asList("定位：主树 · 配方 28 · 钢板、润滑油","当前步骤：第 1 步 · 流体固化机",
                 "当前动作：前往仓储取模具 (8,64,19)","失败原因：导航目标冲突","投料状态：本轮尚未投料","处理建议：请重新启动任务。")),"弹窗缺少现场信息");
-        check(TaskFailureFeedback.from(route,key->key).lines.get(0).equals("当前步骤：第 1 步")
+        check(TaskFailureFeedback.from(route,key->key).lines.get(1).equals("当前步骤：第 1 步")
                 &&TaskFailureFeedback.from(route,key->"").lines.get(2).endsWith("(8,64,19)"),
                 "翻译缺失保留操作坐标，不显示未翻译键");
         route.remove("failureRecipe");route.remove("failureProduct");
         nodeFailureNamesProducts();
         route.put("supplyFailure",true);
-        check(TaskFailureFeedback.from(route).lines.get(1).equals("当前动作：补料·前往仓储取模具 (8,64,19)"),
+        check(TaskFailureFeedback.from(route).lines.get(2).equals("当前动作：补料·前往仓储取模具 (8,64,19)"),
                 "补料子任务的操作站点须标明来源");
         route.remove("supplyFailure");
         route.put("feedState","CONFIRMED");
         List<String> confirmed=TaskFailureFeedback.from(route).lines;
-        check(confirmed.get(3).contains("本轮已确认投料")&&confirmed.get(4).contains("避免重复投料")
+        check(confirmed.get(4).contains("本轮已确认投料")&&confirmed.get(5).contains("避免重复投料")
                 &&!confirmed.toString().contains("重新启动"),"已投料不能照搬未投料的建议");
         route.put("reason","节点 2：真实步行停止：门需手动打开");
-        String advice=TaskFailureFeedback.from(route).lines.get(4);
+        String advice=TaskFailureFeedback.from(route).lines.get(5);
         check(advice.contains("手动打开")&&advice.contains("避免重复投料"),"已有投料不应吞掉门挡路的修复办法");
         route.put("reason","节点 2：门口有实体");
-        advice=TaskFailureFeedback.from(route).lines.get(4);
+        advice=TaskFailureFeedback.from(route).lines.get(5);
         check(advice.contains("清空门口")&&!advice.contains("重试"),"已投料不直接引导重试");
         route.put("feedState","UNKNOWN");
         route.put("reason","导航目标冲突");
-        check(!TaskFailureFeedback.from(route).lines.get(4).contains("重新启动"),"未知动作不能建议重新启动");
+        check(!TaskFailureFeedback.from(route).lines.get(5).contains("重新启动"),"未知动作不能建议重新启动");
         route.put("reason","节点 2：java.lang.IllegalStateException: 现场库存已变化");
         List<String> unknown=TaskFailureFeedback.from(route).lines;
-        check(unknown.get(3).contains("待核对")&&unknown.get(4).contains("核对")
+        check(unknown.get(4).contains("待核对")&&unknown.get(5).contains("核对")
                 &&!unknown.toString().contains("重试")&&!unknown.toString().contains("Exception"),"未知动作需核对且不暴露异常类名");
         route.clear();
         route.put("reason","催化剂操作结果未确认");
         List<String> legacy=TaskFailureFeedback.from(route).lines;
-        check(legacy.get(3).contains("待核对")&&!legacy.toString().contains("null")&&!legacy.toString().contains("尚未投料"),
+        check(legacy.get(4).contains("待核对")&&!legacy.toString().contains("null")&&!legacy.toString().contains("尚未投料"),
                 "旧记录不能推断未投料");
         route.put("reason","节点 28：通用物流已尝试，结果待确认；不得回滚或重发");
         List<String> pendingFeed=TaskFailureFeedback.from(route).lines;
-        check(pendingFeed.get(2).contains("投料回执未确认")&&pendingFeed.get(2).contains("禁止回滚或重发")
-                        &&pendingFeed.get(4).contains("核对机器输入槽")&&!pendingFeed.toString().contains("暂时无法确定受阻原因"),
+        check(pendingFeed.get(3).contains("投料回执未确认")&&pendingFeed.get(3).contains("禁止回滚或重发")
+                        &&pendingFeed.get(5).contains("核对机器输入槽")&&!pendingFeed.toString().contains("暂时无法确定受阻原因"),
                 "WAL待确认投料必须显示精确原因，不能泛化为未知阻断");
         route.put("failureAction","收货（物品）");route.put("feedState","CONFIRMED");
         List<String> pendingCollect=TaskFailureFeedback.from(route).lines;
-        check(pendingCollect.get(2).contains("收货回执未确认")&&pendingCollect.get(3).contains("本轮已确认投料")
-                        &&pendingCollect.get(4).contains("机器输出槽")&&!pendingCollect.toString().contains("投料回执未确认"),
+        check(pendingCollect.get(3).contains("收货回执未确认")&&pendingCollect.get(4).contains("本轮已确认投料")
+                        &&pendingCollect.get(5).contains("机器输出槽")&&!pendingCollect.toString().contains("投料回执未确认"),
                 "已确认投料后的收货未知必须保留投料状态，不能误称投料失败");
         route.put("reason","本轮流体动作结果待核对，保留原请求");
         List<String> pendingFluid=TaskFailureFeedback.from(route).lines;
-        check(pendingFluid.get(2).contains("流体动作回执未确认")&&pendingFluid.get(4).contains("流体容器")
+        check(pendingFluid.get(3).contains("流体动作回执未确认")&&pendingFluid.get(5).contains("流体容器")
                         &&!pendingFluid.toString().contains("暂时无法确定受阻原因"),
                 "流体待确认回执必须保留原请求并显示核对方向");
         route.put("reason","物流动作已尝试，结果待确认；不得重发或盲回滚");
         route.put("failureAction","前往仓储取料");
         List<String> pendingSource=TaskFailureFeedback.from(route).lines;
-        check(pendingSource.get(2).contains("取料回执未确认")&&pendingSource.get(4).contains("仓储")
+        check(pendingSource.get(3).contains("取料回执未确认")&&pendingSource.get(5).contains("仓储")
                         &&!pendingSource.toString().contains("暂时无法确定受阻原因"),
                 "普通物流未知变体必须显示取料核对方向");
         route.put("reason","熔炉投料已尝试，完整结果待核对；不得重发或盲回滚");
         route.put("failureAction","投料");
         List<String> pendingFurnaceFeed=TaskFailureFeedback.from(route).lines;
-        check(pendingFurnaceFeed.get(2).contains("投料回执未确认")&&pendingFurnaceFeed.get(4).contains("机器输入槽"),
+        check(pendingFurnaceFeed.get(3).contains("投料回执未确认")&&pendingFurnaceFeed.get(5).contains("机器输入槽"),
                 "熔炉投料未知变体必须显示投料核对方向");
         List<String> narrow=conflict.wrap(36,s->s.codePointCount(0,s.length())*9);
         check(narrow.stream().allMatch(s->s.length()<=4)&&String.join("",narrow).equals(String.join("",conflict.lines)),
@@ -121,7 +122,7 @@ public final class TaskFailureFeedbackTest {
         problem(route,"背包内流体足量，但载体不能按当前数量投料","流体足量","容器");
         route.put("failureAction","清理机器输入罐");
         route.put("failureTarget","(8,64,19)");
-        check(TaskFailureFeedback.from(route).lines.get(1).equals("当前动作：核对流体投料"),
+        check(TaskFailureFeedback.from(route).lines.get(2).equals("当前动作：核对流体投料"),
                 "旧记录不得沿用上一次清罐动作及其可能过期的坐标");
         route.remove("failureAction");route.remove("failureTarget");
         problem(route,"来源有流体，但当前载体无法取出","无法取液","空容器");
@@ -137,6 +138,42 @@ public final class TaskFailureFeedbackTest {
         dependencyRun(false);
         dependencyRun(true);
         System.out.println("TaskFailureFeedbackTest passed");
+    }
+
+    private static void contextualSummary(){
+        Map<String,Object> route=new LinkedHashMap<>();
+        route.put("phase","BLOCKED");
+        route.put("failureTree","补料树 · 玻璃板");
+        route.put("failureRecipe",2);
+        route.put("failureProduct","盖板");
+        route.put("reviewIndex",4);
+        route.put("reviewNodeId","input-3");
+        route.put("failureStage","核对配方批次");
+        route.put("failureMachine","gt.recipe.assembler");
+        route.put("failureAction","复核投入");
+        route.put("failureTarget","(25,7,9)");
+        route.put("failureSlot","输入槽 6");
+        route.put("feedState","NONE");
+        route.put("batchFeedState","NONE");
+        route.put("reason","无法确认本配方是否需要编程电路，已保留原设置并停止投料");
+        List<String> lines=TaskFailureFeedback.from(route,key->"组装机").lines;
+        check(lines.get(0).equals("定位：补料树 · 玻璃板 · 配方 3 · 盖板")
+                &&lines.get(1).equals("当前步骤：第 5 步 · 核对配方批次 · 组装机"),
+                "先显示所属树、配方和产物，步骤编号与实际配置一致 "+lines);
+        check(lines.get(2).equals("当前动作：复核投入 (25,7,9) · 输入槽 6")
+                &&lines.get(3).contains("编程电路")&&lines.contains("投料状态：本批尚未投料"),"保留现场与投料状态 "+lines);
+
+        route.clear();
+        route.put("phase","BLOCKED");
+        route.put("failureStage","核对主任务和补料链接");
+        route.put("failureSlot","输入槽 6");
+        route.put("index",42);
+        route.put("reason","服务端未确认本轮盘点范围");
+        lines=TaskFailureFeedback.from(route).lines;
+        check(lines.get(0).equals("定位：整轮任务")&&lines.contains("当前阶段：核对主任务和补料链接")
+                &&lines.contains("失败原因：服务端未确认本轮盘点范围")
+                &&!lines.toString().contains("第 43 步")&&!lines.toString().contains("输入槽 6"),
+                "全局受阻显示实际阶段，未定位时不使用进度计数或孤立槽号 "+lines);
     }
 
     private static void backpackReceiptPriority(){
@@ -327,9 +364,9 @@ public final class TaskFailureFeedbackTest {
         route.put("feedState","CONFIRMED");
         TaskFailureFeedback note=TaskFailureFeedback.from(route,key->"组装机");
         String shown=String.join("",note.lines);
-        check(note.lines.get(0).contains("第 103 步 · 组装机")&&note.lines.get(1).contains("补料·取料到背包")
+        check(note.lines.get(1).contains("第 103 步 · 组装机")&&note.lines.get(2).contains("补料·取料到背包")
                 &&!shown.contains("(15,64,20)"),"末站不一定是找到材料却无法取出的来源 "+shown);
-        check(note.lines.get(2).contains("来源有材料，但无法取到背包")&&!shown.contains("暂时无法确定")
+        check(note.lines.get(3).contains("来源有材料，但无法取到背包")&&!shown.contains("暂时无法确定")
                 &&!shown.contains("背包空间不足")&&!shown.contains("缺少材料"),"不能把取料失败定性为满包或缺料 "+shown);
         check(shown.contains("来源槽是否允许取出")&&shown.contains("可取的共享仓")&&shown.contains("本轮已确认投料")
                 &&shown.contains("避免重复投料")&&!shown.contains("重试"),"受阻建议应保留投料提醒 "+shown);
@@ -339,11 +376,11 @@ public final class TaskFailureFeedbackTest {
         route.remove("supplyFailure");
         route.put("failureAction","前往仓储取模具");
         List<String> catalyst=TaskFailureFeedback.from(route).lines;
-        check(catalyst.get(1).contains("取模具")&&!catalyst.get(1).contains("补料")
-                &&catalyst.get(3).contains("尚未投料")&&catalyst.get(4).contains("允许取出"),"普通任务保留催化剂动作");
+        check(catalyst.get(2).contains("取模具")&&!catalyst.get(2).contains("补料")
+                &&catalyst.get(4).contains("尚未投料")&&catalyst.get(5).contains("允许取出"),"普通任务保留催化剂动作");
         route.put("feedState","UNKNOWN");
         List<String> unknown=TaskFailureFeedback.from(route).lines;
-        check(unknown.get(3).contains("待核对")&&unknown.get(4).contains("先核对")&&!unknown.toString().contains("重试"),
+        check(unknown.get(4).contains("待核对")&&unknown.get(5).contains("先核对")&&!unknown.toString().contains("重试"),
                 "取料受阻不能覆盖未知回执保护");
     }
 
@@ -355,7 +392,7 @@ public final class TaskFailureFeedbackTest {
         route.put("feedState","UNKNOWN");
         route.put("reason","节点 28：分片库存回调改变原始物品");
         List<String> shown=TaskFailureFeedback.from(route).lines;
-        check(shown.get(1).contains("钢板 → 高级电路板")&&shown.get(3).contains("库存期间")
+        check(shown.get(0).contains("配方 18 · 合成树 → 钢板 → 高级电路板")&&shown.get(3).contains("库存期间")
                         &&shown.get(4).contains("待核对"),
                 "节点报错需显示产物路径并说明库存变化，保持待核对状态 "+shown);
     }
@@ -392,7 +429,7 @@ public final class TaskFailureFeedbackTest {
                 return details;
             }
             public Map<String,String> batchFailureDetails(int recipe,SerialRoute.Node node){
-                check(node==input&&recipe==7,"同一流体的多个节点应按实际受阻的配方与节点定位");
+                check(node==input&&recipe==(preflight?7:-1),"同一流体的多个节点应按实际受阻的配方与节点定位");
                 Map<String,String> details=failureDetails();
                 details.put("failureTarget","(25,66,26)");
                 return details;
@@ -479,7 +516,7 @@ public final class TaskFailureFeedbackTest {
     private static void problem(Map<String,Object> route,String reason,String cause,String advice){
         route.put("reason","节点 1："+reason);
         List<String> lines=TaskFailureFeedback.from(route).lines;
-        check(lines.get(2).contains(cause)&&lines.get(4).contains(advice),"缺少具体修复建议 "+lines);
+        check(lines.get(3).contains(cause)&&lines.get(5).contains(advice),"缺少具体修复建议 "+lines);
     }
 
     private static void check(boolean passed,String message){

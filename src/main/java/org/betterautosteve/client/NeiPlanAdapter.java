@@ -1529,7 +1529,7 @@ public final class NeiPlanAdapter {
                         +" requested="+requested+" reason="+reason);
     }
 
-    private static boolean isWorkbenchHandler(String handler) {
+    static boolean isWorkbenchHandler(String handler) {
         return "codechicken.nei.recipe.ShapedRecipeHandler".equals(handler)
                 || "codechicken.nei.recipe.ShapelessRecipeHandler".equals(handler);
     }

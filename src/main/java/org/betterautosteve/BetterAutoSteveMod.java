@@ -39,6 +39,8 @@ public final class BetterAutoSteveMod {
     @EventHandler
     public void preInit(FMLPreInitializationEvent event) {
         log = event.getModLog();
+        try{org.betterautosteve.network.TreeInventorySync.initialize();}
+        catch(RuntimeException|LinkageError error){log.warn("合成树背包同步不可用，保留原生点击保护",error);}
         directory = event.getModConfigurationDirectory().toPath().resolve("gtnhwalking").resolve("snapshots");
         try {
             RemoteProtocol.initialize();

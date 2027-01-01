@@ -87,12 +87,60 @@ public final class SerialBatchFailureFeedbackTest {
         for(boolean known:new boolean[]{true,false}){
             checkPreflight(route,port,known);
         }
+        checkShortage(route,port,true);
+        checkShortage(route,port,false);
+        checkRound(route,port,true);
+        checkRound(route,port,false);
         checkAllocationFailure(false);
         checkAllocationFailure(true);
         report.put("reason","java.lang.IllegalArgumentException: 冻结批次数量超出已保存容量或缺少保底收货上限");
         feedback=TaskFailureFeedback.from(report);
         check(feedback.reason.contains("模组异常")&&!feedback.reason.contains("检查槽位"),"批次记录异常不能提示机器空间不足");
         System.out.println("SerialBatchFailureFeedbackTest: batch, preflight and allocation checks passed");
+    }
+
+    private static void checkShortage(SerialRoute route,SerialRouteWorldPort port,boolean identified){
+        SerialRouteRun.Missing missing=SerialRouteRun.Missing.preflight("material",false,1,4,identified?3:-1,
+                Collections.emptyList());
+        SerialRouteRun run=new SerialRouteRun(route,new SerialRouteRun.Ports(){
+            public Boolean goalMet(){return false;}
+            public SerialRouteRun.Missing preflightMissing(){return missing;}
+            public SerialRouteRun.Progress step(SerialRoute.Node node,long remaining){throw new AssertionError();}
+            public SerialRouteRun.Progress finishRound(){throw new AssertionError();}
+            public Map<String,String> failureDetails(){return Collections.singletonMap("failureTarget","(99,64,99)");}
+            public Map<String,String> batchFailureDetails(int recipe,SerialRoute.Node node){return port.batchFailureDetails(recipe,node);}
+        });
+        run.tick();
+        run.stopForMissing("缺少材料");
+        Map<String,Object> state=run.status();
+        check("BLOCKED".equals(state.get("phase"))&&"核对材料".equals(state.get("failureStage"))
+                &&"material".equals(state.get("failureMaterial")),"补料无解仍保留缺口身份 "+state);
+        check(identified
+                ? Integer.valueOf(20).equals(state.get("failureRecipe"))&&"feed".equals(state.get("reviewNodeId"))
+                    &&"(12,64,20)".equals(state.get("failureTarget"))&&"输入槽 6".equals(state.get("failureSlot"))
+                : state.get("failureRecipe")==null&&state.get("reviewNodeId")==null
+                    &&state.get("failureTarget")==null&&state.get("failureSlot")==null,
+                "缺料只使用唯一已确认的计划端点，不能借用上一次核对位置 "+state);
+    }
+
+    private static void checkRound(SerialRoute route,SerialRouteWorldPort port,boolean identified){
+        SerialRouteRun run=new SerialRouteRun(route,new SerialRouteRun.Ports(){
+            public Boolean goalMet(){return false;}
+            public SerialRoute.Node plannedNode(SerialRoute.Node node){return "finish".equals(node.id)?node:null;}
+            public SerialRouteRun.Progress step(SerialRoute.Node node,long remaining){return SerialRouteRun.Progress.done();}
+            public SerialRouteRun.Progress finishRound(){return identified
+                    ?SerialRouteRun.Progress.blockedAt("未确认收货","finish"):SerialRouteRun.Progress.blocked("未确认收货");}
+            public int failureBatchRecipe(){return 20;}
+            public Map<String,String> batchFailureDetails(int recipe,SerialRoute.Node node){return port.batchFailureDetails(recipe,node);}
+        });
+        for(int i=0;i<6&&run.running();i++){run.tick();}
+        Map<String,Object> state=run.status();
+        check("BLOCKED".equals(state.get("phase"))&&Integer.valueOf(20).equals(state.get("failureRecipe"))
+                &&"核对本批完成情况".equals(state.get("failureStage")),"收货确认失败保留本批配方 "+state);
+        check(identified
+                ? "finish".equals(state.get("reviewNodeId"))&&"输出槽 9".equals(state.get("failureSlot"))
+                : state.get("reviewNodeId")==null&&state.get("failureTarget")==null&&state.get("failureSlot")==null,
+                "只有已知收货步骤才报告其坐标和槽位 "+state);
     }
 
     private static void checkAllocationFailure(boolean split)throws Exception {
@@ -155,7 +203,7 @@ public final class SerialBatchFailureFeedbackTest {
         TaskFailureFeedback feedback=TaskFailureFeedback.from(preflight.status(),k->"合金炉");
         String shown=feedback.lines.toString();
         check(shown.contains("第 4 步")==known&&shown.contains("本批尚未派发")&&shown.contains("(12,64,20)")
-                &&Integer.valueOf(20).equals(preflight.status().get("failureRecipe"))&&shown.contains("对应产物："+preflight.status().get("failureProduct"))
+                &&Integer.valueOf(20).equals(preflight.status().get("failureRecipe"))&&shown.contains(String.valueOf(preflight.status().get("failureProduct")))
                 &&shown.contains("模组异常")!=known&&!shown.contains("private-material"),"预检反馈 "+shown);
         check(shown.contains("配置量")&&feedback.items.size()==1&&feedback.items.get(0).amount==4,
                 "未生成批次时只显示原配置材料及配置量");

@@ -10,8 +10,13 @@ public final class TaskMonitorViewTest {
                     TaskMonitorView.Layout frame=new TaskMonitorView.Layout(width,height,85,15,failure);
                     check(frame.x>=0&&frame.y>=0&&frame.x+frame.width<=width&&frame.buttonY+20<=height,"面板超出屏幕");
                     check(frame.rows>0&&frame.columns>=2&&frame.details>0,"材料和说明同时保留");
-                    check(frame.gridY+frame.rows*TaskMonitorView.SLOT<=frame.detailY,"材料行与说明重叠");
-                    check(frame.detailY+frame.details*(failure?20:14)<=frame.buttonY,"说明覆盖按钮");
+                    if(failure){
+                        check(frame.detailY+frame.details*20<=frame.gridY-13,"定位在材料格前，说明不覆盖盘点标题");
+                        check(frame.gridY+frame.rows*TaskMonitorView.SLOT<=frame.buttonY,"材料不覆盖按钮");
+                    }else{
+                        check(frame.gridY+frame.rows*TaskMonitorView.SLOT<=frame.detailY,"材料行与说明重叠");
+                        check(frame.detailY+frame.details*14<=frame.buttonY,"说明覆盖按钮");
+                    }
                     check(frame.index(frame.gridX,frame.gridY,0)==0,"首格");
                     check(frame.index(frame.gridX,frame.gridY,1)==frame.columns,"滚动一整行");
                     check(frame.index(frame.gridX,frame.detailY,1)<0,"说明区不是材料");
@@ -54,6 +59,15 @@ public final class TaskMonitorViewTest {
         check(TaskMonitorView.status(state,true,false,true).equals("模组异常"),"内部异常优先于残留缺口");
         state.put("reason","无法核实缺料候选：权限变化");
         check(TaskMonitorView.status(state,true,false,true).equals("任务受阻"),"无法核实不能当作缺料");
+        state.put("failureReason","缺少材料");
+        check(TaskMonitorView.status(state,true,false,true).equals("缺少材料"),"标题使用实际停因，不用外层摘要");
+        state.remove("failureReason");
+        state.put("reviewIndex",3);
+        check(TaskMonitorView.reviewLabel(state).equals("查看路线"),"无可靠步骤身份时只显示查看路线");
+        state.put("reviewNodeId","input-node");
+        check(TaskMonitorView.reviewLabel(state).equals("查看第 4 步配置"),"已知步骤保留原按钮");
+        state.remove("reviewNodeId");
+        state.remove("reviewIndex");
         for(String reason:new String[]{"节点 3：仅从现货供应，缺少 3 件","缺少材料，当前缺口未选择补料任务","工作台合成缺料：铁锭"}){
             state.put("reason",reason);
             check(TaskMonitorView.status(state,true,false,true).equals("缺少材料"),"真实缺料仍要显示 "+reason);
@@ -74,6 +88,27 @@ public final class TaskMonitorViewTest {
         supply.put("phase","UNAVAILABLE");
         state.put("serialRouteRunning",false);
         check(TaskRunInputLock.activePrompt(state)==null,"无法补料后保留完整监控和原因");
+        state.put("chainReviewToken","token");
+        state.put("hostState","READY");
+        state.put("episode","world");
+        state.put("problemTreeScope","bookmark-group");
+        state.put("problemRecipeId",null);
+        check(TaskRunInputLock.reviewReady("token","world",state),"已终止且树归属明确，允许打开总览");
+        state.remove("problemRecipeId");
+        check(!TaskRunInputLock.reviewReady("token","world",state),"缺少定位字段的旧结果不能进入编辑");
+        java.util.Map<String,Object> terminal=new java.util.LinkedHashMap<>();
+        terminal.put("phase","BLOCKED");
+        terminal.put("failureReviewToken","new-result");
+        state.put("serialRoute",terminal);
+        check("new-result".equals(TaskRunInputLock.terminalFailure(state,state,null,null,null)),
+                "首刻已受阻且没有打开过监控，仍应显示摘要");
+        check(TaskRunInputLock.terminalFailure(state,state,null,null,"new-result")==null,"关闭后不反复打开旧终态");
+        check(TaskRunInputLock.terminalFailure(state,state,new Object(),null,null)==null,"不抢现有界面");
+        java.util.Map<String,Object> stale=new java.util.LinkedHashMap<>(state);
+        stale.put("episode","old-world");
+        check(TaskRunInputLock.terminalFailure(stale,state,null,null,null)==null,"不同世界的快照不打开摘要");
+        state.put("serialRouteRunning",true);
+        check(TaskRunInputLock.terminalFailure(state,state,null,null,null)==null,"执行权未释放不打开终态");
         System.out.println("TaskMonitorViewTest: 32 layouts and quantity checks passed");
     }
     private static void check(boolean value,String reason){if(!value){throw new AssertionError(reason);}}

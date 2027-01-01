@@ -28,54 +28,70 @@ final class TaskFailureFeedback {
     final List<Item> items;
     final List<String> lines;
 
-    private TaskFailureFeedback(String reason,List<Item> items,Map<?,?> route,Function<String,String> translate,boolean fluidInput){
+    private TaskFailureFeedback(String reason,List<Item> items,Map<?,?> route,Function<String,String> translate,String raw){
         this.reason=reason;
         this.items=Collections.unmodifiableList(items);
-        Object index=route.get("reviewIndex");
-        String step=index instanceof Number&&((Number)index).intValue()>=0?"第 "+(((Number)index).intValue()+1)+" 步":"本轮任务";
-        Object product=route.get("failureProduct");
-        boolean productKnown=product instanceof String&&!((String)product).trim().isEmpty();
-        Object recipe=route.get("failureRecipe");
-        if(recipe instanceof Number){
-            if(!productKnown){
-                step+=fluidInput||route.get("dependency") instanceof Map<?,?>?" · 配方 "+(((Number)recipe).longValue()+1):" · 配方节点 "+recipe;
+        int index=nonnegativeIndex(route.get("reviewIndex")),recipe=nonnegativeIndex(route.get("failureRecipe"));
+        String product=text(route,"failureProduct");
+        if(product.isEmpty()&&recipe>=0){
+            String kind=text(route,"reviewNodeKind"),identity=text(route,"reviewNodeIdentity");
+            if(!identity.isEmpty()&&("ITEM_OUTPUT".equals(kind)||"FLUID_OUTPUT".equals(kind))){
+                product=GameDisplayNames.resource(identity).name;
+                if("未知物品".equals(product)||"未知流体".equals(product)){
+                    product=TreeCaptureDiagnostics.identity(identity);
+                }
             }
         }
-        Object machine=route.get("failureMachine"),action=route.get("failureAction");
-        if(machine instanceof String&&!((String)machine).isEmpty()){
-            String name=translate.apply((String)machine);
-            if(name!=null&&!name.trim().isEmpty()&&!machine.equals(name)){step+=" · "+name;}
+        String tree=text(route,"failureTree");
+        boolean supply=Boolean.TRUE.equals(route.get("supplyFailure"));
+        if(tree.isEmpty()){tree=supply?"补料树":recipe>=0||index>=0?"主树":"整轮任务";}
+        String location=tree+(recipe>=0?" · 配方 "+(recipe+1L):"")+(product.isEmpty()?"":" · "+product);
+        String stage=text(route,"failureStage"),action=text(route,"failureAction");
+        String step=index>=0?"第 "+(index+1L)+" 步"+(stage.isEmpty()?"":" · "+stage):
+                stage.isEmpty()?(action.isEmpty()?"未记录":action):stage;
+        String machine=text(route,"failureMachine");
+        if(!machine.isEmpty()){
+            String name=translate.apply(machine);
+            if(name!=null&&!name.trim().isEmpty()&&!machine.equals(name)){step+=" · "+name.trim();}
         }
-        // 取料时站点是仓储，不能将其坐标标在当前配方的机器名后。
-        String operation=action instanceof String&&!((String)action).isEmpty()?(String)action:"未记录";
+        boolean unknown=Boolean.TRUE.equals(route.get("unknown"));
+        String operation=action;
         if("已收货，正在取回模具".equals(operation)){operation="取回模具";}
-        Object target=route.get("failureTarget");
-        String raw=String.valueOf(route.get("reason"));
+        String target=text(route,"failureTarget"),slot=text(route,"failureSlot");
         if(raw.contains(CIRCUIT_BEFORE_WRITE)||circuitReceiptBlock(raw)){
             operation=raw.contains("旧编程电路未清空")?"自动清空编程电路":"设置编程电路";
         }
-        // 旧版在前往流体入口前就受阻，保留的动作与坐标属于上一个到达点。
+        // 旧记录和来源扫描失败可能留下上一站的坐标。槽号也只能和同一位置一起使用。
         if(raw.contains(LEGACY_FLUID_INPUT)){operation="核对流体投料";}
-        // 扫完来源才报告取料失败，最后访问的坐标不一定是有货却无法取出的槽。
         else if(raw.contains(ITEM_SOURCE_BLOCKED)){operation=operation.contains("取模具")?"取模具到背包":"取料到背包";}
-        else if(target instanceof String&&!((String)target).isEmpty()){operation+=" "+target;}
-        if(Boolean.TRUE.equals(route.get("supplyFailure"))){operation="补料·"+operation;}
-        // 只拆分下方已翻译的提示，原始异常、物品身份等诊断数据不直接显示。
+        else if(!target.isEmpty()){
+            operation+=(operation.isEmpty()?"":" ")+target+(slot.isEmpty()?"":" · "+slot);
+        }
+        if(supply&&!operation.isEmpty()){operation="补料·"+operation;}
+        // 只拆分已翻译的提示，原始异常和物品身份仍留给日志。
         int split=reason.indexOf("，请");
         String cause=split<0?reason:reason.substring(0,split);
         String advice=split<0?"请检查现场和步骤配置。":reason.substring(split+1);
         Object feed=route.get("feedState"),batch=route.get("batchFeedState");
         // 旧版在收货后清空了批次，归还期的 NONE 无法证明这批没有投料。
         if("取回模具".equals(action)&&"NONE".equals(batch)){batch=null;}
+        // 联机结果未知时，没有收到投料回执不能用来证明本批尚未投料。
+        if(unknown){
+            if(feed==null){feed="UNKNOWN";}
+            cause+=" · 已暂停整轮，不自动重发";
+            // 即使动作属于取料或收货，已确认未投料也不能作为重发许可。
+            if(!knownReceiptAdvice(advice)){advice="请先核对当前动作涉及的背包、机器或仓储。";}
+        }
         boolean collected="COLLECTED".equals(batch);
-        boolean mixed="UNKNOWN".equals(feed)&&"true".equals(route.get("feedConfirmed"));
+        boolean mixed="UNKNOWN".equals(feed)&&("true".equals(route.get("feedConfirmed"))
+                ||Boolean.TRUE.equals(route.get("feedConfirmed")));
         boolean none="NONE".equals(feed)&&(batch==null||"NONE".equals(batch));
         String state=mixed?"本轮已确认投料，仍有回执待核实":
                 "CONFIRMED".equals(feed)?"本轮已确认投料":none?"本轮尚未投料":"本轮投料结果待核对";
         boolean knownReceiptBlock=unknownReceiptBlock(raw)||fluidReceiptBlock(raw)||circuitReceiptBlock(raw)
                 ||catalystReceiptBlock(raw)||backpackReceiptAction(raw)!=null;
         if(mixed||"CONFIRMED".equals(feed)||"CONFIRMED".equals(batch)){
-            // 保留疏通、补料等针对性建议，去掉可能再次派料的重启提示。
+            // 保留疏通等针对性建议，去掉可能再次派料的重启提示。
             advice=advice.replace("后重试。","。").replace("再试。","。");
             if(split<0||advice.contains("重新启动")||advice.contains("重试")){advice="";}
             advice+="请核对已投材料，避免重复投料。";
@@ -84,40 +100,51 @@ final class TaskFailureFeedback {
         }
         if(collected){
             // 收货和归还是两笔动作。归还尚无回执时不能宣称模具仍在原槽。
-            String mold=knownReceiptBlock?"模具归还结果待核实":"模具待取回";
+            String mold=knownReceiptBlock||unknown?"模具归还结果待核实":"模具待取回";
             state="本批已收货，"+mold+("CONFIRMED".equals(feed)||"UNKNOWN".equals(feed)?" · "+state:"");
         }else if(batch!=null){
             String current="CONFIRMED".equals(batch)?"本批已投料":"NONE".equals(batch)?"本批尚未投料":"本批投料结果待核实";
             state=!mixed&&batch.equals(feed)?current:current+" · "+state;
         }
         List<String> summary=new ArrayList<>();
-        summary.add("当前步骤："+step);
-        if(productKnown){
-            summary.add("对应产物："+product);
-        }else if(route.get("failureRecipe") instanceof Number){
-            // Older and non-recipe callers may only provide the reviewed output node.
-            Object kind=route.get("reviewNodeKind"),identity=route.get("reviewNodeIdentity");
-            if(identity instanceof String&&("ITEM_OUTPUT".equals(kind)||"FLUID_OUTPUT".equals(kind))){
-                GameDisplayNames.Display display=GameDisplayNames.resource((String)identity);
-                String name=display.name;
-                if("未知物品".equals(name)||"未知流体".equals(name)){name=TreeCaptureDiagnostics.identity((String)identity);}
-                summary.add("对应产物："+name);
-            }
-        }
-        summary.add("当前动作："+operation);
+        summary.add("定位："+location);
+        summary.add((index>=0?"当前步骤：":"当前阶段：")+step);
+        summary.add("当前动作："+(operation.isEmpty()?"未记录":operation));
         summary.add("失败原因："+cause);
-        if(route.get("dependency") instanceof Map<?,?>){
+        summary.add("投料状态："+state);
+        summary.add("处理建议："+advice);
+        if(!unknown&&route.get("dependency") instanceof Map<?,?>){
             String amounts=dependencyAmounts((Map<?,?>)route.get("dependency"));
             if(!amounts.isEmpty()){summary.add(amounts);}
         }
         Object unverified=route.get("unverifiedStorage");
-        if(unverified instanceof String&&materialShortage(raw)){
+        if(!unknown&&unverified instanceof String&&materialShortage(raw)){
             summary.add((String)unverified);
         }
-        summary.add("投料状态："+state);
-        summary.add("处理建议："+advice);
         if(!items.isEmpty()&&route.get("materialLabel") instanceof String){summary.add((String)route.get("materialLabel"));}
         lines=Collections.unmodifiableList(summary);
+    }
+
+    private static boolean knownReceiptAdvice(String advice){
+        return (advice.startsWith("请核对")||advice.startsWith("请先核对"))
+                &&!advice.contains("重试")&&!advice.contains("再试")&&!advice.contains("重新开始")
+                &&!advice.contains("重新启动")&&!advice.contains("继续")&&!advice.contains("补料");
+    }
+
+    private static int nonnegativeIndex(Object value){
+        if(!(value instanceof Number)){return -1;}
+        long number=((Number)value).longValue();
+        return number>=0&&number<=Integer.MAX_VALUE?(int)number:-1;
+    }
+
+    private static String text(Map<?,?> route,String key){
+        Object value=route.get(key);
+        return value instanceof String?((String)value).trim():"";
+    }
+
+    static String rawReason(Map<?,?> route){
+        String detail=text(route,"failureReason");
+        return detail.isEmpty()?text(route,"reason"):detail;
     }
 
     List<String> wrap(int available,SerialRouteStatus.Width width)throws ReflectiveOperationException {
@@ -170,12 +197,11 @@ final class TaskFailureFeedback {
     }
 
     static TaskFailureFeedback from(Map<?,?> route,Function<String,String> translate){
-        Object detail=route.get("reason");
-        String raw=detail instanceof String ? (String)detail : "";
+        String raw=rawReason(route);
+        boolean unknown=Boolean.TRUE.equals(route.get("unknown"));
         List<Item> items=new ArrayList<>();
         String transferReason=null;
-        boolean fluidInput=false;
-        Object reported=route.get("reasonItems");
+        Object reported=unknown?null:route.get("reasonItems");
         if(reported instanceof List<?>){
             for(Object entry:(List<?>)reported){
                 if(!(entry instanceof Map<?,?>)){continue;}
@@ -186,7 +212,6 @@ final class TaskFailureFeedback {
                     boolean fluid=Boolean.TRUE.equals(row.get("fluid"))||GameDisplayNames.fluidRegistryName(resource)!=null;
                     items.add(new Item(resource,((Number)amount).longValue(),fluid));
                     if(fluid&&row.get("fluidInput") instanceof String){
-                        fluidInput=true;
                         transferReason=fluidInputReason(row,resource,((Number)amount).longValue());
                     }else if(row.get("occupancyCause") instanceof String&&row.get("outputSlot") instanceof Number){
                         transferReason="输出槽 "+row.get("outputSlot")+" 被 "+GameDisplayNames.resource(resource).name
@@ -205,7 +230,7 @@ final class TaskFailureFeedback {
                 }
             }
         }
-        if(items.isEmpty()){
+        if(!unknown&&items.isEmpty()){
             // 兼容旧节点的纯文本原因；带 NBT 摘要的身份必须用结构化原值。
             Matcher matcher=LABELED_ITEM.matcher(raw);
             while(matcher.find()){
@@ -214,12 +239,13 @@ final class TaskFailureFeedback {
                 items.add(new Item(name.length()+":"+name+":"+matcher.group(2)+":null",Long.parseLong(matcher.group(4)),false));
             }
         }
-        if(route.get("dependency") instanceof Map<?,?>){
+        if(!unknown&&route.get("dependency") instanceof Map<?,?>){
             transferReason=dependencyReason((Map<?,?>)route.get("dependency"));
         }
         Object action=route.get("failureAction");
         String actionText=action instanceof String?(String)action:"";
-        return new TaskFailureFeedback(transferReason==null?reason(raw,actionText):transferReason,items,route,translate,fluidInput);
+        String cause=unknown&&materialShortage(raw)?"当前动作回执未确认":transferReason==null?reason(raw,actionText):transferReason;
+        return new TaskFailureFeedback(cause,items,route,translate,raw);
     }
 
     private static String fluidInputReason(Map<?,?> row,String identity,long required){
@@ -288,7 +314,6 @@ final class TaskFailureFeedback {
                 ||raw.contains("缺少材料，")||raw.endsWith("缺少材料")||raw.contains("缺少合成材料")||raw.endsWith("缺少催化剂");
     }
 
-    private static String reason(String raw){return reason(raw,"");}
 
     private static String backpackReceiptAction(String raw){
         if(raw.contains("背包换装结果未知")){return "背包换装";}
@@ -323,6 +348,11 @@ final class TaskFailureFeedback {
                     raw.contains("机器正在加工")?"，机器仍在加工或等待出料":
                     "，未能确认安全清空";
             return "旧编程电路未清空"+condition+"，请核对机器的虚拟电路槽。";
+        }
+        if(raw.contains("服务端未确认本轮盘点范围")){return "服务端未确认本轮盘点范围，请核对已配置仓储和端口。";}
+        if(raw.contains("机器或端口已失效")){return "机器或端口已失效，请核对本树的机器和端口配置。";}
+        if(raw.contains("无法核实")&&(raw.contains("仓库")||raw.contains("仓储")||raw.contains("库存"))){
+            return "无法核实仓储库存，请核对已配置仓储及其访问权限。";
         }
         if(raw.contains("机器正在加工")){
             return "机器仍在加工或等待出料，请核对机器与输出仓。";
@@ -526,6 +556,9 @@ final class TaskFailureFeedback {
         }
         if(raw.contains("背包空间不足，未收产物留在机器")){return "背包空间不足，剩余产物留在机器。";}
         if(raw.contains("背包")&&(raw.contains("空间")||raw.contains("物品栏不足")||raw.contains("容量")||raw.contains("放不下"))){return "背包空间不足，请腾出空位。";}
+        if(raw.contains("链接未全部保存")){return "链接未全部保存，请重新核对已保存的补料链接。";}
+        if(raw.contains("任务链未核实")){return "任务链未核实，请核对任务配置和补料链接。";}
+        if(raw.contains("共享仓储更新失败")){return "共享仓储更新失败，请核对共享仓储的配置和状态。";}
         if(raw.contains("目标材料没有增加")){return "补料后没有收到所需材料。";}
         if(raw.contains("没有可执行的流体收取组合")){return "现有容器无法收取所需流体。";}
         if(raw.contains("禁止")||raw.contains("权限")||raw.contains("访问面")||raw.contains("拒绝")||raw.contains("未授权")){return "无法操作绑定位置，请检查访问权限。";}
@@ -547,7 +580,9 @@ final class TaskFailureFeedback {
             return "现有材料无法做出符合配方的产物。";
         }
         if(raw.contains("变化")||raw.contains("已改变")){return "现场已变化，请检查后重试。";}
-        if(raw.contains("距离")||raw.contains("行走")||raw.contains("到达")){return "无法到达绑定位置，请检查通路。";}
+        if(raw.contains("距离")||raw.contains("行走")||raw.contains("到达")||raw.contains("无法到站")){
+            return "无法到达绑定位置，请检查通路。";
+        }
         if(raw.contains("容量")){return "绑定位置空间不足，请检查槽位。";}
         return "暂时无法确定受阻原因，请保留本轮日志并反馈。";
     }

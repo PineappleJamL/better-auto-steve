@@ -1565,10 +1565,17 @@ public final class TaskRuntimeHost implements AutoCloseable {
         }catch(Exception|LinkageError problem){
             LOG.warn("event=parallel_blocked run="+serialSupplyRunId+" reason="+message(problem));
             Map<String,Object> failure=new LinkedHashMap<>(active.currentRun().status());
-            failure.put("phase","BLOCKED");failure.put("running",false);failure.put("reason",message(problem));
+            if(!"BLOCKED".equals(failure.get("phase"))){
+                SerialRouteWorldPort port=active.currentPort();
+                int recipe=port.batchId();
+                if(recipe>=0){failure.put("failureRecipe",recipe);failure.putAll(port.batchFailureDetails(recipe,null));}
+                else{failure.putAll(port.failureDetails());}
+                failure.put("failureStage","切换并行批次");
+            }
+            failure.put("reason",message(problem));
             NeiSupplyCatalog.Candidate tree=active.servicingOwner?(frame==null?null:frame.tree):active.currentSource();
-            pauseSerialRoute();
-            supplyFailure=failure;supplyTerminalTree=tree;
+            failure.putIfAbsent("failureStage","并行批次执行");
+            stopSerialWithFailure(failure,tree,serialMainScope,Collections.emptyMap());
         }
     }
     private void serviceSerialRoute(){
@@ -1620,7 +1627,9 @@ public final class TaskRuntimeHost implements AutoCloseable {
                             +TaskFailureFeedback.fluidInputLog(terminal.get("reasonItems")));
                 }
                 if(frame!=null){finishSupply(frame,terminal);return;}
-                pauseSerialRoute();
+                if("BLOCKED".equals(terminal.get("phase"))){
+                    stopSerialWithFailure(terminal,null,serialMainScope,Collections.emptyMap());
+                }else{pauseSerialRoute();}
             }
         }
     }
@@ -1641,7 +1650,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
     boolean requestChainReview(String token,int index){
         Map<String,Object> state=supplyUiSnapshot();
         ChainReport report=currentReport(state,token);
-        if(report==null||index<0||index>=report.problems.size()||report.problems.get(index).recipeId<0){return false;}
+        if(report==null||index<0||index>=report.problems.size()||report.problems.get(index).scope==null){return false;}
         return offerSupplyInput(new SupplyInput(token,"review",index,(String)state.get("serialSupplyRunId")));
     }
     boolean respondToChainLinks(String token,boolean save,Map<String,List<SupplyLink>> changes){
@@ -1856,10 +1865,11 @@ public final class TaskRuntimeHost implements AutoCloseable {
                 if("review".equals(input.action)){
                     ChainReport.Problem problem=report.problems.get(input.choice);
                     ChainPreflight.Job job=check.job(problem.scope);
-                    if(job==null||problem.recipeId<0){throw new IllegalStateException("无法定位原任务配方");}
+                    if(job==null){throw new IllegalStateException("无法定位原任务书签组");}
                     Map<String,Object> review=new LinkedHashMap<>();
                     review.put("chainReviewToken",token);review.put("problemTreeScope",problem.scope);
-                    review.put("problemRecipeId",problem.recipeId);review.put("problemNodeId",problem.nodeId);
+                    review.put("problemRecipeId",problem.recipeId<0?null:problem.recipeId);
+                    review.put("problemNodeId",problem.nodeId);
                     if(job.source!=null){review.put("supplyBookmarkSource",job.source);}
                     pauseSerialRoute();
                     chainReview=Collections.unmodifiableMap(review);
@@ -1894,6 +1904,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
             try{check.tick();}
             catch(ChainStock.Changed|GenericInventoryPort.BackpackChangedException changed){
                 ChainPreflight.Job failed=check.currentJob();
+                if(failed==null){throw changed;}
                 check.cancel();
                 String reason=changed.getMessage();
                 if(remote==null&&changed instanceof ChainStock.BagChanged){
@@ -2222,8 +2233,22 @@ public final class TaskRuntimeHost implements AutoCloseable {
                 LOG.warn("event=chain_preflight_failed",error);
                 boolean writing=chain.saving!=null||input!=null&&"save".equals(input.action);
                 String detail=chain.refreshOnly?"共享仓储更新失败，本轮已停止：":writing?"链接未全部保存，未投料：":"任务链未核实，未投料：";
-                pauseSerialRoute();
-                serialFailure=detail+message(error);
+                ChainPreflight.Job failed=chain.check.currentJob();
+                boolean refresh=chain.refreshOnly;
+                Map<String,Object> facts=new LinkedHashMap<>();
+                SupplyFrame frame=refresh?supplyFrames.peek():null;
+                if(refresh){
+                    // 仓储更新没有配方动作，投料事实只取正在等待的执行层。
+                    SerialRouteWorldPort port=frame==null?serialPort:frame.port;
+                    Map<String,String> execution=port==null?Collections.emptyMap():port.failureDetails();
+                    facts.put("feedState",execution.getOrDefault("feedState","UNKNOWN"));
+                    facts.put("feedConfirmed",execution.get("feedConfirmed"));
+                }else{facts.put("feedState","NONE");}
+                facts.put("reason",detail+message(error));
+                facts.put("failureStage",refresh?"更新共享仓储":writing?"保存补料链接":"预检任务链");
+                NeiSupplyCatalog.Candidate source=refresh?(frame==null?null:frame.tree):failed==null?null:failed.source;
+                String scope=refresh||failed==null?serialMainScope:failed.scope;
+                stopSerialWithFailure(facts,source,scope,Collections.emptyMap());
                 return true;
             }
         }
@@ -2507,16 +2532,27 @@ public final class TaskRuntimeHost implements AutoCloseable {
             monitor.link(branch,port.monitor);
             parentPort.monitor.shortage(request.need.identity,request.need.fluid,0);
             suppliesStarted++;supplyRequest=null;
-        }catch(Exception|LinkageError invalid){stopSupply("补料任务无法开始："+message(invalid));}
+        }catch(Exception|LinkageError invalid){
+            stopSupply("补料任务无法开始："+message(invalid));
+            Map<String,Object> child=new LinkedHashMap<>(supplyFailure);
+            child.keySet().removeAll(java.util.Arrays.asList("reviewNodeId","reviewIndex","reviewNodeKind",
+                    "reviewNodeIdentity","failureTarget","failureMachine","failureSlot","failureAction","failureMaterial",
+                    "batchFeedState","reasonItems","materialLabel","dependency"));
+            child.put("failureRecipe",selected.target.id);
+            child.put("failureProduct",GameDisplayNames.resource(selected.target.output).name);
+            child.put("failureStage","准备补料任务");
+            supplyFailure=Collections.unmodifiableMap(withFailureTree(child,selected.candidate,selected.candidate.treeScope));
+            supplyTerminalTree=selected.candidate;
+        }
     }
 
     private void finishSupply(SupplyFrame frame,Map<String,Object> terminal){
         frame.port.discard();supplyFrames.pop();
         if("BLOCKED".equals(terminal.get("phase"))){
             // 子任务执行失败与检索不到补料树分开。只留下失败摘要和原树引用，撤销整轮执行权。
-            pauseSerialRoute();
-            supplyFailure=terminal;
-            supplyTerminalTree=frame.tree;
+            Map<String,Object> failure=new LinkedHashMap<>(terminal);
+            failure.put("supplyFailure",true);
+            stopSerialWithFailure(failure,frame.tree,null,Collections.emptyMap());
             return;
         }
         if(!"COMPLETED".equals(terminal.get("phase"))){
@@ -2538,9 +2574,42 @@ public final class TaskRuntimeHost implements AutoCloseable {
         (parent==null?serialPort:parent.port).monitor.shortage(request.need.identity,request.need.fluid,request.need.amount);
         // 冻结真正缺料的执行层，根树只负责停止。查看配置和材料书签必须指向同一棵树。
         request.parent.stopForMissing(reason);
-        Map<String,Object> detail=request.parent==serialRun?Collections.emptyMap():request.parent.status();
+        Map<String,Object> detail=request.parent.status();
         LOG.warn("event=serial_supply_blocked reason="+reason+ShortageLog.blocked(serialSupplyRunId,request.scope,request.need));
-        pauseSerialRoute();supplyTerminal=view;supplyTerminalTree=request.tree;supplyFailure=detail;
+        stopSerialWithFailure(detail,request.tree,request.scope,view);
+    }
+
+    private void stopSerialWithFailure(Map<String,Object> report,NeiSupplyCatalog.Candidate tree,String scope,
+            Map<String,Object> prompt){
+        Map<String,Object> failure=withFailureTree(report,tree,scope);
+        failure.put("phase","BLOCKED");failure.put("running",false);
+        failure.put("failureReviewToken",java.util.UUID.randomUUID().toString());
+        pauseSerialRoute();
+        supplyFailure=Collections.unmodifiableMap(failure);supplyTerminalTree=tree;supplyTerminal=prompt;
+    }
+    private static Map<String,Object> withFailureTree(Map<String,Object> report,NeiSupplyCatalog.Candidate tree,String scope){
+        Map<String,Object> failure=new LinkedHashMap<>(report);
+        if(tree!=null){
+            failure.put("failureTreeScope",tree.treeScope);
+            failure.put("failureTree","补料树 · 第 "+tree.id.substring(tree.id.lastIndexOf('/')+1)+" 组");
+            failure.put("supplyFailure",true);
+        }else{
+            boolean supply=Boolean.TRUE.equals(failure.get("supplyFailure"));
+            failure.put("failureTreeScope",supply?null:scope);
+            failure.put("failureTree",supply?"补料树":"主树");
+        }
+        return failure;
+    }
+    static void exposeFailureReview(Map<String,Object> ui,Map<?,?> report,String token,NeiSupplyCatalog.Candidate tree){
+        Object scope=report.get("failureTreeScope"),recipe=report.get("failureRecipe"),node=report.get("reviewNodeId");
+        if(token==null||token.isEmpty()||!"BLOCKED".equals(report.get("phase"))||!(scope instanceof String)
+                ||((String)scope).isEmpty()||tree!=null&&!scope.equals(tree.treeScope)){return;}
+        if(tree==null&&Boolean.TRUE.equals(report.get("supplyFailure"))){return;}
+        ui.put("chainReviewToken",token);ui.put("problemTreeScope",scope);
+        ui.put("problemRecipeId",recipe instanceof Integer&&(Integer)recipe>=0?recipe:null);
+        ui.put("problemNodeId",node instanceof String&&!((String)node).isEmpty()?node:null);
+        if(tree==null){ui.remove("supplyBookmarkSource");}
+        else{ui.put("supplyBookmarkSource",tree);}
     }
     Map<String,Object> furnaceMaterialFixture(Object expectedPlayer, Callable<Map<String,Object>> action) throws Exception {
         return furnaceFixtureIdle(expectedPlayer, action);
@@ -3394,8 +3463,17 @@ public final class TaskRuntimeHost implements AutoCloseable {
             remoteRun.shortage(missing);
             clearSupplyState();
         }catch(Exception|LinkageError error){
-            remoteRun.stop(RemoteRun.detail(error),true);
-            clearSupplyState();
+            if(chain!=null){
+                ChainPreflight.Job failed=chain.check.currentJob();
+                remoteRun.stop(RemoteRun.detail(error),true);
+                Map<String,Object> facts=new LinkedHashMap<>(remoteRun.status());
+                facts.put("failureStage","预检任务链");
+                stopSerialWithFailure(facts,failed==null?null:failed.source,
+                        failed==null?serialMainScope:failed.scope,Collections.emptyMap());
+            }else{
+                remoteRun.stop(RemoteRun.detail(error),true);
+                clearSupplyState();
+            }
         }
     }
     private void remoteFailure(Throwable error){
@@ -4526,7 +4604,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
         if(serialSupplyRunId!=null){state.put("serialSupplyRunId",serialSupplyRunId);}
         if(remoteRun!=null||serialRun!=null){
             Map<String,Object> report;
-            if(remoteRun!=null){report=new LinkedHashMap<>(remoteRun.status());}
+            if(remoteRun!=null){report=new LinkedHashMap<>(supplyFailure.isEmpty()?remoteRun.status():supplyFailure);}
             else{
             SupplyFrame frame=supplyFrames.peek();
             report=new LinkedHashMap<>(supplyFailure.isEmpty()?(frame==null?serialRun:frame.run).status():supplyFailure);
@@ -4539,8 +4617,7 @@ public final class TaskRuntimeHost implements AutoCloseable {
             if(supplyFailure.isEmpty()&&Boolean.TRUE.equals(report.get("running"))&&reporting!=null&&!reporting.spaceReason().isEmpty()){
                 report.put("reason",reporting.spaceReason());report.put("waiting",reporting.spaceWaiting());
             }
-            if(!supplyFailure.isEmpty()){report.put("supplyFailure",true);}
-            if(!serialFailure.isEmpty()){report.put("reason",serialFailure);}
+            if(supplyFailure.isEmpty()&&!serialFailure.isEmpty()){report.put("reason",serialFailure);}
             }
             if(chain!=null){report.put("reason",chain.status());}
             state.put("serialRoute",Collections.unmodifiableMap(report));
@@ -4619,6 +4696,13 @@ public final class TaskRuntimeHost implements AutoCloseable {
         }
         NeiSupplyCatalog.Candidate tree=supplyRequest==null?supplyTerminalTree:supplyRequest.tree;
         if(tree!=null){ui.put("supplyBookmarkSource",tree);}
+        Object failure=state.get("serialRoute");
+        if(chainReview.isEmpty()&&failure instanceof Map<?,?>){
+            Map<?,?> report=(Map<?,?>)failure;
+            Object token=report.get("failureReviewToken");
+            if(token instanceof String){exposeFailureReview(ui,report,(String)token,supplyTerminalTree);}
+            else if(remoteRun!=null){exposeFailureReview(ui,report,remoteRun.id,remoteRun.failureTreeSource());}
+        }
         if(supplyRequest!=null&&"CHOOSE".equals(supplyRequest.phase)){
             Map<String,Object> prompt=new LinkedHashMap<>(supplyRequest.view("CHOOSE",""));
             prompt.put("choices",supplyRequest.previews());

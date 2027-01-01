@@ -111,6 +111,17 @@ public final class AutomaticCircuitTest {
                 &&access.actions.equals(Arrays.asList("FEED","COLLECT")),"先核实清空再投收一次");
     }
     public static void main(String[] args)throws Exception {
+        AutomaticCircuitTest noCircuit=new AutomaticCircuitTest(REQUIRED,1,false);
+        noCircuit.advance(100);
+        Map<String,Object> guarded=noCircuit.run.status();
+        noCircuit.check("BLOCKED".equals(guarded.get("phase"))
+                &&Integer.valueOf(10).equals(guarded.get("failureRecipe"))
+                &&"核对机器与电路".equals(guarded.get("failureStage"))
+                &&"核对机器与电路".equals(guarded.get("failureAction"))
+                &&guarded.get("failureProduct") instanceof String&&"(21,66,26)".equals(guarded.get("failureTarget"))
+                &&guarded.get("reviewNodeId")==null&&Integer.valueOf(-1).equals(guarded.get("reviewIndex"))
+                &&guarded.get("failureSlot")==null&&"NONE".equals(guarded.get("batchFeedState"))
+                &&noCircuit.access.actions.isEmpty(),"批次电路核验失败须定位配方，不能推测第一步或伪造投料");
         AutomaticCircuitTest two=new AutomaticCircuitTest(KEY,2,false);
         two.complete(2);
         two.check(two.sawResult&&two.visited.equals(Arrays.asList(21,22))&&two.access.journalActionIds.size()==4
@@ -218,6 +229,6 @@ public final class AutomaticCircuitTest {
         repeat.left.add(bus(21));repeat.advance(250);
         repeat.check(!repeat.run.running()&&repeat.fixture.setCalls==1&&repeat.access.actions.isEmpty(),
                 "已清仓再出现电路时停止，不能反复清空");
-        System.out.println("AutomaticCircuitTest passed: 22 scenarios");
+        System.out.println("AutomaticCircuitTest passed: 23 scenarios");
     }
 }

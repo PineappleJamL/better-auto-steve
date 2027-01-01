@@ -22,6 +22,22 @@ public final class CircuitRequirementTest {
         expect(CircuitRequirement.NONE,key(INPUT.replace("2037","12").replace(":1,",":0,")+","+FLUID));
         expect(CircuitRequirement.NONE,key(CIRCUIT.replace(":0,",":1,")));
         expect(CircuitRequirement.NONE,plain.replace("blastfurnace","circuitassembler"));
+        // 现场书签第 2 号节点，标准有序工作台配方绑定 GT 机器。
+        String panel="{\"Count\":1,\"Damage\":17019,\"strId\":\"gregtech:gt.metaitem.01\"}";
+        String visible=key(String.join(",",panel,item("minecraft:dye",1),panel,item("Botania:dye",5),
+                item("gregtech:gt.metaitem.01",17890),item("minecraft:glowstone_dust",0),panel,
+                item("minecraft:dye",4),panel)).replace("gt.recipe.blastfurnace","codechicken.nei.recipe.ShapedRecipeHandler")
+                .replace(OUTPUT,OUTPUT.replace("32190","32740").replace("metaitem.03","metaitem.01"));
+        check(CircuitRequirement.NONE,new ExecutionPlan.Node(2,visible,"23:gregtech:gt.metaitem.01:32740:null",1,1,
+                Collections.emptyMap(),Collections.emptyMap(),Collections.emptyList(),true));
+        String shaped=plain.replace("gt.recipe.blastfurnace","codechicken.nei.recipe.ShapedRecipeHandler");
+        expect(CircuitRequirement.NONE,shaped.replace("ShapedRecipeHandler","ShapelessRecipeHandler"));
+        expect(CircuitRequirement.NONE,shaped.replace(INPUT,CIRCUIT.replace(":0,",":1,")));
+        expect(CircuitRequirement.UNKNOWN,shaped.replace(INPUT,CIRCUIT));
+        expect(CircuitRequirement.UNKNOWN,shaped.replace(INPUT,FLUID));
+        expect(CircuitRequirement.UNKNOWN,shaped.replace(INPUT,INPUT.replace(":1,",":2,")));
+        expect(CircuitRequirement.UNKNOWN,key(String.join(",",Collections.nCopies(10,INPUT)))
+                .replace("gt.recipe.blastfurnace","codechicken.nei.recipe.ShapedRecipeHandler"));
         for(String invalid:new String[]{"legacy","{}",plain.replace("gt.recipe.","other."),key(""),key("null"),
                 key("{}"),key(INPUT+",null"),key(INPUT.replace("Count","amount")),key(INPUT.replace(":1,",":1.5,")),
                 key(INPUT.replace(":1,",":-1,")),key(FLUID.replace("144L","x")),key(INPUT.replace("strId","id")),
@@ -44,6 +60,9 @@ public final class CircuitRequirementTest {
         System.out.println("CircuitRequirementTest: "+checks+" checks passed");
     }
 
+    private static String item(String id,int damage){
+        return "{\"Count\":1,\"Damage\":"+damage+",\"strId\":\""+id+"\"}";
+    }
     private static String key(String inputs){
         return "{\"handlerName\":\"gt.recipe.blastfurnace\",\"ingredients\":["+inputs+"],\"result\":"+OUTPUT+"}";
     }

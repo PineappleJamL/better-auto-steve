@@ -264,7 +264,7 @@ final class ChainPreflight {
     Map<String,Map<String,String>> catalysts(){return Collections.unmodifiableMap(finished.catalysts);}
     boolean visitedChild(){return started>0;}
     Job job(String scope){return jobs.get(scope);}
-    Job currentJob(){return stack.peek().job;}
+    Job currentJob(){return stack.isEmpty()?null:stack.peek().job;}
     String status(){return stack.isEmpty()?"已核对任务链":stack.peek().job.title()+
             (stack.peek().scan==null?" · 核对库存":" · 核对补料来源");}
     static String key(String scope,SerialRouteRun.Missing need){

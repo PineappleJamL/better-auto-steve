@@ -20,15 +20,81 @@ final class TreeWindowTransactions extends ChannelDuplexHandler {
     private volatile boolean failed;
     private int active,closed=-1;
     private long generation;
+    private volatile boolean recovery;
+    private long serial,request;
+    private Object requestedBag;
+    private short requestedAction;
+    private boolean full,confirmed,ambiguous;
+    private int delay;
 
-    static void attach(Object manager)throws ReflectiveOperationException {
+    // 只有原生回执不能解决的旧记录才请求背包重同步。等待时间只限流，不能作为点击已完成的依据。
+    private void invalidateSync(){
+        request=0;requestedBag=null;full=false;confirmed=false;
+    }
+    synchronized void respawn(){
+        invalidateSync();
+        generation++;active=0;closed=-1;
+        if(!pending.isEmpty()||rejected[0]||ambiguous){recovery=true;delay=0;}
+    }
+    synchronized long beginSync(Object bag,short action){
+        invalidateSync();
+        if(failed||bag==null){return 0;}
+        requestedBag=bag;requestedAction=action;
+        request=++serial;
+        return request;
+    }
+    synchronized void reply(long token){
+        if(request!=0&&request==token&&full){confirmed=true;}
+    }
+    synchronized boolean finishSync(Object bag,short action){
+        if(!confirmed){return false;}
+        boolean current=!failed&&bag==requestedBag&&action==requestedAction;
+        invalidateSync();
+        if(!current){return false;}
+        // 同一连接中早于请求的原生包已经处理。新点击、窗口或换维度都使请求作废。
+        pending.clear();retired.clear();ambiguous=false;
+        java.util.Arrays.fill(rejected,false);
+        java.util.Arrays.fill(last,(short)0);
+        last[0]=action;active=0;closed=-1;generation++;recovery=false;
+        return true;
+    }
+    boolean recovering(){return recovery;}
+    synchronized boolean due(){
+        if(failed){recovery=false;return false;}
+        if(confirmed){return true;}
+        if(delay>0){delay--;return false;}
+        delay=39;return true;
+    }
+    synchronized void cancelSync(){invalidateSync();}
+    synchronized void unsupported(){invalidateSync();recovery=false;}
+    private boolean blocked(short action){
+        return ambiguous||!pending.isEmpty()||rejected[0]||action!=0&&last[0]!=action;
+    }
+    synchronized long recover(Object bag,short action){
+        // 正常回执可能已允许打开新树。此时只撤销冗余请求，不推进窗口世代。
+        if(!blocked(action)){invalidateSync();recovery=false;return 0;}
+        if(finishSync(bag,action)){return 0;}
+        // 高延迟下重试同一同步，不得让一直在途的有效回复永远落后一个编号。
+        if(request!=0&&requestedBag==bag&&requestedAction==action){return request;}
+        return beginSync(bag,action);
+    }
+
+    static TreeWindowTransactions attach(Object manager)throws ReflectiveOperationException {
         Channel channel=(Channel)field(manager,"channel","field_150746_k");
         if(channel.pipeline().get(NAME)==null){
             channel.pipeline().addBefore("packet_handler",NAME,new TreeWindowTransactions());
         }
+        return (TreeWindowTransactions)channel.pipeline().get(NAME);
     }
     static TreeWindowTransactions current(Object mc)throws ReflectiveOperationException {
-        Object manager=RemoteWindow.read(RemoteWindow.read(mc,"getNetHandler","func_147114_u"),"getNetworkManager","func_147298_b");
+        return forHandler(RemoteWindow.read(mc,"getNetHandler","func_147114_u"));
+    }
+    static void received(Object handler,long token){
+        try{forHandler(handler).reply(token);}
+        catch(ReflectiveOperationException|RuntimeException|LinkageError ignored){/* 断开的旧连接不能恢复新窗口。 */}
+    }
+    private static TreeWindowTransactions forHandler(Object handler)throws ReflectiveOperationException {
+        Object manager=RemoteWindow.read(handler,"getNetworkManager","func_147298_b");
         Channel channel=(Channel)field(manager,"channel","field_150746_k");
         TreeWindowTransactions result=(TreeWindowTransactions)channel.pipeline().get(NAME);
         if(result==null||!channel.isActive()){throw new IllegalStateException("窗口回执监听不可用，请重新连接");}
@@ -46,17 +112,22 @@ final class TreeWindowTransactions extends ChannelDuplexHandler {
     }
     synchronized void open(int id){
         if(id<=0||id>=last.length){failed=true;return;}
-        retire(active);retire(closed);
+        invalidateSync();retire(active);retire(closed);
         active=id;closed=-1;generation++;last[id]=0;rejected[id]=false;
     }
     synchronized void sync(int id){
         // S30 只证明同步，不能把已关窗口重新认成新窗口。
         if(id<0||id>=last.length){return;}
-        if(id==0&&active==0){retire(closed);}
+        if(id==0&&request!=0){full=true;}
+        // 普通背包快照无请求编号，可能早于服务端处理在途关窗及点击。
         rejected[id]=false;
     }
     synchronized void closed(int id){
-        if(id>0&&active==id){closed=id;active=0;}
+        invalidateSync();
+        // Forge 自定义容器可能没有 S2D，仍可从真实关闭包识别其编号。
+        if(id>0&&id<last.length&&(active==id||active==0&&pending.stream().anyMatch(key->(key>>>16)==id))){
+            closed=id;active=0;
+        }
     }
     synchronized void serverClosed(int id){
         closed(id);
@@ -64,7 +135,10 @@ final class TreeWindowTransactions extends ChannelDuplexHandler {
     }
     synchronized void click(int id,short action){
         if(id<0||id>=last.length){return;}
-        if(pending.size()>=512||!pending.add((id<<16)|(action&65535))){failed=true;return;}
+        invalidateSync();
+        if(pending.size()>=512){failed=true;return;}
+        if(!pending.add((id<<16)|(action&65535))){ambiguous=true;recovery=true;}
+        delay=10;
         last[id]=action;
     }
     synchronized void ack(int id,short action,boolean accepted){
@@ -76,7 +150,8 @@ final class TreeWindowTransactions extends ChannelDuplexHandler {
     synchronized long check(int id,short transaction){
         if(failed||id<0||id>=last.length){throw new IllegalStateException("原生窗口同步已中断，请重新连接");}
         // 本地流水已递增而网络线程还未收到写事件时，同样禁止交接。
-        if(!pending.isEmpty()||rejected[id]||rejected[0]||transaction!=0&&last[id]!=transaction){
+        if(ambiguous||!pending.isEmpty()||rejected[id]||rejected[0]||transaction!=0&&last[id]!=transaction){
+            recovery=true;
             throw new IllegalStateException("原生点击尚未确认，请等待物品同步后再试");
         }
         return generation;
@@ -90,7 +165,7 @@ final class TreeWindowTransactions extends ChannelDuplexHandler {
         treeGenerations.put(tree,generation);
     }
     synchronized boolean unchanged(long expected){
-        return !failed&&generation==expected&&pending.isEmpty()&&!rejected[0];
+        return !failed&&!ambiguous&&generation==expected&&pending.isEmpty()&&!rejected[0];
     }
     synchronized void verifyTree(Object tree,long expected){
         Long captured=treeGenerations.get(tree);
@@ -103,7 +178,7 @@ final class TreeWindowTransactions extends ChannelDuplexHandler {
         needsClose(active==0?0:id,expected);
     }
     synchronized boolean needsClose(int id,long expected){
-        if(failed||generation!=expected||!pending.isEmpty()||rejected[0]||id>=0&&id<last.length&&rejected[id]){
+        if(failed||ambiguous||generation!=expected||!pending.isEmpty()||rejected[0]||id>=0&&id<last.length&&rejected[id]){
             throw new IllegalStateException("原窗口或点击状态已变化");
         }
         if(active==0&&(id==0||closed==id)){return false;}
@@ -125,6 +200,8 @@ final class TreeWindowTransactions extends ChannelDuplexHandler {
     @Override public void channelRead(ChannelHandlerContext ctx,Object packet)throws Exception {
         try{
             switch(packet.getClass().getName()){
+                case "net.minecraft.network.play.server.S07PacketRespawn":
+                    respawn();break;
                 case "net.minecraft.network.play.server.S2DPacketOpenWindow":
                     open((Integer)RemoteWindow.read(packet,"func_148901_c","getWindowId"));break;
                 case "net.minecraft.network.play.server.S30PacketWindowItems":

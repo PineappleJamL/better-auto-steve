@@ -24,16 +24,20 @@ final class TaskMonitorView {
             width=panelWidth(screenWidth);x=(screenWidth-width)/2;
             int available=Math.min(344,screenHeight-6);
             int line=failure?20:14;
-            details=Math.min(Math.min(failure?5:4,detailCount),Math.max(0,(available-80-SLOT)/line));
+            int overhead=failure?89:80;
+            details=Math.min(Math.min(failure?5:4,detailCount),Math.max(0,(available-overhead-SLOT)/line));
             columns=Math.max(1,(width-22)/72);
             cell=Math.max(1,(width-22)/columns);
             int lines=(count+columns-1)/columns;
-            rows=Math.min(Math.max(1,lines),Math.max(0,(available-80-details*line)/SLOT));
+            rows=Math.min(Math.max(1,lines),Math.max(0,(available-overhead-details*line)/SLOT));
             maxScroll=Math.max(0,lines-rows);
-            height=Math.min(available,80+rows*SLOT+details*line);
+            height=Math.min(available,overhead+rows*SLOT+details*line);
             y=(screenHeight-height)/2;
-            gridX=x+7;gridY=y+42;
-            detailY=gridY+rows*SLOT+6;buttonY=y+height-26;
+            gridX=x+7;
+            // 受阻先读定位和原因，材料格仍保留原滚动及图标命中。
+            detailY=failure?y+32:y+42+rows*SLOT+6;
+            gridY=failure?detailY+details*line+25:y+42;
+            buttonY=y+height-26;
         }
         boolean inGrid(int mx,int my){
             return mx>=gridX&&mx<x+width-6&&my>=gridY&&my<gridY+rows*SLOT;
@@ -180,7 +184,7 @@ final class TaskMonitorView {
         // 材料格保留各分支的缺口，标题只说明本次实际停因。
         if("BLOCKED".equals(phase)){
             if(Boolean.TRUE.equals(route.get("unknown"))){return "结果待核实，已暂停";}
-            String reason=String.valueOf(route.get("reason"));
+            String reason=TaskFailureFeedback.rawReason(route);
             if(TaskFailureFeedback.internalFailure(reason)){return "模组异常";}
             return TaskFailureFeedback.materialShortage(reason)?"缺少材料":"任务受阻";
         }
@@ -208,7 +212,8 @@ final class TaskMonitorView {
         int filled=data==null?0:progress(data.completed,data.total,w-16);
         if(filled>0){fill(x+8,y+21,filled,4,0xFF000000|color);}
         String target=ended||data==null||data.target.isEmpty()?"":data.target+machine+"  ·  ";
-        label(remote&&data==null?protocolHint(true,RemoteProtocolClient.status()):target+"库存为上次盘点",x+8,y+30,w-16,INK);
+        label(remote&&data==null?protocolHint(true,RemoteProtocolClient.status()):target+"库存为上次盘点",
+                x+8,f.failure?f.gridY-13:y+30,w-16,INK);
         int hovered=f.index(mx,my,scroll);
         for(int i=0;i<f.rows*f.columns;i++){
             int index=i+scroll*f.columns;
@@ -257,13 +262,17 @@ final class TaskMonitorView {
         }
         int action=f.action(mx,my,ended);
         if(ended){
-            Object index=route.get("reviewIndex");
-            String review=index instanceof Number&&((Number)index).intValue()>=0?"查看第 "+(((Number)index).intValue()+1)+" 步配置":"查看路线";
-            button(x+6,w-70,review,action==REVIEW);
+            button(x+6,w-70,reviewLabel(route),action==REVIEW);
             button(x+w-60,54,"关闭",action==CLOSE);
         }else{
             button(x+w-106,100,stopping?"正在停止…":"停止本轮 (Esc)",action==STOP&&!stopping);
         }
+    }
+
+    static String reviewLabel(Map<?,?> route){
+        Object index=route.get("reviewIndex"),node=route.get("reviewNodeId");
+        return node instanceof String&&!((String)node).isEmpty()&&index instanceof Number&&((Number)index).intValue()>=0
+                ?"查看第 "+(((Number)index).longValue()+1)+" 步配置":"查看路线";
     }
 
     void tooltip(Object current,int mx,int my)throws ReflectiveOperationException {

@@ -15,6 +15,8 @@ public final class SerialRouteRun {
         default Map<String,String> failureDetails(){return Collections.emptyMap();}
         default Map<String,String> batchFailureDetails(int recipeNodeId,SerialRoute.Node node){return failureDetails();}
         default ExecutionPlan recipePlan(){return null;}
+        /** 仅诊断已选中的当前批次，不按库存或上一轮的步骤猜测配方。 */
+        default int failureBatchRecipe(){return -1;}
         Boolean goalMet() throws Exception;
         Progress step(SerialRoute.Node node, long remaining) throws Exception;
         Progress finishRound() throws Exception;
@@ -34,10 +36,15 @@ public final class SerialRouteRun {
         public final int recipeNodeId;
         public final String identity;
         public final boolean input;
+        private final String stage;
         /** 未分类失败不得伪装成输入或输出问题节点。 */
         public NodeFailure(int recipeNodeId,Throwable cause){this(recipeNodeId,"",true,cause);}
         public NodeFailure(int recipeNodeId,String identity,boolean input,Throwable cause){
-            super(cause.getMessage(),cause);this.recipeNodeId=recipeNodeId;this.identity=identity;this.input=input;
+            this(recipeNodeId,identity,input,null,cause);
+        }
+        public NodeFailure(int recipeNodeId,String stage,Throwable cause){this(recipeNodeId,"",true,stage,cause);}
+        private NodeFailure(int recipeNodeId,String identity,boolean input,String stage,Throwable cause){
+            super(cause.getMessage(),cause);this.recipeNodeId=recipeNodeId;this.identity=identity;this.input=input;this.stage=stage;
         }
     }
     /** 批次试排时尚无活动步骤，保留准确的输入节点及本次实物证据。 */
@@ -67,6 +74,7 @@ public final class SerialRouteRun {
         private final long count;
         private final String reason;
         private List<Map<String,Object>> reasonItems=Collections.emptyList();
+        private String failureNodeId;
 
         private Progress(Kind kind, long count, String reason) {
             this.kind = kind;
@@ -81,6 +89,11 @@ public final class SerialRouteRun {
         public static Progress blocked(String reason) {
             TaskConfiguration.text(reason);
             return new Progress(Kind.BLOCKED, 0, reason);
+        }
+        public static Progress blockedAt(String reason,String nodeId){
+            Progress result=blocked(reason);
+            result.failureNodeId=Objects.requireNonNull(nodeId);
+            return result;
         }
         public static Progress blocked(String reason,Map<String,Long> items) {
             Progress result=blocked(reason);
@@ -195,7 +208,8 @@ public final class SerialRouteRun {
     private int preparingBatch = -1;
     private Integer failureRecipe;
     private Map<String,Object> dependency;
-    private String failureReviewNodeId;
+    private SerialRoute.Node failureReviewNode;
+    private CatalystLedger.Debt returningDebt;
     private Map<String,String> failureDetails=Collections.emptyMap();
     private List<Map<String,Object>> collectionProgress=Collections.emptyList();
     private String reason = "正在核对成品实际库存";
@@ -217,7 +231,7 @@ public final class SerialRouteRun {
         this.ports = Objects.requireNonNull(ports);
         this.catalyst=catalyst;
         String issue = route.configurationProblem(ports.recipePlan());
-        if (!issue.isEmpty()) { block(issue); }
+        if (!issue.isEmpty()) { block(issue,null,configurationIndex(issue),"核对路线配置",null); }
     }
 
     public boolean running() {
@@ -256,9 +270,11 @@ public final class SerialRouteRun {
 
     public Map<String, Object> status() {
         SerialRoute.Node current = (phase == Phase.NODE || phase == Phase.SHORTAGE)&&index>=0&&index<route.nodes.size() ? nodeAt(index) : null;
-        SerialRoute.Node review=reviewIndex<0?null:nodeAt(reviewIndex);
+        SerialRoute.Node review=phase==Phase.BLOCKED?failureReviewNode:reviewIndex<0?null:nodeAt(reviewIndex);
         return TaskConfiguration.data("phase", phase.name(), "index", index, "rounds", rounds,
                 "failureAction",failureDetails.get("failureAction"),"failureTarget",failureDetails.get("failureTarget"),
+                "failureStage",failureDetails.get("failureStage"),"failureSlot",failureDetails.get("failureSlot"),
+                "failureMaterial",failureDetails.get("failureMaterial"),
                 "failureMachine",failureDetails.get("failureMachine"),"feedState",failureDetails.get("feedState"),
                 "feedConfirmed",failureDetails.get("feedConfirmed"),
                 "batchFeedState",failureDetails.get("batchFeedState"),"failureProduct",failureDetails.get("failureProduct"),
@@ -272,7 +288,7 @@ public final class SerialRouteRun {
                 "nodeAmount", displayAmount(current),
                 "collectionProgress",collectionProgress,
                 "waiting", waiting, "reviewIndex", reviewIndex,
-                "reviewNodeId", failureReviewNodeId!=null?failureReviewNodeId:review==null?null:review.id,
+                "reviewNodeId", review==null?null:review.id,
                 "reviewNodeKind",review==null?null:review.kind.name(),
                 "reviewNodeIdentity",review==null?null:review.identity,
                 "reviewNodeAmount",displayAmount(review));
@@ -311,7 +327,8 @@ public final class SerialRouteRun {
                 case ROUND:
                     Progress round = Objects.requireNonNull(ports.finishRound());
                     if (round.kind == Progress.Kind.BLOCKED) {
-                        block(round.reason);
+                        if(round.failureNodeId==null){block(round.reason);}
+                        else{block(round.reason,null,routeIndex(round.failureNodeId),failureStage(),null);}
                     } else if (round.kind == Progress.Kind.DONE) {
                         // 严格走完排序后的整轮，再读取背包实物判断下一轮。
                         long completedRounds=Math.addExact(rounds,1);
@@ -371,8 +388,10 @@ public final class SerialRouteRun {
     }
 
     private void returnCatalysts()throws Exception {
+        returningDebt=null;
         CatalystLedger.Snapshot stored=catalyst.pollCheckpoint();
         if(stored==null){return;}
+        returningDebt=stored.debts.isEmpty()?null:stored.debts.get(0);
         Progress progress=Objects.requireNonNull(catalyst.returnCatalysts(stored));
         if(progress.kind==Progress.Kind.BLOCKED){
             reasonItems=progress.reasonItems;
@@ -514,14 +533,14 @@ public final class SerialRouteRun {
         remaining = node.kind.input() || node.kind.craft() ? node.amount : 0;
         phase = Phase.NODE;
         reason = activeReason(node);
-        if (!node.ready()) { block("未完成节点设置"); }
+        if (!node.ready()) { block("未完成节点设置",null,index,"核对路线配置",null); }
     }
     private void handleMissing(Missing shortage,String waitingReason){
         reasonItems=shortage.reasonItems;
         if(shortage.nodeIndex>=0){reviewIndex=shortage.nodeIndex;}
         if(!shortage.fluid&&ports.stockOnlyItem(shortage.identity)){
             if(reasonItems.isEmpty()){reasonItems=Collections.singletonList(TaskConfiguration.data("identity",shortage.identity,"amount",shortage.amount));}
-            block("仅从现货供应，缺少 "+shortage.amount+" 件");
+            block("仅从现货供应，缺少 "+shortage.amount+" 件",null,shortage.nodeIndex,"核对材料",shortage.identity);
             return;
         }
         missing=shortage;phase=Phase.SHORTAGE;reason=waitingReason;
@@ -542,17 +561,36 @@ public final class SerialRouteRun {
 
     private void block(String detail){block(detail,null);}
 
-    private void blockFluidInput(FluidInputFailure failure){
-        SerialRoute.Node review=null;
-        reviewIndex=-1;
+    private int configurationIndex(String issue){
+        // 配置检查按原路线返回明确的步骤编号。此时没有执行游标。
         for(int i=0;i<route.nodes.size();i++){
-            SerialRoute.Node node=route.nodes.get(i);
-            if(node.id.equals(failure.nodeId)){review=node;reviewIndex=i;failureReviewNodeId=node.id;break;}
+            if(issue.startsWith("第 "+(i+1)+" 个节点：")){return i;}
         }
-        SerialRecipeConfiguration.Group group=route.recipes==null?null:route.recipes.groupFor(failure.nodeId);
-        failureRecipe=group==null?null:group.recipeNodeId;
-        failureDetails=new java.util.LinkedHashMap<>(ports.batchFailureDetails(failureRecipe==null?-1:failureRecipe,review));
+        return -1;
+    }
+    private int routeIndex(String id){
+        if(id!=null){
+            for(int i=0;i<route.nodes.size();i++){if(id.equals(route.nodes.get(i).id)){return i;}}
+        }
+        return -1;
+    }
+    private void locateFailure(int at,Integer recipe){
+        reviewIndex=at>=0&&at<route.nodes.size()?at:-1;
+        failureReviewNode=reviewIndex<0?null:route.nodes.get(reviewIndex);
+        if(failureReviewNode!=null){
+            SerialRoute.Node planned=ports.plannedNode(failureReviewNode);
+            if(planned!=null&&planned.id.equals(failureReviewNode.id)){failureReviewNode=planned;}
+        }
+        SerialRecipeConfiguration.Group group=failureReviewNode==null||route.recipes==null?null:route.recipes.groupFor(failureReviewNode.id);
+        failureRecipe=recipe!=null?recipe:group==null?null:group.recipeNodeId;
+    }
+
+    private void blockFluidInput(FluidInputFailure failure){
+        locateFailure(routeIndex(failure.nodeId),null);
+        failureDetails=new java.util.LinkedHashMap<>(ports.batchFailureDetails(failureRecipe==null?-1:failureRecipe,failureReviewNode));
+        failureDetails.put("failureStage","核对流体投料");
         failureDetails.put("failureAction","核对流体投料，本批尚未派发");
+        if(failureReviewNode!=null){failureDetails.put("failureMaterial",failureReviewNode.identity);}
         reasonItems=failure.problem.reasonItems;
         reason=failure.problem.reason;
         phase=Phase.BLOCKED;
@@ -567,20 +605,15 @@ public final class SerialRouteRun {
 
     private void blockDependency(SerialRecipePlan.DependencyFailure failure){
         dependency=dependencyDetails(failure);
-        failureRecipe=failure.recipeId<0?null:failure.recipeId;
-        reviewIndex=-1;
-        reasonItems=Collections.emptyList();
-        if(failure.identity!=null&&failure.required>0){
-            reasonItems=Collections.singletonList(TaskConfiguration.data("identity",failure.identity,
-                    "fluid",failure.fluid,"amount",failure.required));
-            if(failureRecipe!=null){
-                reviewIndex=ports.reviewNodeIndex(failureRecipe,failure.identity,true);
-                failureReviewNodeId=ports.reviewNodeId(failureRecipe,failure.identity,true);
-            }
-        }
-        SerialRoute.Node review=reviewIndex<0?null:route.nodes.get(reviewIndex);
-        failureDetails=new java.util.LinkedHashMap<>(ports.batchFailureDetails(failure.recipeId,review));
+        boolean identifiedMaterial=failure.identity!=null&&failure.required>0;
+        locateFailure(failure.recipeId>=0&&identifiedMaterial?ports.reviewNodeIndex(failure.recipeId,failure.identity,true):-1,
+                failure.recipeId<0?null:failure.recipeId);
+        reasonItems=identifiedMaterial?Collections.singletonList(TaskConfiguration.data("identity",failure.identity,
+                "fluid",failure.fluid,"amount",failure.required)):Collections.emptyList();
+        failureDetails=new java.util.LinkedHashMap<>(ports.batchFailureDetails(failure.recipeId,failureReviewNode));
+        failureDetails.put("failureStage","核对配方执行顺序");
         failureDetails.put("failureAction","核对配方执行顺序，本批尚未派发");
+        if(identifiedMaterial){failureDetails.put("failureMaterial",failure.identity);}
         if(!reasonItems.isEmpty()){failureDetails.put("materialLabel","该步所需材料");}
         reason=failure.searchLimited?"配方执行顺序核对达到上限":"未能确定可执行的配方顺序";
         phase=Phase.BLOCKED;
@@ -588,51 +621,89 @@ public final class SerialRouteRun {
     }
 
     private void block(String detail,NodeFailure failure) {
-        // 终止会释放执行端，先冻结本轮实物回执和失败现场，不能从清零后的进度推断投料。
+        if(missing!=null&&phase==Phase.SHORTAGE){block(detail,failure,missing.nodeIndex,"核对材料",missing.identity);}
+        else{block(detail,failure,-1,null,null);}
+    }
+
+    private void block(String detail,NodeFailure failure,int knownIndex,String knownStage,String material) {
+        // 终止会释放执行端，先冻结步骤、实物回执和现场，不能从清零后的进度推断投料。
         SerialRecipePlan.BindingFailure binding=failure!=null&&failure.getCause() instanceof SerialRecipePlan.BindingFailure
                 ?(SerialRecipePlan.BindingFailure)failure.getCause():null;
+        boolean currentNode=phase==Phase.NODE&&knownStage==null;
+        boolean returning=phase==Phase.RETURN&&returningDebt!=null;
         if(failure!=null){
-            failureRecipe=failure.recipeNodeId;
-            if(binding!=null&&binding.routeNodeId!=null){
-                // 同一配方可能多槽投入同料。校验器已知具体槽时，不能按材料名称反查第一个槽。
-                reviewIndex=-1;
-                for(int i=0;i<route.nodes.size();i++){
-                    if(binding.routeNodeId.equals(route.nodes.get(i).id)){reviewIndex=i;failureReviewNodeId=binding.routeNodeId;break;}
+            // 同一配方可能多槽投入同料。只用已知槽或唯一对应的材料，不从配方首步猜测。
+            int at=binding!=null&&binding.routeNodeId!=null?routeIndex(binding.routeNodeId)
+                    :failure.identity==null||failure.identity.isEmpty()?-1:
+                    ports.reviewNodeIndex(failure.recipeNodeId,failure.identity,failure.input);
+            if(at<0&&currentNode&&binding==null&&failure.stage==null&&index>=0&&index<route.nodes.size()){
+                // 已在节点内执行，只有当前游标与失败配方可以相互核实时才补上具体步骤。
+                String activeId=route.nodes.get(index).id;
+                SerialRecipeConfiguration.Group group=route.recipes==null?null:route.recipes.groupFor(activeId);
+                if(group!=null&&group.recipeNodeId==failure.recipeNodeId||route.recipes==null
+                        &&index==ports.reviewNodeIndex(failure.recipeNodeId)&&activeId.equals(ports.reviewNodeId(failure.recipeNodeId))){
+                    at=index;
                 }
-            }else{
-                reviewIndex=ports.reviewNodeIndex(failureRecipe,failure.identity,failure.input);
-                failureReviewNodeId=ports.reviewNodeId(failureRecipe,failure.identity,failure.input);
             }
-        }else if((phase==Phase.NODE||phase==Phase.SHORTAGE)&&index>=0&&index<route.nodes.size()){
-            reviewIndex=index;
-            failureReviewNodeId=route.nodes.get(index).id;
-            SerialRecipeConfiguration.Group group=route.recipes==null?null:route.recipes.groupFor(failureReviewNodeId);
-            if(group!=null){failureRecipe=group.recipeNodeId;}
+            locateFailure(at,failure.recipeNodeId);
+        }else if(knownStage!=null){
+            locateFailure(knownIndex,null);
         }else if(preparingBatch>=0){
-            reviewIndex=preparingBatch;
-            failureReviewNodeId=route.nodes.get(reviewIndex).id;
-            SerialRecipeConfiguration.Group group=route.recipes.groupFor(failureReviewNodeId);
-            if(group!=null){failureRecipe=group.recipeNodeId;}
+            locateFailure(preparingBatch,null);
+        }else if(currentNode){
+            locateFailure(index,null);
+        }else if(returning){
+            CatalystRouteBindings.Binding bindingForDebt=route.catalystBindings.stream()
+                    .filter(value->value.inputs.contains(returningDebt.nodeId)&&value.collection.equals(returningDebt.collectionNodeId))
+                    .findFirst().orElse(null);
+            locateFailure(bindingForDebt==null?-1:routeIndex(bindingForDebt.setup),
+                    bindingForDebt==null?null:bindingForDebt.recipeNodeId);
+        }else{
+            int selected=phase==Phase.ROUND||phase==Phase.GOAL?ports.failureBatchRecipe():-1;
+            locateFailure(-1,selected<0?null:selected);
         }
-        if(failureRecipe!=null&&(phase==Phase.GOAL||phase==Phase.NODE||phase==Phase.SHORTAGE||preparingBatch>=0)){
-            SerialRoute.Node review=reviewIndex<0?null:route.nodes.get(reviewIndex);
-            failureDetails=new java.util.LinkedHashMap<>(ports.batchFailureDetails(failureRecipe,review));
-            if(phase==Phase.NODE){
-                // 实际收货失败的端点来自当前动作。批次摘要只负责产物路径，不能覆盖该现场坐标。
-                Map<String,String> live=ports.failureDetails();
-                for(Map.Entry<String,String> entry:live.entrySet()){
-                    if("failureTarget".equals(entry.getKey())&&entry.getValue()!=null){failureDetails.put(entry.getKey(),entry.getValue());}
-                    else if(entry.getValue()!=null){failureDetails.putIfAbsent(entry.getKey(),entry.getValue());}
-                }
+        String stage=knownStage!=null?knownStage:failure!=null&&failure.stage!=null?failure.stage:failureStage();
+        SerialRoute.Node review=failureReviewNode;
+        boolean batch=failureRecipe!=null||review!=null;
+        failureDetails=new java.util.LinkedHashMap<>(batch?ports.batchFailureDetails(failureRecipe==null?-1:failureRecipe,review):ports.failureDetails());
+        if(currentNode||returning){
+            // 实际动作的端点优先。当前动作明确存在却没有端点时，不借用计划位置。
+            Map<String,String> live=ports.failureDetails();
+            if(live.containsKey("failureTarget")||live.containsKey("failureAction")){
+                failureDetails.remove("failureTarget");failureDetails.remove("failureSlot");
             }
-            failureDetails.putIfAbsent("failureAction",preparingBatch>=0?"确认批次记录，本批尚未派发":phase==Phase.NODE||phase==Phase.SHORTAGE?"核对当前配方步骤，本批执行已停止":"核对配方批次，本批尚未派发");
+            for(Map.Entry<String,String> entry:live.entrySet()){
+                if("failureTarget".equals(entry.getKey())||"failureAction".equals(entry.getKey())||"failureSlot".equals(entry.getKey())
+                        ||"failureMaterial".equals(entry.getKey())||"batchFeedState".equals(entry.getKey())){
+                    failureDetails.put(entry.getKey(),entry.getValue());
+                }else if(entry.getValue()!=null){failureDetails.putIfAbsent(entry.getKey(),entry.getValue());}
+            }
+        }else if(!batch&&(phase!=Phase.GOAL||knownStage!=null)){
+            // 整轮缺料或记录失败没有单步位置，不借用前一个读取位置。
+            failureDetails.remove("failureTarget");failureDetails.remove("failureSlot");failureDetails.remove("failureMachine");
+            failureDetails.remove("failureAction");failureDetails.remove("failureMaterial");
+        }
+        if(phase==Phase.ROUND&&review==null){
+            // 整批收货或写入记录失败不指向任何一个输入端口。
+            failureDetails.remove("failureTarget");failureDetails.remove("failureSlot");
+        }
+        failureDetails.put("failureStage",stage);
+        if((failure!=null&&failure.stage!=null)||knownStage!=null){failureDetails.put("failureAction",stage);}
+        failureDetails.putIfAbsent("failureAction",preparingBatch>=0?"确认批次记录，本批尚未派发":
+                failureRecipe!=null&&phase==Phase.GOAL?"核对配方批次，本批尚未派发":stage);
+        if(material!=null){failureDetails.put("failureMaterial",material);}
+        else if(returning){failureDetails.put("failureMaterial",returningDebt.identity);}
+        else if(binding!=null&&binding.candidate!=null){failureDetails.put("failureMaterial",binding.candidate.identity);}
+        else if(failure!=null&&failure.identity!=null&&!failure.identity.isEmpty()){failureDetails.put("failureMaterial",failure.identity);}
+        else if(review!=null&&review.identity!=null){failureDetails.putIfAbsent("failureMaterial",review.identity);}
+        if(failureRecipe!=null&&knownStage==null&&(phase==Phase.GOAL||preparingBatch>=0)){
             // 只展示本批计划。未生成批次时，准确定位的材料只能附上原配置量。
             List<Map<String,Object>> items=new java.util.ArrayList<>();
             SerialRecipeConfiguration.Group group=route.recipes==null?null:route.recipes.group(failureRecipe);
-            if(phase!=Phase.NODE&&phase!=Phase.SHORTAGE&&binding!=null&&binding.candidate!=null&&review!=null){
+            if(binding!=null&&binding.candidate!=null&&review!=null){
                 SerialRecipeConfiguration.Candidate candidate=binding.candidate;
                 items.add(TaskConfiguration.data("identity",candidate.identity,"amount",candidate.amount,"fluid",candidate.fluid));
-            }else if(phase!=Phase.NODE&&phase!=Phase.SHORTAGE&&group!=null&&(preparingBatch>=0||review==null&&failure!=null&&"".equals(failure.identity))){
+            }else if(group!=null&&(preparingBatch>=0||review==null&&failure!=null&&"".equals(failure.identity)&&failure.stage==null)){
                 for(SerialRoute.Node configured:route.nodes){
                     if(!group.nodeIds.contains(configured.id)){continue;}
                     SerialRoute.Node input=preparingBatch>=0?ports.plannedNode(configured):configured;
@@ -640,20 +711,31 @@ public final class SerialRouteRun {
                         items.add(TaskConfiguration.data("identity",input.identity,"amount",input.amount,"fluid",input.kind.fluid()));
                     }
                 }
-            }else if(phase!=Phase.NODE&&phase!=Phase.SHORTAGE&&review!=null&&review.identity!=null&&!review.kind.craft()&&review.amount>0){
+            }else if(review!=null&&review.identity!=null&&!review.kind.craft()&&review.amount>0){
                 items.add(TaskConfiguration.data("identity",review.identity,"amount",review.amount,"fluid",review.kind.fluid()));
             }
             if(!items.isEmpty()){
                 failureDetails.put("materialLabel",preparingBatch>=0?"本批计划投入":"相关材料（配置量）");
                 reasonItems=Collections.unmodifiableList(items);
             }
-        }else{
-            failureDetails=new java.util.LinkedHashMap<>(ports.failureDetails());
         }
-        failureDetails.putIfAbsent("failureAction",reason);
-        reason = phase == Phase.NODE || phase == Phase.SHORTAGE ? "节点 " + (index + 1) + "：" + detail : detail;
+        reason = (phase == Phase.NODE || phase == Phase.SHORTAGE)&&reviewIndex>=0 ? "节点 " + (reviewIndex + 1) + "：" + detail : detail;
         phase = Phase.BLOCKED;
         clearProgress();
+    }
+
+    private String failureStage(){
+        if(preparingBatch>=0){return "准备配方批次";}
+        switch(phase){
+            case GOAL: return "核对库存与配方";
+            case NODE: return "执行配方步骤";
+            case SHORTAGE: return "核对材料";
+            case CHECKPOINT: return "确认任务记录";
+            case ROUND: return "核对本批完成情况";
+            case RETURN: return "取回模具";
+            case COMPLETE_RETURN: return "确认模具归还记录";
+            default: return "执行任务";
+        }
     }
 
     private void clearProgress() {

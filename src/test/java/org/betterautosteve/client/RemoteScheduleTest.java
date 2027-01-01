@@ -921,7 +921,64 @@ public final class RemoteScheduleTest {
             }catch(IllegalStateException expected){check(expected.getMessage().contains("未取到"),"明确拒绝必须停止");}
         }
     }
+    private static void failureContext()throws Exception {
+        Job child=job(1,new int[]{3},new String[]{"ore"},new String[]{"iron"});
+        SupplyLink link=new SupplyLink(false,"iron","iron",child.scope,child.target.recipeKey);
+        Job main=job(0,new int[]{2,4},new String[]{"iron","tin"},new String[]{"plate","gear"},link);
+        RemoteSchedule schedule=new RemoteSchedule(Arrays.asList(main,child),
+                Collections.singletonMap(main.scope,Collections.singletonMap(link,child)),Collections.emptyMap());
+        inspect(schedule,stack("ore",1),stack("tin",1));
+        RemoteOp feed=next(schedule);
+        check(feed.kind==Kind.FEED&&feed.x()==3,"首条动作属于补料树");
+        RemoteRun run=failureRun(main,schedule,feed);
+        run.stop("服务端机器归属已变化",true);
+        Map<String,Object> failure=run.status();
+        check(child.scope.equals(failure.get("failureTreeScope"))&&Integer.valueOf(0).equals(failure.get("failureRecipe"))
+                &&"n0-0".equals(failure.get("reviewNodeId"))&&Integer.valueOf(0).equals(failure.get("reviewIndex")),
+                "补料树与投入步骤须成对冻结 "+failure);
+        check("(3,4,1)".equals(failure.get("failureTarget"))&&"输入槽 0".equals(failure.get("failureSlot"))
+                &&"服务端机器归属已变化".equals(failure.get("failureReason"))
+                &&"NONE".equals(failure.get("batchFeedState")),"未派发投料只能显示原步骤和端点 "+failure);
+
+        run=failureRun(main,schedule,feed);
+        setRun(run,"dispatch",new RemoteDispatch(feed,new RemoteDispatch.IO(){
+            public java.util.concurrent.Future<?> record(String state,long moved){throw new AssertionError("只读取回执状态");}
+            public RemoteOp.Result poll(){throw new AssertionError("不提交动作");}
+            public boolean dispatched(){return true;}
+        }));
+        run.stop("服务端回执超时",true);
+        failure=run.status();
+        check(Boolean.TRUE.equals(failure.get("unknown"))&&"UNKNOWN".equals(failure.get("batchFeedState"))
+                &&"UNKNOWN".equals(failure.get("feedState")),"在途投料不可误报未投 "+failure);
+
+        run=failureRun(main,schedule,feed);
+        setRun(run,"fed",true);
+        try{schedule.accept(ok(1));throw new AssertionError("锡不足应停止");}
+        catch(RemoteScheduleStock.Shortage shortage){run.shortage(shortage);}
+        failure=run.status();
+        check(!failure.containsKey("failureRecipe")&&!failure.containsKey("reviewNodeId")&&!failure.containsKey("failureTarget")
+                &&"主树".equals(failure.get("failureTree"))&&"CONFIRMED".equals(failure.get("feedState")),
+                "整链库存不足不得误指引最后一个收到回执的补料步骤 "+failure);
+
+        run=failureRun(main,null,null);
+        run.stop("初始化联机任务时失败",true);
+        failure=run.status();
+        check("主树".equals(failure.get("failureTree"))&&failure.get("failureStage") instanceof String
+                &&!failure.containsKey("failureRecipe")&&"NONE".equals(failure.get("feedState")),
+                "开始前全局失败保留已知阶段与未投料证据 "+failure);
+    }
+    private static RemoteRun failureRun(Job main,RemoteSchedule schedule,RemoteOp op)throws Exception {
+        RemoteRun run=new RemoteRun(null,null,null,java.nio.file.Paths.get("build","failure-test","stations"),null,
+                "episode",main,Collections.emptyList());
+        setRun(run,"schedule",schedule);setRun(run,"op",op);setRun(run,"checked",schedule!=null);
+        return run;
+    }
+    private static void setRun(RemoteRun run,String name,Object value)throws Exception {
+        java.lang.reflect.Field field=RemoteRun.class.getDeclaredField(name);
+        field.setAccessible(true);field.set(run,value);
+    }
     public static void main(String[] args)throws Exception{
+        failureContext();
         invalidStorage(false);invalidStorage(true);machineAndStore();alternateLayout(false);alternateLayout(true);
         alternateStore(false);alternateStore(true);blockedCarrierStore();
         displacedFluid();fullBag();finalBag();wholeTaskShortage(false);wholeTaskShortage(true);outputPermissions();sharedSlot();earlyGoal();earlyFluidGoal();partialCarrier();stalledBatch();

@@ -3,6 +3,7 @@ package org.betterautosteve.client;
 import org.betterautosteve.inventory.GenericFluidPort;
 import org.betterautosteve.inventory.GenericFluidTransfer;
 import org.betterautosteve.task.TaskConfiguration.Endpoint;
+import org.betterautosteve.task.SerialRoute;
 import org.betterautosteve.task.WorkbenchTransaction.Stack;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -32,12 +33,16 @@ final class RemoteOp {
     boolean separateInput,verifyDisplaced,boundOutput,outputCleanup;
     int outputCapacity;
     org.betterautosteve.network.RemoteProtocol.CarrierNeed borrow;
+    private String routeNodeId;
+    RemoteOp forNode(String id){routeNodeId=id;return this;}
+    String routeNodeId(){return routeNodeId;}
     int bagSlot=-1,bagCount;
     long bagTotal;
     // 沿用原端点作本地动作记录，服务端仅能操作本人背包。
     static RemoteOp merge(RemoteOp cause){
         if(!cause.write()||cause.kind==Kind.MERGE){throw new IllegalArgumentException("缺少需要腾位的原动作");}
-        return new RemoteOp(Kind.MERGE,cause.item,cause.fluid,org.betterautosteve.network.RemoteProtocol.MERGE_EMPTY,1,null);
+        return new RemoteOp(Kind.MERGE,cause.item,cause.fluid,org.betterautosteve.network.RemoteProtocol.MERGE_EMPTY,1,null)
+                .forNode(cause.routeNodeId());
     }
     static RemoteOp stow(Endpoint store,String identity,int slot,int count,long total){
         return stow(store,identity,slot,count,total,count);
@@ -86,7 +91,7 @@ final class RemoteOp {
         next.outputCapacity=outputCapacity;next.outputCleanup=outputCleanup;next.borrow=borrow;
         next.cleanupCapacity=cleanupCapacity;next.inputCleanup=inputCleanup;next.nativeCleanup=nativeCleanup;
         if(kind==Kind.INSTALL){next.installed=Math.toIntExact(installed+amount-remaining);}
-        return next;
+        return next.forNode(routeNodeId);
     }
     private RemoteOp(Kind kind,Endpoint item,GenericFluidPort.Address fluid,String identity,long amount,
             WorkbenchSelection recipe,List<Integer> readSlots,List<Integer> catalystSlots,List<String> acceptedTargetItems){
@@ -115,6 +120,59 @@ final class RemoteOp {
     int y(){return item!=null?item.y:fluid.y;}
     int z(){return item!=null?item.z:fluid.z;}
     int dimension(){return item!=null?item.dimension:fluid.dimension;}
+    boolean feeds(){return kind==Kind.FEED||kind==Kind.FLUID_FEED||kind==Kind.CRAFT;}
+    String failureAction(){
+        switch(kind){
+            case BAG:return "核对背包";
+            case READ:return outputCleanup?"核对输出端口":inputCleanup?"核对旧输入":catalystSlots.isEmpty()?"核对库存":"核对催化剂槽";
+            case TAKE:return "取料";
+            case FLUID_TAKE:return "取液";
+            case FEED:return "投料";
+            case FLUID_FEED:return "注液";
+            case COLLECT:return outputCleanup?"清理旧输出":"收货";
+            case FLUID_COLLECT:return outputCleanup?"清理旧输出液":"收液";
+            case CIRCUIT:return amount<0?"自动清空编程电路":"设置编程电路";
+            case CRAFT:return "工作台合成";
+            case INSTALL:return "安装催化剂";
+            case RETURN:return inputCleanup?"取回旧催化剂":"取回催化剂";
+            case STOW:return "暂存本轮余料";
+            case FLUID_CLEAR:return "取回输入罐异液";
+            case ITEM_CLEAR:return "取回旧输入";
+            case MERGE:return "合并空流体容器";
+            case BORROW:return "借用空流体容器";
+            default:throw new AssertionError(kind);
+        }
+    }
+    boolean matchesSurveyNode(SerialRoute.Node node){
+        if(fluid!=null){
+            if(identity!=null){return node.kind==SerialRoute.Kind.FLUID_INPUT&&identity.equals(node.identity)
+                    &&sameFluid(node.fluid);}
+            return node.kind==SerialRoute.Kind.FLUID_OUTPUT&&sameFluid(node.fluid)
+                    ||node.kind.collection()&&node.collection.fluidPorts.stream().anyMatch(this::sameFluid);
+        }
+        if(item==null){return false;}
+        return node.kind==SerialRoute.Kind.ITEM_OUTPUT&&reads(node.item)
+                ||node.kind.collection()&&node.collection.itemSlots.stream().anyMatch(this::reads);
+    }
+    private boolean sameFluid(GenericFluidPort.Address at){
+        return at!=null&&fluid.side==at.side&&fluid.physicalOwnerId().equals(at.physicalOwnerId());
+    }
+    private boolean reads(Endpoint at){
+        return at!=null&&readSlots.contains(at.slot)&&item.physicalInventoryId().equals(at.physicalInventoryId())
+                &&item.adapter.equals(at.adapter)&&item.adapterVersion==at.adapterVersion
+                &&item.inventorySlots==at.inventorySlots;
+    }
+    String failureSlot(){
+        if(fluid!=null){return "流体接口面 "+fluid.side;}
+        if(item==null||item.inventorySlots<=0||kind==Kind.CRAFT||kind==Kind.CIRCUIT){return "";}
+        if(kind==Kind.READ){
+            if(readSlots.size()!=1){return "";}
+            return (catalystSlots.contains(readSlots.get(0))?"催化剂槽 ":"槽 ")+readSlots.get(0);
+        }
+        String label=kind==Kind.FEED||kind==Kind.ITEM_CLEAR?"输入槽 ":kind==Kind.COLLECT?"输出槽 ":
+                kind==Kind.INSTALL||kind==Kind.RETURN?"催化剂槽 ":"槽 ";
+        return label+item.slot;
+    }
 
     static final class Result {
         final List<Stack> bag;

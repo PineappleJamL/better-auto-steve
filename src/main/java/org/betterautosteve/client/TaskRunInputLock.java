@@ -29,6 +29,8 @@ final class TaskRunInputLock implements ConfigurationGraphInputBridge.Handler {
     private int detailScroll;
     private String detailNode;
     private boolean terminalDismissed,terminal;
+    private Object shownFailureEpisode;
+    private String shownFailure;
     private TaskFailureFeedback failure;
     private TaskMonitorView monitor;
     private List<GameDisplayNames.Display> failureItems=Collections.emptyList();
@@ -68,11 +70,7 @@ final class TaskRunInputLock implements ConfigurationGraphInputBridge.Handler {
     }
 
     static TaskFailureFeedback routeFailure(boolean remote,Map<?,?> route){
-        // 联机没有单人批次和投料记录，不能推断「尚未投料」或建议直接重试。
-        if(!"BLOCKED".equals(route.get("phase"))){return null;}
-        if(remote&&(Boolean.TRUE.equals(route.get("unknown"))||!(route.get("reasonItems") instanceof List<?>)
-                ||!TaskFailureFeedback.materialShortage(String.valueOf(route.get("reason"))))){return null;}
-        return TaskFailureFeedback.from(route);
+        return "BLOCKED".equals(route.get("phase"))?TaskFailureFeedback.from(route):null;
     }
 
     static List<String> routeDetails(boolean remote,Map<?,?> route){
@@ -207,6 +205,12 @@ final class TaskRunInputLock implements ConfigurationGraphInputBridge.Handler {
                     return;
                 }
             }
+            String result=terminalFailure(state,local,current,screen,
+                    Objects.equals(episode,shownFailureEpisode)?shownFailure:null);
+            if(result!=null){
+                if(screen==null){open();current=screen;}
+                shownFailureEpisode=episode;shownFailure=result;
+            }
             if(screen!=null&&current==screen&&(state.get("serialRoute") instanceof Map<?,?>||TaskSupplyDialog.prompt(state)!=null)
                     &&!terminalDismissed){
                 // 运行权已撤销，停止摘要仍可只读查看；关闭摘要才交还普通世界输入。
@@ -246,12 +250,26 @@ final class TaskRunInputLock implements ConfigurationGraphInputBridge.Handler {
         }
     }
 
+    static String terminalFailure(Map<String,Object> state,Map<String,Object> summary,Object current,Object screen,String shown){
+        Object episode=state.get("episode"),route=summary.get("serialRoute");
+        if(current!=screen||!"READY".equals(summary.get("hostState"))||!(episode instanceof String)
+                ||!episode.equals(summary.get("episode"))||!Boolean.FALSE.equals(summary.get("serialRouteRunning"))
+                ||Boolean.TRUE.equals(summary.get("configuredStartPending"))||TaskControlClient.runningTask(summary)
+                ||summary.get("configurationToken")!=null||!(summary.get("taskMonitor") instanceof TaskMonitor.Snapshot)
+                ||!(route instanceof Map<?,?>)||!"BLOCKED".equals(((Map<?,?>)route).get("phase"))
+                ||!Objects.equals(route,state.get("serialRoute"))){return null;}
+        Object token=((Map<?,?>)route).get("failureReviewToken");
+        if(token==null){token=summary.get("serialSupplyRunId");}
+        return token instanceof String&&!((String)token).isEmpty()&&!token.equals(shown)?(String)token:null;
+    }
+
     static boolean reviewReady(String expected,Object episode,Map<String,Object> summary){
         return expected!=null&&!expected.isEmpty()&&expected.equals(summary.get("chainReviewToken"))
                 &&episode!=null&&episode.equals(summary.get("episode"))
                 &&"READY".equals(summary.get("hostState"))&&Boolean.FALSE.equals(summary.get("serialRouteRunning"))
                 &&!Boolean.TRUE.equals(summary.get("configuredStartPending"))&&!TaskControlClient.runningTask(summary)
-                &&summary.get("problemRecipeId") instanceof Integer&&(Integer)summary.get("problemRecipeId")>=0
+                &&summary.containsKey("problemRecipeId")&&(summary.get("problemRecipeId")==null
+                        ||summary.get("problemRecipeId") instanceof Integer&&(Integer)summary.get("problemRecipeId")>=0)
                 &&summary.get("problemTreeScope") instanceof String&&!"".equals(summary.get("problemTreeScope"));
     }
 
@@ -484,8 +502,8 @@ final class TaskRunInputLock implements ConfigurationGraphInputBridge.Handler {
         int action=frame.action(mx,my,terminal);
         if(action==TaskMonitorView.REVIEW&&routeReview!=null){
             if(!Objects.equals(lastRoute,state.get("serialRoute"))){return;}
-            String node=lastRoute instanceof Map<?,?>?String.valueOf(((Map<?,?>)lastRoute).get("reviewNodeId")):null;
-            closeSummary();routeReview.accept("null".equals(node)?null:node,state);
+            Object node=lastRoute instanceof Map<?,?>?((Map<?,?>)lastRoute).get("reviewNodeId"):null;
+            closeSummary();routeReview.accept(node instanceof String?(String)node:null,state);
         }else if(action==TaskMonitorView.CLOSE){closeSummary();}
         else if(action==TaskMonitorView.STOP){revoke();}
     }

@@ -175,7 +175,7 @@ public final class ChainPreflightTest {
         TaskFailureFeedback feedback=TaskFailureFeedback.from(status);
         verify("BLOCKED".equals(status.get("phase"))&&"slot0".equals(status.get("reviewNodeId"))
                 &&Integer.valueOf(51).equals(status.get("failureRecipe"))&&feedback.lines.toString().contains("可用 28 件")
-                &&feedback.lines.contains("对应产物："+status.get("failureProduct"))
+                &&feedback.lines.get(0).contains(String.valueOf(status.get("failureProduct")))
                 &&feedback.items.size()==1&&"dust".equals(feedback.items.get(0).identity)
                 &&feedback.items.get(0).amount==32&&access.actions.isEmpty(),"执行时与预检定位同一材料和配方 "+status);
     }

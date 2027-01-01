@@ -846,7 +846,10 @@ public final class ChainStockTest {
             }
             Object next=field(host,"chain");
             if(conflict){
-                check(next==null&&field(host,"serialFailure").toString().contains("未全部保存"),"写入冲突保留原记录并提示，不启动重查");
+                Map<?,?> failure=(Map<?,?>)field(host,"supplyFailure");
+                check(next==null&&"BLOCKED".equals(failure.get("phase"))&&"保存补料链接".equals(failure.get("failureStage"))
+                        &&String.valueOf(failure.get("reason")).contains("未全部保存")&&"NONE".equals(failure.get("feedState")),
+                        "写入冲突保留原记录并提示，不启动重查");
             }else{
                 check(next!=null&&session!=next&&field(next,"report")==null&&field(next,"storageSearch")!=null
                         &&!token.equals(field(next,"token"))&&selected.equals(field(host,"supplySelections")),

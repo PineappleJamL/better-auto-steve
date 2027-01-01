@@ -1,6 +1,7 @@
 package org.betterautosteve.client;
 
 import cpw.mods.fml.common.eventhandler.SubscribeEvent;
+import org.betterautosteve.network.TreeInventorySync;
 import cpw.mods.fml.common.gameevent.TickEvent;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -55,6 +56,7 @@ public final class ConfigurationClient implements AutoCloseable {
     private PendingConfigurationEntry configurationEntry;
     private Object openingReviewScreen;
     private Integer pendingReviewRecipeId;
+    private SerialRoute.Node reviewedInputSlot;
     private Object blockedEntryScreen;
     private String bookmarkEpisode;
     private NeiSupplyCatalog.BookmarkObserver bookmarkObserver;
@@ -481,8 +483,45 @@ public final class ConfigurationClient implements AutoCloseable {
         return manualOpenPressed;
     }
     private Object resumingTree;
+    private volatile java.lang.ref.WeakReference<Object> syncHandler=new java.lang.ref.WeakReference<>(null);
+    private volatile java.lang.ref.WeakReference<TreeWindowTransactions> treeClicks=new java.lang.ref.WeakReference<>(null);
+
+    @SuppressWarnings("rawtypes")
+    @SubscribeEvent public void treeChannel(cpw.mods.fml.common.network.FMLNetworkEvent.CustomPacketRegistrationEvent event){
+        if(!event.side.isClient()||!event.registrations.contains(TreeInventorySync.CHANNEL)){return;}
+        try{
+            Object handler=event.getClass().getField("handler").get(event);
+            if("REGISTER".equals(event.operation)){syncHandler=new java.lang.ref.WeakReference<>(handler);}
+            else if(syncHandler.get()==handler){syncHandler.clear();}
+        }catch(ReflectiveOperationException error){log.warn("无法确认背包同步通道",error);}
+    }
+    private void recoverTreeClicks(){
+        TreeWindowTransactions tracker=treeClicks.get();
+        if(tracker==null||!tracker.recovering()||!tracker.due()){return;}
+        try{
+            Object player=ui.player.get(ui.minecraft);
+            Object screen=ui.screen();
+            Object inventory=ConfigurationContainerHandoff.idleInventory(player,screen);
+            if(inventory==null||TaskRunInputLock.active()||tracker!=TreeWindowTransactions.current(ui.minecraft)
+                    ||Boolean.TRUE.equals(RemoteWindow.read(ui.minecraft,"isGamePaused","func_147113_T"))){
+                tracker.cancelSync();return;
+            }
+            Object handler=RemoteWindow.read(ui.minecraft,"getNetHandler","func_147114_u");
+            if(handler!=syncHandler.get()&&!(Boolean)ui.singleplayer.invoke(ui.minecraft)){tracker.unsupported();return;}
+            short action=(Short)NativeContainerConfigurationClient.field(inventory,"transactionID","field_75150_e");
+            int dimension=(Integer)NativeContainerConfigurationClient.field(player,"dimension","field_71093_bK");
+            long token=tracker.recover(inventory,action);
+            if(token!=0){TreeInventorySync.request(token,dimension);}
+        }catch(ReflectiveOperationException|RuntimeException|LinkageError error){
+            tracker.cancelSync();log.warn("未能核实背包同步，保留合成树点击保护",error);
+        }
+    }
     @SubscribeEvent public void connected(cpw.mods.fml.common.network.FMLNetworkEvent.ClientConnectedToServerEvent event){
-        try{TreeWindowTransactions.attach(event.getClass().getField("manager").get(event));}
+        try{
+            TreeWindowTransactions tracker=TreeWindowTransactions.attach(event.getClass().getField("manager").get(event));
+            treeClicks=new java.lang.ref.WeakReference<>(tracker);
+            TreeInventorySync.client(TreeWindowTransactions::received);
+        }
         catch(ReflectiveOperationException|RuntimeException|LinkageError error){log.warn("无法监听原生窗口点击回执",error);}
     }
     @SubscribeEvent(priority=cpw.mods.fml.common.eventhandler.EventPriority.HIGHEST)
@@ -518,6 +557,7 @@ public final class ConfigurationClient implements AutoCloseable {
     }
     @SubscribeEvent public void tick(TickEvent.ClientTickEvent event) {
         if(event.phase!=TickEvent.Phase.END||closed){return;}
+        recoverTreeClicks();
         try {
             if(returnedTreeHandoff!=null){
                 try{if(returnedTreeHandoff.finishTreeReturn(ui.screen())){returnedTreeHandoff=null;}}
@@ -3251,6 +3291,10 @@ public final class ConfigurationClient implements AutoCloseable {
                     reviewId=SerialRouteGraph.PREFIX+SerialRecipeConfiguration.inputHead(reviewNode,owner);
                 }
                 Integer problem=pendingReviewRecipeId;
+                if(problem==null&&!pendingReviewNodeId.isEmpty()&&reviewNode==null){
+                    closeCompactGraphDetail();
+                    throw new IllegalStateException("问题步骤已变化，请从路线总览重新核对");
+                }
                 if(problem!=null){
                     // 配方编号只在原树里有意义。读回时再次核对分组和步骤，拒绝旧编号落到别的配方。
                     SerialRecipeConfiguration.Group group=serialRoute.recipes.group(problem);
@@ -3269,6 +3313,10 @@ public final class ConfigurationClient implements AutoCloseable {
                     SerialRecipeConfiguration.Group reviewGroup=owner;
                     if(reviewGroup!=null){serialRecipeId=reviewGroup.recipeNodeId;serialRecipePicker=false;}
                     selectGraphNodeNow(LogisticsConfigurationGraph.from(bindings).withSerialOperations(serialRoute).node(reviewId));
+                    if(reviewNode!=null&&reviewNode.kind==SerialRoute.Kind.ITEM_INPUT&&reviewNode.item!=null){
+                        // 多物品槽共用一个输入端详情。定位仍保留本次失败的实际成员槽。
+                        reviewedInputSlot=reviewNode;
+                    }
                     if(pendingBindingReport!=null){
                         BindingScan.Issue issue=pendingBindingReport.issues.get(editingIssue);
                         if(serialDraft==null||!issue.nodeId.equals(serialDraft.id)||issue.recipeId!=serialRecipeId){
@@ -3612,6 +3660,11 @@ public final class ConfigurationClient implements AutoCloseable {
         boolean savable=idle&&!serialConflict&&problem.isEmpty();
         if(operation.kind==SerialRoute.Kind.ITEM_INPUT){
             ConfigurationGraphPanel.NodeVisual machine=graphNodeVisuals==null?null:graphNodeVisuals.get(graphSelected);
+            if(reviewedInputSlot!=null){
+                TaskConfiguration.Endpoint failed=reviewedInputSlot.item;
+                String resource=reviewedInputSlot.identity==null?"":" · "+itemLabel(reviewedInputSlot.identity);
+                lines.add("出错输入槽 "+failed.slot+" · "+endpointLabel(failed)+resource);
+            }
             if(operation.item==null){lines.add("尚未绑定机器");}
             else{
                 if(machine!=null){icons.put(lines.size(),graphSelected);}
@@ -4495,6 +4548,7 @@ public final class ConfigurationClient implements AutoCloseable {
     }
     private void selectGraphRecipe(int id){for(int i=0;i<bindings.plan.steps.size();i++){if(bindings.plan.steps.get(i).node.id==id){nodeIndex=i;return;}}throw new IllegalArgumentException("图节点不属于当前树");}
     private void cancelGraphDraft(){
+        reviewedInputSlot=null;
         if(editingReport!=null){host.dismissBindings(editingReport);editingReport=null;}
         pendingInputs=null;
         if(!serialConflict){serialSaveError="";serialFailedRoute=null;}
@@ -5091,9 +5145,11 @@ public final class ConfigurationClient implements AutoCloseable {
             current=((BindingReview)summary.get("bindingReview")).selection((Integer)summary.get("bindingReviewIndex"),current);
             if(current==null){return false;}
         }
+        Object recipe=summary.get("problemRecipeId");
         if(!TreeSavedLoadGate.ready(current)||!Boolean.FALSE.equals(current.get("serialRouteRunning"))
+                ||Boolean.TRUE.equals(current.get("configuredStartPending"))
                 ||!(summary.get("chainReviewToken") instanceof String)||"".equals(summary.get("chainReviewToken"))
-                ||!(summary.get("problemRecipeId") instanceof Integer)
+                ||!summary.containsKey("problemRecipeId")||recipe!=null&&(!(recipe instanceof Integer)||(Integer)recipe<0)
                 ||!(summary.get("problemTreeScope") instanceof String)||"".equals(summary.get("problemTreeScope"))
                 ||!java.util.Objects.equals(nodeId,summary.get("problemNodeId"))
                 ||summary.get("supplyBookmarkSource")!=current.get("supplyBookmarkSource")){return false;}
@@ -5128,7 +5184,7 @@ public final class ConfigurationClient implements AutoCloseable {
                     NeiSupplyCatalog.Candidate candidate=(NeiSupplyCatalog.Candidate)child;
                     expected=candidate.plan;source=candidate.reviewScreen();
                 }
-                if(expected==null||source==null||SerialRecipeConfiguration.recipe(expected,recipeId)==null
+                if(expected==null||source==null||recipeId!=null&&SerialRecipeConfiguration.recipe(expected,recipeId)==null
                         ||!scope.equals(NeiSupplyCatalog.treeScope(source))){
                     throw new IllegalStateException("原书签组或问题配方已变化");
                 }
@@ -5147,7 +5203,7 @@ public final class ConfigurationClient implements AutoCloseable {
             // display 会同步触发原树初始化。直接进入配置时由正常交接后的恢复读取一次，避免预读挡住定位。
             openingReviewScreen=source;
             try{ui.display(source);}finally{openingReviewScreen=null;}
-            if(recipeId!=null&&(!sameProblemReview(nodeId,summary,host.supplyUiSnapshot())
+            if(summary.containsKey("problemRecipeId")&&(!sameProblemReview(nodeId,summary,host.supplyUiSnapshot())
                     ||!summary.get("problemTreeScope").equals(NeiSupplyCatalog.knownTreeScope(source)))){
                 throw new IllegalStateException("打开窗口期间问题报告或书签组已变化");
             }

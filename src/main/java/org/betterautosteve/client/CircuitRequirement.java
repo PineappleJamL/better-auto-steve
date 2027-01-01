@@ -18,17 +18,23 @@ enum CircuitRequirement {
             JsonElement raw=JsonParser.parseString(node.recipeKey);
             if(!raw.isJsonObject()){return UNKNOWN;}
             JsonObject key=raw.getAsJsonObject();
-            if(key.size()!=3||!string(key.get("handlerName")).matches("gt[.]recipe[.][A-Za-z0-9_.-]+")
+            String handler=string(key.get("handlerName"));
+            boolean workbench=NeiPlanAdapter.isWorkbenchHandler(handler);
+            if(key.size()!=3||(!workbench&&!handler.matches("gt[.]recipe[.][A-Za-z0-9_.-]+"))
                     ||!key.has("ingredients")||!key.get("ingredients").isJsonArray()){return UNKNOWN;}
             String output=identity(key.get("result"),true);
             if(output==null||!node.verifiedOutputAlternatives.contains(output)&&!node.output.equals(output)
                     &&!node.outputItemsPerRun.containsKey(output)&&!node.outputFluidsMbPerRun.containsKey(output)){return UNKNOWN;}
+            if(workbench&&(!node.output.equals(output)||!key.getAsJsonObject("result").has("strId"))){return UNKNOWN;}
             JsonArray inputs=key.getAsJsonArray("ingredients");
-            if(inputs.size()==0||inputs.size()>4096){return UNKNOWN;}
+            if(inputs.size()==0||inputs.size()>(workbench?9:4096)){return UNKNOWN;}
             boolean required=false;
             for(JsonElement input:inputs){
                 String identity=identity(input,false);
                 if(identity==null){return UNKNOWN;}
+                // 已配置由机器加工的标准工作台配方也有完整原生键，单件实物槽无虚拟电路。
+                if(workbench&&(!input.getAsJsonObject().has("strId")
+                        ||input.getAsJsonObject().get("Count").getAsInt()!=1)){return UNKNOWN;}
                 // 正数量的实体电路是投入材料，不是虚拟电路条件。
                 if(NeiPlanAdapter.isCircuitItem(identity)&&input.getAsJsonObject().get("Count").getAsLong()==0){
                     if(required||!NeiPlanAdapter.isVirtualCircuitIdentity(identity)){return UNKNOWN;}

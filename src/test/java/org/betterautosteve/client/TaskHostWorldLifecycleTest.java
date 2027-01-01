@@ -89,7 +89,7 @@ public final class TaskHostWorldLifecycleTest {
         sources.put("net.minecraft.item.ItemStack","package net.minecraft.item; public class ItemStack { }");
         sources.put("net.minecraft.entity.player.InventoryPlayer","package net.minecraft.entity.player; public class InventoryPlayer { public Object itemStack; }");
         sources.put("net.minecraft.entity.player.EntityPlayer","package net.minecraft.entity.player; public class EntityPlayer { public Object worldObj; public final InventoryPlayer inventory=new InventoryPlayer(); public final net.minecraft.inventory.ContainerPlayer inventoryContainer=new net.minecraft.inventory.ContainerPlayer(); public Object openContainer=inventoryContainer; public int dimension; public double posX,posY,posZ; public float rotationYaw,rotationPitch; public java.util.UUID getUniqueID(){return java.util.UUID.fromString(\"00000000-0000-0000-0000-000000000001\");} }");
-        sources.put("net.minecraft.entity.player.EntityPlayerMP","package net.minecraft.entity.player; public class EntityPlayerMP extends EntityPlayer { public int closes; public EntityPlayerMP(Object world){worldObj=world;} public void closeContainer(){closes++;openContainer=inventoryContainer;} }");
+        sources.put("net.minecraft.entity.player.EntityPlayerMP","package net.minecraft.entity.player; public class EntityPlayerMP extends EntityPlayer { public int closes,syncs; public boolean isDead; public Object playerNetServerHandler; public void func_71120_a(net.minecraft.inventory.Container c){if(c!=inventoryContainer)throw new AssertionError();syncs++;} public EntityPlayerMP(Object world){worldObj=world;} public void closeContainer(){closes++;openContainer=inventoryContainer;} }");
         sources.put("com.gtnewhorizons.modularui.api.screen.ModularUIContext","package com.gtnewhorizons.modularui.api.screen; public class ModularUIContext { private final Object player; public ModularUIContext(Object value){player=value;} public Object getPlayer(){return player;} public boolean isClient(){return false;} public boolean isClientOnly(){return false;} }");
         sources.put("com.gtnewhorizons.modularui.common.internal.wrapper.ModularUIContainer","package com.gtnewhorizons.modularui.common.internal.wrapper; public class ModularUIContainer extends net.minecraft.inventory.Container { private final com.gtnewhorizons.modularui.api.screen.ModularUIContext context; public ModularUIContainer(Object player){windowId=7;context=new com.gtnewhorizons.modularui.api.screen.ModularUIContext(player);} public com.gtnewhorizons.modularui.api.screen.ModularUIContext getContext(){return context;} }");
         sources.put("com.cleanroommc.modularui.screen.ModularContainer","package com.cleanroommc.modularui.screen; public class ModularContainer extends net.minecraft.inventory.Container {"
@@ -113,7 +113,8 @@ public final class TaskHostWorldLifecycleTest {
                 +" public int func_149548_c(){return 9;} public short func_149547_f(){return 17;} }");
         sources.put("net.minecraft.network.play.server.S2DPacketOpenWindow","package net.minecraft.network.play.server; public class S2DPacketOpenWindow extends net.minecraft.network.Packet { public int func_148901_c(){return 9;} }");
         sources.put("net.minecraft.network.play.server.S2EPacketCloseWindow","package net.minecraft.network.play.server; public class S2EPacketCloseWindow extends net.minecraft.network.Packet { private final int field_148896_a=9; }");
-        sources.put("net.minecraft.network.play.server.S30PacketWindowItems","package net.minecraft.network.play.server; public class S30PacketWindowItems extends net.minecraft.network.Packet { public int func_148911_c(){return 9;} }");
+        sources.put("net.minecraft.network.play.server.S07PacketRespawn","package net.minecraft.network.play.server; public class S07PacketRespawn extends net.minecraft.network.Packet {}");
+        sources.put("net.minecraft.network.play.server.S30PacketWindowItems","package net.minecraft.network.play.server; public class S30PacketWindowItems extends net.minecraft.network.Packet { public int window=9; public int func_148911_c(){return window;} }");
         sources.put("net.minecraft.network.play.server.S32PacketConfirmTransaction","package net.minecraft.network.play.server; public class S32PacketConfirmTransaction extends net.minecraft.network.Packet {"
                 +" public int func_148889_c(){return 9;} public short func_148890_d(){return 17;} public boolean func_148888_e(){return true;} }");
         sources.put("net.minecraft.client.Minecraft","package net.minecraft.client; public class Minecraft { public final net.minecraft.client.multiplayer.WorldClient theWorld=new net.minecraft.client.multiplayer.WorldClient();"
@@ -147,6 +148,7 @@ public final class TaskHostWorldLifecycleTest {
             Path instance=Files.createDirectory(base.resolve("GT New Horizons 2.9.1"));
             Path save=Files.createDirectories(instance.resolve("saves/WalkingCurrent"));
             Object server=serverType.getConstructor().newInstance(),world=worldType.getConstructor(java.io.File.class).newInstance(save.toFile()),player=playerType.getConstructor(Object.class).newInstance(world);
+            checkServerSync(loader,player);
             serverType.getField("current").set(null,server);Object manager=serverType.getField("manager").get(server);list(manager,"playerEntityList").add(player);
             Object host=hostType.getConstructor(Path.class).newInstance(instance);Method tick=hostType.getMethod("serverTick",cpw.mods.fml.common.gameevent.TickEvent.ServerTickEvent.class);cpw.mods.fml.common.gameevent.TickEvent.ServerTickEvent event=new cpw.mods.fml.common.gameevent.TickEvent.ServerTickEvent(cpw.mods.fml.common.gameevent.TickEvent.Phase.END);
             try{
@@ -363,6 +365,31 @@ public final class TaskHostWorldLifecycleTest {
             }
         }
     }
+    public static final class SyncHandler {public Object playerEntity;}
+    private static void checkServerSync(ClassLoader loader,Object player)throws Exception {
+        Class<?> type=loader.loadClass("org.betterautosteve.network.TreeInventorySync");
+        Method sync=type.getDeclaredMethod("synchronize",Object.class,Object.class,int.class);sync.setAccessible(true);
+        SyncHandler handler=new SyncHandler();handler.playerEntity=player;
+        set(player,"playerNetServerHandler",handler);
+        Object bag=getHierarchy(player,"inventoryContainer"),cursor=getHierarchy(player,"inventory");
+        check(Boolean.FALSE.equals(sync.invoke(null,handler,player,1)),"跨维度请求不重同步");
+        check(Boolean.FALSE.equals(sync.invoke(null,new SyncHandler(),player,0)),"其它连接不能使用旧请求");
+        setHierarchy(player,"openContainer",new Object());
+        check(Boolean.FALSE.equals(sync.invoke(null,handler,player,0)),"非默认窗口禁止背包同步");
+        setHierarchy(player,"openContainer",bag);
+        setHierarchy(bag,"pending",true);
+        check(Boolean.FALSE.equals(sync.invoke(null,handler,player,0)),"未处理的原生拒绝不允许同步");
+        setHierarchy(bag,"pending",false);
+        setHierarchy(bag,"dragEvent",1);
+        check(Boolean.FALSE.equals(sync.invoke(null,handler,player,0)),"服务端拖动中不允许同步");
+        setHierarchy(bag,"dragEvent",0);
+        set(cursor,"itemStack",new Object());
+        check(Boolean.FALSE.equals(sync.invoke(null,handler,player,0)),"服务端光标持物不允许同步");
+        set(cursor,"itemStack",null);
+        check(Integer.valueOf(0).equals(get(player,"syncs"))&&Boolean.TRUE.equals(sync.invoke(null,handler,player,0))
+                &&Integer.valueOf(1).equals(get(player,"syncs"))&&Integer.valueOf(0).equals(get(player,"closes")),
+                "只对本人默认容器同步一次，未关窗");
+    }
     private static int embeddedTreeEntry()throws Exception {
         int before=checks;
         ClassLoader loader=TaskHostWorldLifecycleTest.class.getClassLoader();
@@ -390,6 +417,23 @@ public final class TaskHostWorldLifecycleTest {
                     set(parent,"inventorySlots",container);
                 }
                 set(mc,"currentScreen",parent);setHierarchy(player,"openContainer",container);
+                if("inventory".equals(source)){
+                    transactions.click(0,(short)23);
+                    inbound(channel,loader,"S07PacketRespawn");
+                    rejectTree(mc,parent,transactions,"重生后旧点击尚未完成同步");
+                    check(ConfigurationContainerHandoff.idleInventory(player,parent)==container,"原生背包可核验");
+                    set(parent,"dragSplitting",true);
+                    check(ConfigurationContainerHandoff.idleInventory(player,parent)==null,"本地正在拖拽不能重同步");
+                    set(parent,"dragSplitting",false);
+                    long token=transactions.recover(container,(short)0);
+                    Object sync=loader.loadClass("net.minecraft.network.play.server.S30PacketWindowItems").getConstructor().newInstance();
+                    set(sync,"window",0);
+                    check(channel.writeInbound(sync)&&channel.readInbound()==sync,"S30 原样交给游戏");
+                    rejectTree(mc,parent,transactions,"仅收到 S30 不代表当前点击已结束");
+                    TreeWindowTransactions.received(mc,token);
+                    rejectTree(mc,parent,transactions,"网络回调后仍须客户端 END 核对");
+                    check(transactions.recover(container,(short)0)==0&&!transactions.recovering(),"当前背包已同步，自动恢复原树");
+                }
                 if("chest".equals(source)||"closed".equals(source)){
                     inbound(channel,loader,"S2DPacketOpenWindow");
                     Object cursor=getHierarchy(player,"inventory");set(cursor,"itemStack",new Object());

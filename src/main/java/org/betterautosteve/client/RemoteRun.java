@@ -1,5 +1,6 @@
 package org.betterautosteve.client;
 
+import org.betterautosteve.client.ChainPreflight.Job;
 import org.betterautosteve.inventory.InteractionReach;
 import org.betterautosteve.inventory.GenericFluidPort;
 import org.betterautosteve.inventory.GenericFluidTransfer.Contents;
@@ -28,7 +29,16 @@ final class RemoteRun {
     private final RemoteWindow window;
     private final Path stations;
     private final List<WorkbenchSelection> recipes;
+    private Job root;
     private RemoteChain chain;
+    private Map<String,Object> blockedFacts=Collections.emptyMap();
+    private NeiSupplyCatalog.Candidate blockedTreeSource;
+    private RemoteFailure stageFailure;
+    private String stage="核对主任务和补料链接",operation=stage;
+    NeiSupplyCatalog.Candidate failureTreeSource(){return blockedTreeSource;}
+    private void step(String next,String action){
+        stage=next;operation=action;stageFailure=null;
+    }
     private Map<String,List<SupplyLink>> selections=Collections.emptyMap();
     private boolean checked;
     private BindingReview.Check bindings;
@@ -55,7 +65,7 @@ final class RemoteRun {
     RemoteRun(Object client,Object player,Object world,Path stations,ExecutorService files,String episode,
             ChainPreflight.Job root,List<WorkbenchSelection> recipes){
         this.client=client;this.player=player;this.world=world;this.files=files;this.episode=episode;
-        worldKey=root.route.worldKey;dimension=root.route.dimension;
+        this.root=root;worldKey=root.route.worldKey;dimension=root.route.dimension;
         monitor=new RemoteTaskMonitor(root.plan);
         this.stations=stations;this.recipes=recipes;
         chain=new RemoteChain(stations,files,episode,root,recipes);
@@ -71,12 +81,16 @@ final class RemoteRun {
     }
     void report(ChainReport value){monitor.report(value);}
     RemoteChain catalog(){return chain;}
-    RemoteReportStock reportStock(){return schedule.reportStock();}
+    RemoteReportStock reportStock(){
+        step("预检整链库存","核对材料与输出");
+        return schedule.reportStock();
+    }
     private int bagReplans;
     private long surveyAfter;
     private boolean bagVerified;
     boolean verifyBag(RemoteReportStock receipts){
         if(bagVerified){return true;}
+        step("预检整链库存","复核背包");
         if(!needsPreflight()||sequence!=0){throw new IllegalStateException("背包复核已不属于本次预检");}
         RemoteOp bag=new RemoteOp(RemoteOp.Kind.BAG,null,null,null,0,null);
         if(query==null){query=RemoteProtocolClient.beginRun(worldKey,dimension,surveyAfter);}
@@ -102,6 +116,8 @@ final class RemoteRun {
             throw new IllegalStateException("已经开始执行，不能更换本轮链接");
         }
         chain.cancel();
+        this.root=root;
+        step("核对主任务和补料链接","核对已选补料树");
         selections=Collections.unmodifiableMap(new LinkedHashMap<>(links));
         chain=new RemoteChain(stations,files,episode,root,recipes,selections);
         monitor=new RemoteTaskMonitor(root.plan);
@@ -123,14 +139,44 @@ final class RemoteRun {
     }
     void stop(String cause,boolean failed){
         if(!running()){return;}
-        RemoteProtocolClient.endRun();query=null;
         boolean uncertain=dispatch!=null&&dispatch.uncertain();
         unknown=unknown||uncertain;
         phase=failed||unknown?"BLOCKED":"PAUSED";
         reason=(uncertain?"结果待核实，已暂停整轮，禁止自动重发 · ":"")+target()+cause+" · 已确认 "+confirmed+" 次操作";
-        chain.cancel();
-        releaseWalk();
-        window.abandon();
+        try{
+            if("BLOCKED".equals(phase)){freezeFailure(cause,uncertain);}
+        }finally{
+            RemoteProtocolClient.endRun();query=null;
+            chain.cancel();
+            releaseWalk();
+            window.abandon();
+        }
+    }
+    private void freezeFailure(String cause,boolean uncertain){
+        Map<String,Object> facts=new LinkedHashMap<>();
+        facts.put("failureReason",cause);
+        boolean feedUnknown=uncertain&&(op==null||op.feeds());
+        facts.put("feedState",feedUnknown?"UNKNOWN":fed?"CONFIRMED":"NONE");
+        facts.put("feedConfirmed",Boolean.toString(fed));
+        RemoteFailure site=stageFailure;
+        if(site==null&&checked&&schedule!=null){site=schedule.failure(op);}
+        if(site==null&&op!=null&&schedule!=null){site=schedule.failure(op);}
+        if(site==null){site=new RemoteFailure(root,-1,null,stage,operation,null);}
+        if(site.batch!=null){
+            facts.put("batchFeedState",feedUnknown?"UNKNOWN":site.batch.waitingReturn()?"COLLECTED":site.batch.fed()?"CONFIRMED":"NONE");
+        }
+        blockedTreeSource=site.job.source;
+        // 名称解析或诊断故障不得阻止撤销执行权，并保留已确认的投料状态。
+        try{site.describe(facts);}
+        catch(RuntimeException|LinkageError unavailable){
+            facts.putIfAbsent("failureTreeScope",site.job.scope);
+            facts.putIfAbsent("failureStage",stage);
+            facts.putIfAbsent("failureAction",operation);
+        }
+        if(op!=null&&site.op==op&&dispatch==null&&!operation.equals(stage)||op==null&&site.op!=null){
+            facts.put("failureAction",operation);
+        }
+        blockedFacts=Collections.unmodifiableMap(facts);
     }
     void shortage(RemoteScheduleStock.Shortage cause){
         stop("缺少材料，请核对库存",true);
@@ -156,8 +202,10 @@ final class RemoteRun {
         if(!running()){return;}
         if(!RemoteProtocolClient.ready()){stop(RemoteProtocolClient.status(),false);return;}
         if(schedule==null){
+            step("核对主任务和补料链接","核对已选补料树");
             if(!chain.tick()){return;}
             List<ChainPreflight.Job> jobs=chain.jobs();
+            step("准备联机盘点","建立本轮盘点范围");
             surveyAfter=RemoteProtocolClient.surveyStart();
             schedule=new RemoteSchedule(jobs,chain.links(),chain.choices(),selections);
             bindings=new BindingReview.Check(episode,jobs);
@@ -167,17 +215,25 @@ final class RemoteRun {
             schedule.monitor(monitor);
         }
         if(bindings!=null){
+            step("预检机器和端口绑定","核对机器和端口绑定");
             reason="正在核对机器和端口绑定";
             BindingReview report=probe.poll(bindings);
             if(report==null){return;}
             bindings=null;probe=null;
             reviewed=report;
             if(report.invalid()){
+                List<BindingScan.Issue> definite=new java.util.ArrayList<>();
+                for(BindingScan.Issue issue:report.issues){if(!issue.unknown){definite.add(issue);}}
+                if(definite.size()==1){
+                    BindingScan.Issue issue=definite.get(0);
+                    stageFailure=new RemoteFailure(issue.job,issue.recipeId,issue.nodeId,stage,operation,issue.position);
+                }
                 stop("机器或端口已失效，请重新配置，尚未投料",true);
                 return;
             }
         }
         if(!scope.isEmpty()){
+            step("预检盘点范围","等待服务端核对盘点范围");
             if(query==null){query=RemoteProtocolClient.scope(scope.getFirst());}
             RemoteProtocol.Snapshot reply=query.poll();
             if(reply==null){return;}
@@ -187,14 +243,19 @@ final class RemoteRun {
             if(!scope.isEmpty()){return;}
         }
         // 首轮最后一份盘点和首个写动作之间必须完成整链预检。等待玩家选择期间不派发。
+        if(!checked){step("预检已保存的模具槽","核对模具原槽");}
         if(!schedule.stock.savedMoldsReady()){reason="正在核对已保存的模具槽";return;}
         if(needsPreflight()){return;}
         if(op==null){
+            step(checked?"选择执行批次":"盘点任务库存","核对本轮库存");
             if(schedule.done()){RemoteProtocolClient.endRun();phase="COMPLETED";reason=confirmed==0?schedule.status():"任务已完成 · 已确认 "+confirmed+" 次操作";return;}
             RemoteOp approach=schedule.approach();
             if(approach!=null){
+                stageFailure=schedule.failure(approach);
+                operation="靠近机器以核对端口";
                 reason="机器区块未加载，正在靠近 ("+approach.x()+","+approach.y()+","+approach.z()+")";
                 if(!arrived(approach)){return;}
+                stageFailure=null;
             }
             if(schedule.stock.visits.isEmpty()){
                 schedule.stock.position(number(player,"posX","field_70165_t"),number(player,"posY","field_70163_u"),
@@ -205,12 +266,15 @@ final class RemoteRun {
             if(op.kind!=RemoteOp.Kind.BAG&&(!worldKey.equals(op.item==null?op.fluid.worldKey:op.item.worldKey)
                     ||op.dimension()!=dimension)){throw new IllegalStateException("端口不属于本次服务器或维度");}
         }
+        operation=op.failureAction();
         RemoteOp.Result result;
         if(!op.write()){
             if(onSite&&query==null){
+                operation="靠近目标以"+op.failureAction();
                 reason=target()+"正在靠近 · 服务端现场核验";
                 if(!arrived(op)){return;}
             }
+            operation=op.failureAction();
             reason=target()+"服务端核验库存";
             if(query==null){query=RemoteProtocolClient.query(op,worldKey,dimension,onSite,schedule.survey());}
             RemoteProtocol.Snapshot snapshot=query.poll();
@@ -238,10 +302,14 @@ final class RemoteRun {
             if(dispatch==null){
                 reason="正在靠近 · "+target()+schedule.status();
                 if(op.kind!=RemoteOp.Kind.MERGE){
+                    operation="靠近目标以"+op.failureAction();
                     if(!arrived(op)){return;}
+                    operation="复核原模具槽授权";
                     if(!schedule.stock.recheckMold(op,stations,catalystScopes,files)){reason="正在复核原模具槽授权";return;}
+                    operation="复核机器归属和残料";
                     if(!schedule.machine().verify(op)){reason=target()+"正在复核机器归属和残料";return;}
                 }
+                operation=op.failureAction();
                 dispatch=begin(op,++sequence);actionTicks=0;
             }
             reason=target()+schedule.status();
@@ -251,10 +319,13 @@ final class RemoteRun {
         }
         if(op.write()&&result.moved>0){
             confirmed++;
-            if(op.kind==RemoteOp.Kind.FEED||op.kind==RemoteOp.Kind.FLUID_FEED||op.kind==RemoteOp.Kind.CRAFT){fed=true;}
+            if(op.feeds()){fed=true;}
         }
         schedule.accept(result);op=null;dispatch=null;onSite=false;
-        if(!checked&&schedule.initialStockReady()){schedule.stock.findSavedMolds(stations,catalystScopes,files);}
+        if(!checked&&schedule.initialStockReady()){
+            step("预检已保存的模具槽","核对模具原槽");
+            schedule.stock.findSavedMolds(stations,catalystScopes,files);
+        }
         reason=schedule.status();
     }
     private RemoteDispatch begin(RemoteOp request,int serial)throws Exception {
@@ -411,37 +482,20 @@ final class RemoteRun {
     }
     private String target(){
         if(op==null){return "";}
-        if(op.kind==RemoteOp.Kind.BAG){return "检查背包 · ";}
-        if(op.kind==RemoteOp.Kind.MERGE){return "合并空流体容器 · ";}
-        String action;
-        switch(op.kind){
-            case READ:action="盘点";break;
-            case STOW:action="暂存本轮余料";break;
-            case TAKE:action="取料";break;
-            case FEED:action="投料";break;
-            case COLLECT:action="收货";break;
-            case FLUID_CLEAR:action="取回输入罐异液";break;
-            case FLUID_TAKE:action="取液";break;
-            case FLUID_FEED:action="注液";break;
-            case FLUID_COLLECT:action="收液";break;
-            case CIRCUIT:action=op.amount<0?"清空编程电路":"设置电路";break;
-            case CRAFT:action="工作台合成";break;
-            case INSTALL:action="安装催化剂";break;
-            case ITEM_CLEAR:case RETURN:action=op.inputCleanup?"取回旧输入":"取回催化剂";break;
-            default:throw new IllegalStateException("未知动作");
-        }
-        return action+" ("+op.x()+","+op.y()+","+op.z()+")"+(op.item==null?" 流体接口":" 槽 "+op.item.slot)+" · ";
+        if(op.kind==RemoteOp.Kind.BAG||op.kind==RemoteOp.Kind.MERGE){return op.failureAction()+" · ";}
+        String slot=op.failureSlot();
+        return op.failureAction()+" ("+op.x()+","+op.y()+","+op.z()+")"+(slot.isEmpty()?"":" "+slot)+" · ";
     }
     Map<String,Object> status(){
         Map<String,Object> value=new LinkedHashMap<>();
         value.put("phase",phase);value.put("running",running());value.put("reason",reason);
         value.put("waiting",running()&&op==null);value.put("unknown",unknown);
+        value.putAll(blockedFacts);
         if(missing!=null&&!unknown){
             Map<String,Object> item=new LinkedHashMap<>();
             item.put("identity",missing.identity);item.put("amount",missing.amount);item.put("fluid",missing.fluid);
             value.put("reasonItems",Collections.singletonList(Collections.unmodifiableMap(item)));
-            value.put("feedState",fed?"CONFIRMED":"NONE");
-            value.put("failureAction","核对材料");
+            value.putIfAbsent("failureAction","核对材料");
             if(!missing.skipped.isEmpty()){value.put("unverifiedStorage",missing.skipped);}
         }
         value.put("index",confirmed);value.put("nodeCount",confirmed+(running()?1:0));

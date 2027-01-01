@@ -2,6 +2,7 @@ package org.betterautosteve.client;
 
 import org.betterautosteve.client.ChainPreflight.Job;
 import org.betterautosteve.plan.ExecutionPlan;
+import org.betterautosteve.task.RecipeCapacityIssue;
 import org.betterautosteve.task.SerialRecipePlan;
 import org.betterautosteve.task.SerialRecipePlan.Batch;
 import org.betterautosteve.task.SerialRecipePlan.Result;
@@ -23,6 +24,11 @@ final class RemoteSchedulePlan {
     private final Map<String,List<SupplyLink>> selections;
     private final List<Job> ancestors=new ArrayList<>();
     private int branches;
+    private RemoteFailure failure;
+    RemoteFailure failure(){return failure;}
+    private void locate(Job job,int recipeId,String nodeId,String action){
+        if(failure==null){failure=new RemoteFailure(job,recipeId,nodeId,"核算配方与本轮库存",action,null);}
+    }
     RemoteSchedulePlan(RemoteScheduleStock stock,Map<String,Map<SupplyLink,Job>> links,Map<String,List<WorkbenchSelection>> choices,
             Map<String,List<SupplyLink>> selections){
         this.stock=stock;this.links=links;this.choices=choices;this.selections=selections;
@@ -55,6 +61,7 @@ final class RemoteSchedulePlan {
     private Map<Integer,Long> incidentalRunsLeft;
     List<RemoteScheduleBatch> batches(Job root,Map<Integer,Long> incidentalRunsLeft){
         this.incidentalRunsLeft=incidentalRunsLeft;
+        failure=null;
         snapshot=new RemoteReportStock(stock,choices);
         Budget left=inspect(root,0,new Budget());
         // 先完成所有树的预留，再剔除会抽走其它批次实物的候选。已投批次收齐后重新规划。
@@ -96,11 +103,23 @@ final class RemoteSchedulePlan {
             Map<String,Long> items=rules.items,fluids=rules.fluids;
             if(!rules.missingMolds.isEmpty()){
                 SupplyMaterial need=rules.missingMolds.values().iterator().next();
+                locate(job,need.recipeId,null,"核对催化剂");
                 throw stock.shortage(need.identity,false,need.amount);
             }
-            if(!checked.unverified.isEmpty()){throw new IllegalStateException(checked.unverified.values().iterator().next());}
-            if(!checked.capacityIssues.isEmpty()){throw new IllegalStateException("配方 "+(checked.capacityIssues.get(0).recipeId+1)+" 的绑定容量不足");}
-            if(checked.dependencyFailure!=null){throw new IllegalStateException(checked.dependencyFailure.getMessage());}
+            if(!checked.unverified.isEmpty()){
+                Map.Entry<Integer,String> problem=checked.unverified.entrySet().iterator().next();
+                locate(job,problem.getKey(),null,"核对配方来源");
+                throw new IllegalStateException(problem.getValue());
+            }
+            if(!checked.capacityIssues.isEmpty()){
+                RecipeCapacityIssue issue=checked.capacityIssues.get(0);
+                locate(job,issue.recipeId,issue.nodeId,"核对绑定容量");
+                throw new IllegalStateException("配方 "+(issue.recipeId+1)+" 的绑定容量不足");
+            }
+            if(checked.dependencyFailure!=null){
+                locate(job,checked.dependencyFailure.recipeId,null,"核对配方顺序");
+                throw new IllegalStateException(checked.dependencyFailure.getMessage());
+            }
             int incidental=job.target==null?checked.incidentalBatches.stream()
                     .filter(id->incidentalRunsLeft.getOrDefault(id,1L)>0).findFirst().orElse(-1):-1;
             if(checked.missing.isEmpty()||incidental>=0){
@@ -119,11 +138,15 @@ final class RemoteSchedulePlan {
                     // 先等上游实收，不能把同身份但留给其它槽位的库存提前用在依赖方。
                     if(actual.slotInputDependencies.stream().anyMatch(edge->edge.recipeNodeId==id
                             &&ordered.containsKey(edge.producerNodeId))){continue;}
-                    Batch batch=batch(job,actual,id,runs,bench!=null);
-                    if(batch==null){continue;}
-                    RemoteScheduleBatch step=new RemoteScheduleBatch(job,batch,bench,stock,actual,items,rules.molds.get(id));
-                    if(!step.available(items,fluids)){continue;}
-                    step.authorizeInputs(job,budget.ledger);
+                    Batch batch;
+                    RemoteScheduleBatch step;
+                    try{
+                        batch=batch(job,actual,id,runs,bench!=null);
+                        if(batch==null){continue;}
+                        step=new RemoteScheduleBatch(job,batch,bench,stock,actual,items,rules.molds.get(id));
+                        if(!step.available(items,fluids)){continue;}
+                        step.authorizeInputs(job,budget.ledger);
+                    }catch(RuntimeException problem){locate(job,id,null,"准备配方批次");throw problem;}
                     // 同一机器的批次保留到前批收齐后再启动。丢弃会漏执行已配置分支。
                     if(incidental>=0){
                         incidentalRunsLeft.put(id,incidentalRunsLeft.getOrDefault(id,entry.getValue())-batch.runs);
@@ -150,6 +173,12 @@ final class RemoteSchedulePlan {
             }
             if(!checked.runs.isEmpty()&&budget.ready.isEmpty()){throw new IllegalStateException("未找到可用实物安全启动的配方批次");}
             return budget;
+        }catch(SerialRecipePlan.DependencyFailure problem){
+            locate(job,problem.recipeId,null,"核对配方顺序");throw problem;
+        }catch(SerialRecipePlan.BindingFailure problem){
+            locate(job,problem.recipeNodeId,null,"核对配方绑定");throw problem;
+        }catch(RuntimeException problem){
+            locate(job,-1,null,"核对本树库存");throw problem;
         }finally{ancestors.remove(ancestors.size()-1);}
     }
     private Budget supply(Job job,Result result,SerialRecipePlan.Missing need,Budget budget){
@@ -158,7 +187,8 @@ final class RemoteSchedulePlan {
         Map<SupplyLink,Job> valid=links.getOrDefault(job.scope,Collections.emptyMap());
         List<SupplyLink> selected=selections.getOrDefault(job.scope,job.route.supplyLinks);
         Set<SupplyLink> tried=new HashSet<>();
-        RuntimeException failure=null;
+        RuntimeException firstFailure=null;
+        RemoteFailure firstLocation=null;
         for(;;){
             SupplyLink link=SupplyPriority.first(material,selected,valid.keySet(),tried);
             if(link==null){break;}
@@ -172,9 +202,16 @@ final class RemoteSchedulePlan {
             if(extra>=required){branch.surplus.put(link,extra-required);return branch;}
             branch.surplus.remove(link);
             try{return inspect(valid.get(link),required-extra,branch);}
-            catch(IllegalArgumentException|IllegalStateException ex){if(failure==null){failure=ex;}}
+            catch(IllegalArgumentException|IllegalStateException ex){
+                if(firstFailure==null){firstFailure=ex;firstLocation=failure;}
+                failure=null;
+            }
         }
-        if(failure!=null){throw failure;}
+        if(firstFailure!=null){failure=firstLocation;throw firstFailure;}
+        String step=missing.nodeIndex<0?null:job.route.nodes.get(missing.nodeIndex).id;
+        org.betterautosteve.task.SerialRecipeConfiguration.Group owner=step==null||job.route.recipes==null
+                ?null:job.route.recipes.groupFor(step);
+        locate(job,owner==null?material.recipeId:owner.recipeNodeId,step,"核对材料与补料链接");
         if(SupplyPriority.linked(material,selected)){throw new IllegalStateException("补料链接失效或循环依赖 · "+need.identity);}
         throw stock.shortage(need.identity,need.fluid,need.amount);
     }

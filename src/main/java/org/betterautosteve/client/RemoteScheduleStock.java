@@ -39,6 +39,8 @@ final class RemoteScheduleStock {
     private final Set<String> inaccessible=new LinkedHashSet<>();
     private final Set<String> invalidViews=new LinkedHashSet<>();
     private final Set<RemoteOp> storeReads=new LinkedHashSet<>();
+    private final Set<RemoteOp> boundReads=new LinkedHashSet<>();
+    boolean boundRead(RemoteOp op){return boundReads.contains(op)||refreshing(op);}
     private final Set<String> skippedStores=new LinkedHashSet<>();
     private final Map<String,RemoteOp> boundInputs=new LinkedHashMap<>();
     private final Set<RemoteOp> refreshing=new LinkedHashSet<>();
@@ -143,21 +145,27 @@ final class RemoteScheduleStock {
                 else if(view(sources.get(key)).equals(view(e))){automatic.put(slot,sources.get(key));}
             });
             if(!fixed.isEmpty()){visits.add(new RemoteOp(fixed,catalysts));}
-            if(!automatic.isEmpty()){visits.add(new RemoteOp(automatic,catalysts,true));}
+            if(!automatic.isEmpty()){
+                RemoteOp read=new RemoteOp(automatic,catalysts,true);
+                boundReads.add(read);visits.add(read);
+            }
             Address pending=storage.pendingAt(group.values().iterator().next());
             Address at=pending==null?null:stores.remove(pending.physicalOwnerId());
             if(at!=null){survey(at,whole.size(),!required.contains(at.physicalOwnerId()));}
         }
         for(Address at:stores.values()){survey(at,whole.size(),!required.contains(at.physicalOwnerId()));}
         tanks.forEach((key,at)->{
-            if(!whole.contains(key)){visits.add(new RemoteOp(Kind.READ,null,at,null,0,null));}
+            if(!whole.contains(key)){
+                RemoteOp read=new RemoteOp(Kind.READ,null,at,null,0,null);
+                boundReads.add(read);visits.add(read);
+            }
         });
         // 只记本次盘点生成的独立仓储请求。机器、共址端口和执行阶段重读不能凭相同坐标跳过。
         for(RemoteOp op:visits){
             if(op.item!=null?storage.canStoreAt(op.item)&&!op.automaticItemSide&&op.catalystSlots.isEmpty()
                     :storage.canStoreAt(op.fluid)){storeReads.add(op);}
         }
-        visits.addAll(readInputs.values());
+        boundReads.addAll(readInputs.values());visits.addAll(readInputs.values());
         visits.add(new RemoteOp(Kind.BAG,null,null,null,0,null));
     }
 
