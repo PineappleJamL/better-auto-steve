@@ -5521,7 +5521,7 @@ public final class ConfigurationClient implements AutoCloseable {
             if(TaskRunInputLock.owns(ui.eventGui.get(event))){return;}
             if(nativeRequest!=null&&nativeWindow!=null&&nativeWindow.owns(ui.eventGui.get(event))){
                 if(!nativeClosing&&nativeWindow.drawable()){
-                    if(nativeSerialPicker!=null){nativeSerialPicker.draw(event.mouseX,event.mouseY,host.nativeConfigurationWindow(nativeRequest.token));}
+                    if(nativeSerialPicker!=null){nativeSerialPicker.draw(event.mouseX,event.mouseY,host.nativeConfigurationWindow(nativeRequest.token),host.remoteSession());}
                     else if(nativePanel!=null){nativePanel.draw(event.mouseX,event.mouseY);}
                 }
                 return;

@@ -1,6 +1,9 @@
 package org.betterautosteve.client;
 
+import java.awt.Rectangle;
 import java.lang.reflect.Method;
+import java.util.ArrayDeque;
+import java.util.Iterator;
 import java.util.Map;
 import java.util.function.Function;
 
@@ -152,6 +155,56 @@ final class NativeFluidSlot {
             if(is(widget,MUI1+"common.widget.FluidSlotWidget")){return UNBINDABLE;}
         }
         return null;
+    }
+
+    /** 只取当前主面板中唯一的真实液格几何，不从光标、同步编号或相邻图标推算。 */
+    static Rectangle selectionBounds(Object gui,NativeConfigurationKeyboardPanel keyboard,Object tank)
+            throws ReflectiveOperationException {
+        if(tank==null){return null;}
+        boolean modern=is(gui,MUI2+"screen.GuiContainerWrapper");
+        Object main;
+        if(modern){
+            if(keyboard!=null){main=keyboard.uncoveredMain(gui);}
+            else{
+                Object manager=get(get(gui,"getScreen"),"getPanelManager");
+                main=soleMain(get(manager,"getOpenPanels"),get(manager,"getMainPanel"));
+            }
+            // 面板自身可能仍在缩放，等布局稳定后再画屏幕坐标的标记。
+            if(main==null||((Number)get(main,"getScale")).floatValue()!=1F){return null;}
+        }else if(is(gui,MUI1+"common.internal.wrapper.ModularGui")){
+            Object context=get(gui,"getContext");
+            main=soleMain(get(context,"getOpenWindows"),get(context,"getMainWindow"));
+        }else{return null;}
+        if(main==null||!Boolean.TRUE.equals(get(main,"isEnabled"))){return null;}
+        ArrayDeque<Object> children=new ArrayDeque<>();
+        children.add(main);
+        Rectangle bounds=null;
+        int visited=1;
+        while(!children.isEmpty()){
+            Object widget=children.removeFirst();
+            if(widget!=main){
+                if(!Boolean.TRUE.equals(get(widget,"isEnabled"))||modern&&!Boolean.TRUE.equals(get(widget,"isValid"))){continue;}
+                if((modern?modernWidget(widget):oldWidget(widget))==tank){
+                    if(bounds!=null){return null;}
+                    Object rect=get(widget,modern?"getArea":"getRenderAbsoluteRectangle");
+                    if(!(rect instanceof Rectangle)||((Rectangle)rect).isEmpty()){return null;}
+                    bounds=new Rectangle((Rectangle)rect);
+                }
+            }
+            if(modern||is(widget,MUI1+"api.widget.IWidgetParent")){
+                for(Object child:(Iterable<?>)get(widget,"getChildren")){
+                    if(++visited>4096){return null;}
+                    if(child!=null){children.addLast(child);}
+                }
+            }
+        }
+        return bounds;
+    }
+
+    private static Object soleMain(Object layers,Object main){
+        if(main==null||!(layers instanceof Iterable<?>)){return null;}
+        Iterator<?> open=((Iterable<?>)layers).iterator();
+        return open.hasNext()&&open.next()==main&&!open.hasNext()?main:null;
     }
 
     static String present(Object tank)throws ReflectiveOperationException {

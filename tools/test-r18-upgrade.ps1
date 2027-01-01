@@ -54,7 +54,9 @@ try{
     $v10=(Get-FileHash $target).Hash
     [IO.File]::WriteAllText($target,'v11')
     $v11=(Get-FileHash $target).Hash
-    $versions=[ordered]@{v4=$v4;v5=$v5;v6=$v6;shortage=$shortage;v7=$v7;v8=$v8;v9=$v9;v10=$v10;v11=$v11}
+    [IO.File]::WriteAllText($target,'v12')
+    $v12=(Get-FileHash $target).Hash
+    $versions=[ordered]@{v4=$v4;v5=$v5;v6=$v6;shortage=$shortage;v7=$v7;v8=$v8;v9=$v9;v10=$v10;v11=$v11;v12=$v12}
     [IO.File]::WriteAllText($target,'mui-fix')
     $new=(Get-FileHash $package).Hash
     [IO.File]::WriteAllText("$client\package.sha256",$new)
@@ -77,6 +79,8 @@ try{
         Assert-Case ($script.Contains($v10)) "$role missing r18 v10 upgrade hash"
         $script=$script.Replace('E271E3AECC29F3A829E446E2F4A57F83CF971D9D1D1B2F6E4800B6DCD8E7E4BD',$v11)
         Assert-Case ($script.Contains($v11)) "$role missing r18 v11 upgrade hash"
+        $script=$script.Replace('646213CF607E8E1F8085178E6297E97CA93A63BE2E8DD45D69A5D833FEBC738A',$v12)
+        Assert-Case ($script.Contains($v12)) "$role missing r18 v12 upgrade hash"
         $script=$script.Replace('ReviewClient-r18',"ReviewClient-$id").Replace('ReviewServer-r18',"ReviewServer-$id")
         $script=$script.Replace('-contains 25585','-contains -1').Replace('Count -ne 1008','Count -ne 1').Replace('Count -ne 246','Count -ne 1')
         [IO.File]::WriteAllText((Join-Path $tools $file),$script)

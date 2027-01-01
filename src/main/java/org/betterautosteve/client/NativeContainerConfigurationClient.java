@@ -443,6 +443,9 @@ final class NativeContainerConfigurationClient implements AutoCloseable, NativeC
         return physicalTank!=null&&NativeFluidSlot.hovered(screen)==physicalTank?physicalTank:null;
     }
     boolean isPhysicalTank(Object tank){return tank!=null&&tank==physicalTank;}
+    java.awt.Rectangle fluidSelectionBounds()throws ReflectiveOperationException {
+        return NativeFluidSlot.selectionBounds(screen,keyboardPanel,physicalTank);
+    }
     Object hoveredSlot()throws ReflectiveOperationException {
         return managerType.getMethod("getSlotMouseOver",guiType).invoke(null,screen);
     }

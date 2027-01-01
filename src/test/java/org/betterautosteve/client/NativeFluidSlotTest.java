@@ -19,6 +19,11 @@ public final class NativeFluidSlotTest {
     private static final String OLD="com.gtnewhorizons.modularui.",MODERN="com.cleanroommc.modularui.";
     private static int checks;
     public static void main(String[] args)throws Exception {
+        check(!SerialNativeSlotPicker.fluidSelected(-1,false)&&SerialNativeSlotPicker.fluidSelected(-1,true),
+                "新端口点击即选中，取消后恢复");
+        check(SerialNativeSlotPicker.fluidSelected(0,false)&&!SerialNativeSlotPicker.fluidSelected(0,true),
+                "已配置端口初始选中，点击即取消");
+        check(!SerialNativeSlotPicker.fluidSelected(-2,true),"不能给存在歧义的旧绑定标绿");
         Path root=Files.createTempDirectory(Paths.get("build"),"native-fluid-slot-");
         try(URLClassLoader loader=fixture(root)){
             Object tile=instance(loader,"gregtech.api.metatileentity.BaseMetaTileEntity");
@@ -42,11 +47,19 @@ public final class NativeFluidSlotTest {
                 put(gui,"pointed",widget);put(gui,"hovered",null);
                 check(NativeFluidSlot.at(gui,14,25)==tank&&NativeFluidSlot.at(gui,30,25)==null,"本次事件坐标决定命中，不跟随上一帧悬停");
                 Object cover=instance(loader,modern?"fixture.Box":OLD+"api.widget.Widget");
+                check(new java.awt.Rectangle(12,22,16,16).equals(NativeFluidSlot.selectionBounds(gui,null,tank)),
+                        "已选液格使用按真实控件定位的矩形，无需悬停");
+                check(NativeFluidSlot.selectionBounds(gui,null,output)==null,"另一个罐不变绿");
+                put(widget,"offset",8);
+                check(new java.awt.Rectangle(20,22,16,16).equals(NativeFluidSlot.selectionBounds(gui,null,tank)),
+                        "界面重排后按新位置绘制");
+                put(widget,"offset",0);
                 put(gui,"cover",cover);
                 check(NativeFluidSlot.at(gui,14,25)==NativeFluidSlot.UNBINDABLE,"同窗覆盖层下液格只吞手势，不能向下穿透");
                 Object lower=gui.getClass().getConstructor().newInstance();
                 put(gui,"pointed",null);put(gui,"lower",lower);put(lower,"pointed",widget);
                 check(NativeFluidSlot.at(gui,14,25)==NativeFluidSlot.UNBINDABLE,"顶窗覆盖、下窗液格也消费左键");
+                check(NativeFluidSlot.selectionBounds(gui,null,tank)==null,"下层液格不应绘制到顶层");
                 put(gui,"cover",null);put(gui,"lower",null);put(gui,"pointed",widget);
                 put(gui,"hovered",widget);
                 check(NativeFluidSlot.at(gui,30,25)==NativeFluidSlot.UNBINDABLE,"快速移出液格后上帧点击目标不能放行或绑定");
@@ -54,6 +67,7 @@ public final class NativeFluidSlotTest {
                 put(modern?handler:widget,"phantom",true);
                 check(NativeFluidSlot.at(gui,14,25)==NativeFluidSlot.UNBINDABLE,"假液格消费左键，不成为实体罐");
                 check(NativeFluidSlot.owner(container,tile,true)==null&&NativeFluidSlot.hovered(gui)==null,"假液格不签发凭据");
+                check(NativeFluidSlot.selectionBounds(gui,null,tank)==null,"同罐的假液格也不变绿");
                 Object other=new Object();put(modern?handler:widget,"phantom",false);put(delegate,field,other);
                 check(NativeFluidSlot.at(gui,14,25)==other,"其它实体液格也有独立点击身份");
                 check(NativeFluidSlot.owner(container,tile,true)==null&&NativeFluidSlot.hovered(gui)!=tank,"替换后的其它液格不能保存为原罐");
@@ -93,7 +107,7 @@ public final class NativeFluidSlotTest {
     private static URLClassLoader fixture(Path root)throws Exception{
         Map<String,String> sources=new HashMap<String,String>();
         sources.put("fixture.Box","public class Box { public Object meta,base,real,out,handler,delegate,hovered,pointed,lower,cover,overlay; "
-                +"public boolean hasInputFluidSlot=true,hasOutputFluidSlot=true,phantom; public java.util.Map syncHandlers,syncedWidgets;"
+                +"public int offset; public boolean hasInputFluidSlot=true,hasOutputFluidSlot=true,phantom; public java.util.Map syncHandlers,syncedWidgets;"
                 +"public Object getMetaTileEntity(){return meta;} public Object getBaseMetaTileEntity(){return base;}"
                 +"public Object getFluidTank(){return real;} public Object getFluidOutputTank(){return out;}"
                 +"public Object getFluidTank(int i){return delegate;} public int getTanks(){return 1;}"
@@ -104,7 +118,7 @@ public final class NativeFluidSlotTest {
                 +"public boolean canFillSlot(){return true;} public Object getFluid(){return null;} public int getCapacity(){return 1000;}"
                 +"public Object getTopMostPanel(){return overlay==null?this:overlay;} public Object getTopHovering(){return hovered;} "
                 +"public Object getCursor(){return this;} public Object getHovered(){return hovered;}"
-                +"public boolean isEnabled(){return true;} public boolean canHover(){return true;} public boolean isValid(){return true;}"
+                +"public boolean isEnabled(){return true;} public boolean canHover(){return true;} public boolean isValid(){return true;} public float getScale(){return 1;}"
                 +"public int getLayer(){return 0;} public Object getElement(){return this;}"
                 +"public Iterable getOpenPanels(){return getOpenWindows();} public boolean disablePanelsBelow(){return false;}"
                 +"public Iterable getHovering(){return getAllHovered();} public Iterable getAllHovered(){return java.util.Collections.singletonList(hovered==null?this:hovered);}"
@@ -114,9 +128,9 @@ public final class NativeFluidSlotTest {
         sources.put(pos,"public class Pos2d {public final int x,y; public Pos2d(int x,int y){this.x=x;this.y=y;}}");
         sources.put(parent,"public interface IWidgetParent {static boolean forEachByLayer(IWidgetParent window,java.util.function.Function visit){"
                 +"fixture.Box b=(fixture.Box)window;if(b.cover!=null)visit.apply(b.cover);if(b.pointed!=null)visit.apply(b.pointed);return false;}}");
-        sources.put(OLD+"api.widget.Widget","public class Widget extends fixture.Box {public boolean isUnderMouse("+pos+" p){return p.x==14&&p.y==25;}}");
+        sources.put(OLD+"api.widget.Widget","public class Widget extends fixture.Box {public java.awt.Rectangle getRenderAbsoluteRectangle(){return new java.awt.Rectangle(12+offset,22,16,16);} public boolean isUnderMouse("+pos+" p){return p.x==14&&p.y==25;}}");
         sources.put(stack,"public interface IViewportStack {}");sources.put(viewport,"public interface IViewport {}");
-        sources.put(area,"public class Area {}");
+        sources.put(area,"public class Area extends java.awt.Rectangle {public Area(int offset){super(12+offset,22,16,16);}}");
         sources.put(list,"public class ObjectList extends java.util.ArrayList {public static ObjectList create(){return new ObjectList();}}");
         sources.put(hits,"public class HoveredWidgetList {public ObjectList list; public HoveredWidgetList(ObjectList list){this.list=list;}}");
         sources.put(MODERN+"screen.viewport.GuiViewportStack","public class GuiViewportStack implements "+stack+" {public void pushViewport("
@@ -130,6 +144,7 @@ public final class NativeFluidSlotTest {
             String base="fixture.Box";
             if(simple.equals("FluidSlotWidget")){base=OLD+"api.widget.Widget";}
             if(simple.equals("ModularGui")){base+=" implements "+parent;}
+            if(simple.equals("FluidSlot")){tank+="public "+area+" getArea(){return new "+area+"(offset);}";}
             if(simple.equals("GuiContainerWrapper")){
                 base+=" implements "+viewport;
                 tank+="public "+area+" getScreenArea(){return null;} public "+area+" getArea(){return null;}"

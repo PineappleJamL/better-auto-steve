@@ -21,6 +21,7 @@ final class SerialNativeSlotPicker {
     private Object selectedTank;
     private int chosenCatalyst=-1;
     private String selectionNotice="";
+    private boolean fluidHighlightFailed;
     private SerialInputPopup popup;
     private ConfigurationGraphPanel inputPanel;
     private SerialRoute.Node collection,initialCollection;
@@ -231,7 +232,11 @@ final class SerialNativeSlotPicker {
         return null;
     }
 
-    void draw(int mouseX,int mouseY,NativeConfigurationWindow.Ticket ticket)throws ReflectiveOperationException {
+    static boolean fluidSelected(int prior,boolean toggled){
+        return prior!=-2&&((prior>=0)!=toggled);
+    }
+
+    void draw(int mouseX,int mouseY,NativeConfigurationWindow.Ticket ticket,boolean remote)throws ReflectiveOperationException {
         if(popup!=null){
             if(inputPanel==null){inputPanel=new ConfigurationGraphPanel(ui);}
             inputPanel.drawNativeInputs(window,popup,selectionNotice,mouseX,mouseY);
@@ -244,12 +249,14 @@ final class SerialNativeSlotPicker {
         String target=itemSlot?"槽位":"当前方向的实体液格";
         String help=ui.code(ui.selectSlot)==0?"左键绑定"+target:"左键或悬停按 "+key+" 绑定"+target;
         String title=contextTitle.isEmpty()?(input?"物品输入":"物品输出"):contextTitle;
+        java.awt.Rectangle fluidHighlight=null;
         if(collection!=null){
             help="左键多选，再点取消 · Esc 返回世界继续选择";
             if(read==null){
                 int prior=nativePortIndex(ticket.request);
-                title+=prior==-2?" · 多个旧端口，请在编辑页移除":
-                        (prior>=0)!=(selectedTank!=null)?" · 已选":" · 未选";
+                boolean selected=fluidSelected(prior,selectedTank!=null);
+                title+=prior==-2?" · 多个旧端口，请在编辑页移除":selected?" · 已选":" · 未选";
+                if(remote&&selected){fluidHighlight=fluidHighlight();}
             }else{title+=" · 本机已选 "+selectedSlots.size()+" 个";}
         }
         String detail=!selectionNotice.isEmpty()?selectionNotice:slot==null?help:slot.player?"玩家背包槽不能绑定":
@@ -267,6 +274,10 @@ final class SerialNativeSlotPicker {
         int y=window.top()>=26?1:Math.max(0,height-25);
         ui.push.invoke(null,0x46101);
         try{
+            if(fluidHighlight!=null&&new java.awt.Rectangle(width,height).contains(fluidHighlight)){
+                int left=fluidHighlight.x,top=fluidHighlight.y;
+                ui.rectangle.invoke(null,left,top,left+fluidHighlight.width,top+fluidHighlight.height,0x994BBF67);
+            }
             if(!selectedSlots.isEmpty()){
                 for(NativeContainerConfigurationClient.Slot visible:window.slots()){
                     if(visible.player||!selectedSlots.contains(visible.physical)){continue;}
@@ -280,6 +291,17 @@ final class SerialNativeSlotPicker {
             MonitorStyle.bevel(ui.rectangle,x+2,y+11,w-4,12,MonitorStyle.DARK,true);
             ui.text(detail,x+5,y+13,w-10);
         }finally{ui.pop.invoke(null);}
+    }
+
+    private java.awt.Rectangle fluidHighlight(){
+        if(fluidHighlightFailed){return null;}
+        try{return window.fluidSelectionBounds();}
+        catch(ReflectiveOperationException|RuntimeException|LinkageError error){
+            // 标记绘制失效时保留原有文字反馈、选择和保存。
+            fluidHighlightFailed=true;
+            org.apache.logging.log4j.LogManager.getLogger(SerialNativeSlotPicker.class).warn("无法绘制已选流体槽",error);
+            return null;
+        }
     }
 
     static final class Layout {
