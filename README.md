@@ -2,7 +2,7 @@
 
 Better Auto Steve 是面向 GT New Horizons 2.9.1 的 Minecraft 1.7.10 Forge 模组。它读取当前 NEI 合成树，按玩家配置的仓储、机器和槽位，让角色步行取料、投料和收货。任务保留原配方路线与目标数量。单人世界沿用内置服务端路径，联机自动任务要求客户端和独立服务端安装同一 JAR 并完成握手。当前双端实现待玩家实机验收。
 
-自动任务在原生触及距离内可以隔着方块操作已配置目标。超距时角色会步行靠近，保留碰撞、门和电梯规则，视角由玩家控制。手动选点和开窗仍需视线。机器封面、箱盖、领地、槽位和容量仍可能限制操作。双端请同时升级至协议 v12。
+自动任务在原生触及距离内可以隔着方块操作已配置目标。超距时角色会步行靠近，保留碰撞、门和电梯规则，视角由玩家控制。手动选点和开窗仍需视线。机器封面、箱盖、领地、槽位和容量仍可能限制操作。[下载正式版](https://github.com/PineappleJamL/better-auto-steve/releases/latest)。联机请将两端同步升级到同一个版本，本版使用协议 v12。
 
 ## 遇到问题
 
@@ -51,7 +51,7 @@ $env:GTNH_PACK_ROOT = 'D:\Games\GTNH'
 .\src\test\powershell\ProductionPackageTest.ps1 -PreviousRelease
 ```
 
-默认执行 Java 测试，输出 Java 8 字节码。产物位于 `build/libs/better-auto-steve-0.1.1.jar`。构建不会安装或启动游戏。离线测试不能证明所有机器或实际世界均兼容。
+默认执行 Java 测试，输出 Java 8 字节码。产物位于 `build/libs/better-auto-steve-0.1.2.jar`。构建不会安装或启动游戏。离线测试不能证明所有机器或实际世界均兼容。
 
-使用 HMCL 3.17.3 或 3.16.3 的独立游戏目录时，可运行 `.\prepare-production-entrypoints.ps1 -PackageDirectory .\build\libs`，生成本机安装和启动入口。生成的清单含本地路径，请勿上传。公开分发时仅使用 JAR。
+使用 HMCL 3.17.3 或 3.16.3 的独立游戏目录时，可运行 `.\prepare-production-entrypoints.ps1 -PackageDirectory .\build\libs`，生成本机安装和启动入口。生成的清单含本地路径，请勿上传。公开发布包包含 JAR 和 SHA-256 校验文件。
 
