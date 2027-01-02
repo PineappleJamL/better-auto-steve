@@ -123,7 +123,7 @@ if (Get-ChildItem -LiteralPath $resources -Filter '*.class' -Recurse -File) {
     throw 'Resources must not provide or overwrite compiled classes.'
 }
 Copy-Item -Path (Join-Path $resources '*') -Destination $classesDirectory -Recurse -Force
-$outputJar = Join-Path $outputDirectory 'better-auto-steve-0.1.2.jar'
+$outputJar = Join-Path $outputDirectory 'better-auto-steve-0.1.3.jar'
 $stagedJar = Join-Path $stageDirectory 'package.jar'
 & $jarTool --create --file $stagedJar -C $classesDirectory .
 if ($LASTEXITCODE -ne 0) { throw 'Jar packaging failed.' }

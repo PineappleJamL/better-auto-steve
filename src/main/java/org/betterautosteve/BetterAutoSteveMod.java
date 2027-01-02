@@ -26,7 +26,7 @@ import org.betterautosteve.network.RemoteProtocol;
 import org.betterautosteve.client.RemoteProtocolClient;
 
 @Mod(modid = "betterautosteve", name = "Better Auto Steve",
-        version = "0.1.2", acceptedMinecraftVersions = "[1.7.10]",
+        version = "0.1.3", acceptedMinecraftVersions = "[1.7.10]",
         acceptableRemoteVersions = "*", dependencies = "after:NotEnoughItems")
 public final class BetterAutoSteveMod {
     public static final String SUPPORTED_NEI = "2.8.175-GTNH";
